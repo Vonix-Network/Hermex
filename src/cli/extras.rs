@@ -2997,3 +2997,676 @@ pub fn portal_command(
         }
     }
 }
+
+// ── Slack manifest ────────────────────────────────────────────────────────────
+
+#[derive(Debug, Args)]
+pub struct SlackArgs {
+    #[command(subcommand)]
+    pub command: Option<SlackCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SlackCommand {
+    /// Print or write a Slack app manifest with every gateway command registered as a slash command
+    Manifest {
+        /// Write manifest to a file instead of stdout (bare --write uses <home>/slack-manifest.json)
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        write: Option<String>,
+        /// Bot display name (default: "Hermex")
+        #[arg(long)]
+        name: Option<String>,
+        /// Bot description shown in Slack's app directory
+        #[arg(long)]
+        description: Option<String>,
+        /// Slack long app description (175-4,000 characters)
+        #[arg(long = "long-description")]
+        long_description: Option<String>,
+        /// Read Slack's long app description from a UTF-8 text file
+        #[arg(long = "long-description-file", conflicts_with = "long_description")]
+        long_description_file: Option<PathBuf>,
+        /// Emit only the features.slash_commands array
+        #[arg(long = "slashes-only")]
+        slashes_only: bool,
+        /// Omit Slack AI Assistant mode
+        #[arg(long = "no-assistant", conflicts_with = "agent_view")]
+        no_assistant: bool,
+        /// Emit Slack's Agent messaging experience
+        #[arg(long = "agent-view")]
+        agent_view: bool,
+    },
+}
+
+pub fn slack_command(home: &ProfileHome, args: SlackArgs) -> Result<String, AppError> {
+    let SlackCommand::Manifest {
+        write,
+        name,
+        description,
+        long_description,
+        long_description_file,
+        slashes_only,
+        no_assistant,
+        agent_view,
+    } = args.command.unwrap_or(SlackCommand::Manifest {
+        write: None,
+        name: None,
+        description: None,
+        long_description: None,
+        long_description_file: None,
+        slashes_only: false,
+        no_assistant: false,
+        agent_view: false,
+    });
+    let fail = |message: String| AppError::InvalidInput(format!("hermex slack manifest: {message}"));
+    if slashes_only && (long_description.is_some() || long_description_file.is_some()) {
+        return Err(fail(
+            "long description options cannot be used with --slashes-only".into(),
+        ));
+    }
+    let mut long_description = long_description;
+    if let Some(path) = long_description_file {
+        let text = fs::read_to_string(&path).map_err(|error| {
+            fail(format!(
+                "cannot read long description from {}: {error}",
+                path.display()
+            ))
+        })?;
+        long_description = Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned());
+    }
+    if let Some(text) = long_description.as_deref() {
+        let length = text.chars().count();
+        if length < 175 {
+            return Err(fail(format!(
+                "long description must be at least 175 characters (got {length})"
+            )));
+        }
+        if length > 4000 {
+            return Err(fail(format!(
+                "long description must be at most 4000 characters (got {length})"
+            )));
+        }
+    }
+    let mut slash_commands: Value =
+        serde_json::from_str(include_str!("help/slack-slash-commands.json"))
+            .map_err(|error| fail(format!("embedded slash manifest is invalid: {error}")))?;
+    if let Some(commands) = slash_commands.as_array_mut() {
+        for entry in commands {
+            for key in ["description", "usage_hint"] {
+                if let Some(text) = entry.get(key).and_then(Value::as_str) {
+                    if text.contains("Hermes") {
+                        entry[key] = json!(text.replace("Hermes", "Hermex"));
+                    }
+                }
+            }
+        }
+    }
+    if slashes_only {
+        if let Some(target) = write {
+            let path = if target.is_empty() {
+                home.home.join("slack-manifest.json")
+            } else {
+                PathBuf::from(target)
+            };
+            if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(
+                &path,
+                serde_json::to_string_pretty(&slash_commands).unwrap_or_default() + "\n",
+            )?;
+            eprintln!("Slack manifest written to: {}", path.display());
+            return Ok(String::new());
+        }
+        return Ok(serde_json::to_string_pretty(&slash_commands).unwrap_or_default() + "\n");
+    }
+    let bot_name = name.unwrap_or_else(|| "Hermex".to_owned());
+    let bot_description = description.unwrap_or_else(|| "Your Hermex agent on Slack".to_owned());
+    let mut bot_scopes: Vec<&str> = vec![
+        "app_mentions:read",
+        "channels:history",
+        "channels:read",
+        "chat:write",
+        "commands",
+        "files:read",
+        "files:write",
+        "groups:history",
+        "groups:read",
+        "im:history",
+        "im:read",
+        "im:write",
+        "mpim:history",
+        "mpim:read",
+        "reactions:read",
+        "users:read",
+    ];
+    let mut bot_events: Vec<&str> = vec![
+        "app_mention",
+        "message.channels",
+        "message.groups",
+        "message.im",
+        "message.mpim",
+        "reaction_added",
+        "reaction_removed",
+    ];
+    let mut features = serde_json::Map::new();
+    features.insert(
+        "app_home".into(),
+        json!({
+            "home_tab_enabled": false,
+            "messages_tab_enabled": true,
+            "messages_tab_read_only_enabled": false,
+        }),
+    );
+    features.insert(
+        "bot_user".into(),
+        json!({
+            "display_name": bot_name.chars().take(80).collect::<String>(),
+            "always_online": true,
+        }),
+    );
+    features.insert("slash_commands".into(), slash_commands);
+    if agent_view {
+        features.insert(
+            "agent_view".into(),
+            json!({"agent_description": "Chat with Hermex in Slack Messages."}),
+        );
+        bot_scopes.push("assistant:write");
+        bot_events.extend(["app_context_changed", "app_home_opened"]);
+    } else if !no_assistant {
+        features.insert(
+            "assistant_view".into(),
+            json!({"assistant_description": "Chat with Hermex in threads and DMs."}),
+        );
+        bot_scopes.push("assistant:write");
+        bot_events.extend(["assistant_thread_context_changed", "assistant_thread_started"]);
+    }
+    bot_scopes.sort_unstable();
+    bot_events.sort_unstable();
+    let mut display = serde_json::Map::new();
+    display.insert("name".into(), json!(bot_name.chars().take(35).collect::<String>()));
+    display.insert(
+        "description".into(),
+        json!(bot_description.chars().take(140).collect::<String>()),
+    );
+    display.insert("background_color".into(), json!("#1a1a2e"));
+    if let Some(long_description) = long_description {
+        display.insert("long_description".into(), json!(long_description));
+    }
+    let manifest = json!({
+        "_metadata": {"major_version": 1, "minor_version": 1},
+        "display_information": display,
+        "features": features,
+        "oauth_config": {"scopes": {"bot": bot_scopes}},
+        "settings": {
+            "event_subscriptions": {"bot_events": bot_events},
+            "interactivity": {"is_enabled": true},
+            "org_deploy_enabled": false,
+            "socket_mode_enabled": true,
+            "token_rotation_enabled": false,
+        }
+    });
+    let payload = serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n";
+    if let Some(target) = write {
+        let path = if target.is_empty() {
+            home.home.join("slack-manifest.json")
+        } else {
+            PathBuf::from(target)
+        };
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, &payload)?;
+        eprintln!("Slack manifest written to: {}", path.display());
+        eprintln!(
+            "\nNext steps:\n  1. Open https://api.slack.com/apps and pick your Hermex app\n     (or create a new one: Create New App → From an app manifest).\n  2. Features → App Manifest → paste the contents of\n     {}\n  3. Save; Slack will prompt to reinstall the app if scopes or\n     slash commands changed.\n  4. Make sure Socket Mode is enabled and you have a bot token\n     (xoxb-...) and app token (xapp-...) configured via\n     `hermex setup`.\n",
+            path.display()
+        );
+        return Ok(String::new());
+    }
+    Ok(payload)
+}
+
+// ── Debug utilities ───────────────────────────────────────────────────────────
+
+#[derive(Debug, Args)]
+pub struct DebugArgs {
+    #[command(subcommand)]
+    pub command: DebugCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DebugCommand {
+    /// Upload an allowlisted debug summary to a public paste
+    Share {
+        /// Skip confirmation for scripts/CI
+        #[arg(long)]
+        yes: bool,
+        /// Scan/include more log lines
+        #[arg(long, default_value_t = 200)]
+        lines: usize,
+        /// Keep dpaste.com fallback pastes for N days
+        #[arg(long, default_value_t = 7)]
+        expire: u32,
+        /// Print report locally (no upload)
+        #[arg(long)]
+        local: bool,
+        /// Send full redacted logs to Nous storage
+        #[arg(long)]
+        nous: bool,
+        /// Do not redact logs (only with --nous)
+        #[arg(long = "no-redact")]
+        no_redact: bool,
+    },
+    /// Delete a paste uploaded by 'hermex debug share'
+    Delete { url: Option<String> },
+}
+
+fn redact_debug_line(line: &str) -> String {
+    line.split_whitespace()
+        .map(|token| {
+            let trimmed = token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_');
+            if trimmed.starts_with("sk-")
+                || trimmed.starts_with("xox")
+                || trimmed.len() >= 32
+                    && trimmed
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+            {
+                token.replace(trimmed, "[REDACTED]")
+            } else {
+                token.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn debug_report(
+    home: &ProfileHome,
+    config_value: &serde_yaml::Value,
+    log_lines: usize,
+    include_logs: bool,
+) -> String {
+    let mut output = String::new();
+    output.push_str("Hermex debug report\n");
+    output.push_str(&format!("  version: {}\n", env!("CARGO_PKG_VERSION")));
+    output.push_str(&format!(
+        "  os: {} {} ({})\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::consts::FAMILY
+    ));
+    output.push_str(&format!("  profile_home: {}\n", home.home.display()));
+    if let Some(mapping) = config_value.as_mapping() {
+        let keys: Vec<String> = mapping
+            .keys()
+            .filter_map(serde_yaml::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        output.push_str(&format!("  config_keys: {}\n", keys.join(", ")));
+    }
+    let mut error_lines = Vec::new();
+    let mut scanned = 0usize;
+    let log_dir = home.home.join("logs");
+    if let Ok(entries) = fs::read_dir(&log_dir) {
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .collect();
+        files.sort();
+        for path in files {
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            for line in text.lines() {
+                scanned += 1;
+                let lower = line.to_ascii_lowercase();
+                if (lower.contains("error") || lower.contains("traceback") || lower.contains("panic"))
+                    && error_lines.len() < log_lines
+                {
+                    if include_logs {
+                        let redacted = redact_debug_line(line);
+                        error_lines.push(redacted.chars().take(400).collect::<String>());
+                    } else {
+                        error_lines.push(String::new());
+                    }
+                }
+            }
+        }
+    }
+    output.push_str(&format!("  log_lines_scanned: {scanned}\n"));
+    output.push_str(&format!("  error_lines_found: {}\n", error_lines.len()));
+    if include_logs && !error_lines.is_empty() {
+        output.push_str("  recent_errors:\n");
+        for line in error_lines {
+            output.push_str(&format!("    {line}\n"));
+        }
+    }
+    output
+}
+
+pub fn debug_command(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+    args: DebugArgs,
+) -> Result<String, AppError> {
+    match args.command {
+        DebugCommand::Share {
+            yes,
+            lines,
+            expire,
+            local,
+            nous,
+            no_redact,
+        } => {
+            let _ = (yes, expire);
+            if no_redact && !nous {
+                return Err(AppError::InvalidInput(
+                    "--no-redact requires --nous".into(),
+                ));
+            }
+            let config_value =
+                config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+            let report = debug_report(home, &config_value, lines, nous);
+            if local {
+                return Ok(report);
+            }
+            // Remote paste upload is not implemented in this port; the local report is always
+            // available and contains the same allowlisted summary.
+            Err(AppError::InvalidInput(format!(
+                "remote debug paste upload is not available in this build; use --local to print the report:\n{report}"
+            )))
+        }
+        DebugCommand::Delete { url } => {
+            let target = url.unwrap_or_default();
+            if target.trim().is_empty() {
+                return Err(AppError::InvalidInput(
+                    "hermex debug delete requires the paste URL returned by `hermex debug share`".into(),
+                ));
+            }
+            Err(AppError::InvalidInput(format!(
+                "deleting paste {} is not available in this build (no upload backend configured).",
+                target.trim()
+            )))
+        }
+    }
+}
+
+// ── Codex runtime migration ───────────────────────────────────────────────────
+
+#[derive(Debug, Args)]
+pub struct CodexRuntimeArgs {
+    #[command(subcommand)]
+    pub command: Option<CodexRuntimeCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CodexRuntimeCommand {
+    /// Regenerate the hermes-managed block in codex's config.toml
+    Migrate {
+        /// Report what would be written without touching config.toml
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the migration report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+const CODEX_MARKER: &str =
+    "# managed by hermes-agent — `hermes codex-runtime migrate` regenerates this section";
+const CODEX_END_MARKER: &str = "# end hermes-agent managed section";
+
+fn codex_toml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        key.to_owned()
+    } else {
+        serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""))
+    }
+}
+
+fn codex_toml_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned()),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::Null => "\"\"".to_owned(),
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(codex_toml_value)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(map) => format!(
+            "{{{}}}",
+            map.iter()
+                .map(|(key, value)| format!("{} = {}", codex_toml_key(key), codex_toml_value(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn codex_strip_managed_block(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(start) = lines.iter().position(|line| line.trim() == CODEX_MARKER) else {
+        return text.to_owned();
+    };
+    let Some(end_offset) = lines[start..]
+        .iter()
+        .position(|line| line.trim() == CODEX_END_MARKER)
+    else {
+        return text.to_owned();
+    };
+    let end = start + end_offset;
+    let mut kept: Vec<&str> = Vec::new();
+    kept.extend_from_slice(&lines[..start]);
+    kept.extend_from_slice(&lines[end + 1..]);
+    let mut out = kept.join("\n");
+    if text.ends_with('\n') && !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+fn codex_unmanaged_servers(text: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("[mcp_servers.") || !trimmed.contains(']') {
+            continue;
+        }
+        let inner = &trimmed[1..trimmed.find(']').unwrap_or(trimmed.len())];
+        let mut name_part = inner["mcp_servers.".len()..].trim();
+        if let Some(rest) = name_part.strip_prefix('"') {
+            if let Some(end) = rest.find('"') {
+                name_part = &rest[..end];
+            }
+        } else if let Some((head, _)) = name_part.split_once('.') {
+            name_part = head;
+        }
+        if !name_part.is_empty() {
+            names.insert(name_part.to_owned());
+        }
+    }
+    names
+}
+
+fn codex_insert_managed_block(user_text: &str, managed: &str) -> String {
+    if user_text.trim().is_empty() {
+        return managed.to_owned();
+    }
+    let lines: Vec<&str> = user_text.lines().collect();
+    let first_table = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with('[') && line.contains(']'));
+    match first_table {
+        None => format!(
+            "{}\n\n{managed}",
+            user_text.trim_end_matches(['\r', '\n'])
+        ),
+        Some(index) => {
+            let prefix = lines[..index].join("\n");
+            let suffix = lines[index..].join("\n");
+            if prefix.trim().is_empty() {
+                format!("{managed}\n{suffix}\n")
+            } else {
+                format!("{}\n\n{managed}\n{suffix}\n", prefix.trim_end_matches(['\r', '\n']))
+            }
+        }
+    }
+}
+
+pub fn codex_runtime_command(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+    args: CodexRuntimeArgs,
+) -> Result<String, AppError> {
+    let (dry_run, as_json) = match args.command.unwrap_or(CodexRuntimeCommand::Migrate {
+        dry_run: false,
+        json: false,
+    }) {
+        CodexRuntimeCommand::Migrate { dry_run, json } => (dry_run, json),
+    };
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|base| PathBuf::from(base).join(".codex"))
+        })
+        .ok_or_else(|| AppError::InvalidInput("cannot determine the Codex home directory".into()))?;
+    let target = codex_home.join("config.toml");
+    let config_value = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+    let servers = config::get(&config_value, "mcp_servers")
+        .and_then(|value| serde_json::to_value(value).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let existing = fs::read_to_string(&target).unwrap_or_default();
+    let stripped = codex_strip_managed_block(&existing);
+    let unmanaged = codex_unmanaged_servers(&stripped);
+    let known = [
+        "command",
+        "args",
+        "env",
+        "cwd",
+        "url",
+        "headers",
+        "transport",
+        "timeout",
+        "connect_timeout",
+        "enabled",
+        "description",
+    ];
+    let mut migrated = Vec::new();
+    let mut skipped: serde_json::Map<String, Value> = serde_json::Map::new();
+    let mut preserved = Vec::new();
+    let mut block_lines = vec![CODEX_MARKER.to_owned()];
+    let mut sorted_names: Vec<&String> = servers.keys().collect();
+    sorted_names.sort();
+    for name in sorted_names {
+        let Some(server) = servers.get(name).and_then(Value::as_object) else {
+            continue;
+        };
+        if unmanaged.contains(name) {
+            preserved.push(name.clone());
+            continue;
+        }
+        let mut skipped_keys = Vec::new();
+        let mut fields = Vec::new();
+        for (key, value) in server {
+            if known.contains(&key.as_str()) && !value.is_null() {
+                fields.push((key.clone(), value.clone()));
+            } else if !known.contains(&key.as_str()) {
+                skipped_keys.push(key.clone());
+            }
+        }
+        if !skipped_keys.is_empty() {
+            skipped.insert(name.clone(), json!(skipped_keys));
+        }
+        block_lines.push(String::new());
+        block_lines.push(format!("[mcp_servers.{}]", codex_toml_key(name)));
+        for (key, value) in fields {
+            block_lines.push(format!("{} = {}", codex_toml_key(&key), codex_toml_value(&value)));
+        }
+        migrated.push(name.clone());
+    }
+    if migrated.is_empty() && preserved.is_empty() {
+        block_lines.push("# (no MCP servers configured by Hermex)".to_owned());
+    }
+    block_lines.push(String::new());
+    block_lines.push(CODEX_END_MARKER.to_owned());
+    let managed_block = block_lines.join("\n") + "\n";
+    let mut next = codex_insert_managed_block(&stripped, &managed_block);
+    if !next.ends_with('\n') {
+        next.push('\n');
+    }
+    let written = if dry_run {
+        false
+    } else {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temp = target.with_extension("toml.hermex.tmp");
+        fs::write(&temp, next.as_bytes())?;
+        if fs::rename(&temp, &target).is_err() {
+            // Windows may refuse to replace an open file; fall back to direct write.
+            fs::write(&target, next.as_bytes())?;
+            let _ = fs::remove_file(&temp);
+        }
+        true
+    };
+    if as_json {
+        let report = json!({
+            "target_path": target.to_string_lossy(),
+            "migrated": migrated,
+            "skipped_keys_per_server": skipped,
+            "migrated_plugins": [],
+            "plugin_query_error": null,
+            "wrote_permissions_default": null,
+            "preserved_user_servers": preserved,
+            "errors": [],
+            "written": written,
+            "dry_run": dry_run,
+        });
+        return Ok(serde_json::to_string_pretty(&report).unwrap_or_default() + "\n");
+    }
+    let mut lines = Vec::new();
+    if dry_run {
+        lines.push(format!("(dry run) Would write {}", target.display()));
+    } else if written {
+        lines.push(format!("Wrote {}", target.display()));
+    }
+    if migrated.is_empty() {
+        lines.push("No MCP servers found in Hermex config.".to_owned());
+    } else {
+        lines.push(format!("Migrated {} MCP server(s):", migrated.len()));
+        for name in &migrated {
+            let note = skipped
+                .get(name)
+                .and_then(Value::as_array)
+                .map(|keys| {
+                    let names: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
+                    format!(" (skipped: {})", names.join(", "))
+                })
+                .unwrap_or_default();
+            lines.push(format!("  - {name}{note}"));
+        }
+    }
+    if !preserved.is_empty() {
+        lines.push(format!(
+            "Kept {} user-owned MCP server(s) already in config.toml (Hermex projection skipped): {}",
+            preserved.len(),
+            preserved.join(", ")
+        ));
+    }
+    Ok(lines.join("\n") + "\n")
+}

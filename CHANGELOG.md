@@ -46,6 +46,13 @@
   (hidden password prompts, metadata-only listing), `hermex journey|learning|memory-graph {list,delete,edit}`
   with `--json` graph payload of learned skills + MEMORY/USER cards, and `hermex portal {login,info,open,tools}`
   (Nous Portal auth via the OAuth device flow + Tool Gateway summary).
+- **Slack manifest + debug report + codex-runtime migration**: `hermex slack manifest` generates the
+  full Slack app manifest (50 gateway slash commands captured from the oracle, `--write`,
+  `--slashes-only`, `--no-assistant`, `--agent-view`, long-description bounds, Hermex branding);
+  `hermex debug share --local` prints an allowlisted report (config key names, error counts, redacted
+  log lines only with `--nous`); `hermex codex-runtime migrate [--dry-run] [--json]` projects
+  `mcp_servers` into the managed block of `~/.codex/config.toml`, preserving user-owned tables and
+  skipping unsupported keys.
 - **Headless `hermex serve` + SSH remote transport**: `hermex serve` runs the REST API and gateway
   WebSocket on loopback with a bearer token and a `/api/remote/ticket` endpoint; Desktop SSH
   connections (`desktop/tauri/src/remote.rs` + bridge) start `hermex serve` over OpenSSH, forward both

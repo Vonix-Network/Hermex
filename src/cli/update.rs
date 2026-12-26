@@ -66,10 +66,176 @@ pub fn update_command(
         || args.gateway
         || args.no_gateway_restart
         || args.branch.is_some();
+    // Installed single-binary Windows build: `hermex update` (or --yes) replaces that one
+    // hermex.exe atomically from the latest release asset. Source trees/tests keep the
+    // parity preflight/apply behavior below.
+    if let Some(exe) = installed_windows_exe() {
+        if args.yes || !apply_requested {
+            return windows_self_update(home, &exe, args.no_gateway_restart);
+        }
+    }
     if !apply_requested {
         return Err(operations::unsupported_effect("live update"));
     }
     apply(home, args)
+}
+
+fn installed_windows_exe() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let local = std::env::var_os("LOCALAPPDATA")?;
+        let install = PathBuf::from(local).join("Programs").join("Hermex");
+        if exe
+            .parent()
+            .is_some_and(|parent| parent == install.as_path())
+        {
+            return Some(exe);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn windows_self_update(
+    home: &ProfileHome,
+    exe: &std::path::Path,
+    no_gateway_restart: bool,
+) -> Result<String, AppError> {
+    let temp = std::env::temp_dir().join(format!("hermex-update-{}", std::process::id()));
+    if temp.exists() {
+        let _ = fs::remove_dir_all(&temp);
+    }
+    fs::create_dir_all(&temp)?;
+    let repo =
+        std::env::var("HERMEX_RELEASES_REPO").unwrap_or_else(|_| "Vonix-Network/Hermex".to_owned());
+    let base = format!("https://github.com/{repo}/releases/latest/download");
+    let download_script = r#"
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$dir=$env:HERMEX_UPDATE_DIR
+$zip=Join-Path $dir 'hermex-windows-x64.zip'
+$sidecar=Join-Path $dir 'hermex-windows-x64.zip.sha256'
+Invoke-WebRequest -Uri $env:HERMEX_UPDATE_ARCHIVE_URL -OutFile $zip -UseBasicParsing
+Invoke-WebRequest -Uri $env:HERMEX_UPDATE_SIDECAR_URL -OutFile $sidecar -UseBasicParsing
+$raw=(Get-Content -LiteralPath $sidecar -Raw).Trim()
+$m=[regex]::Match($raw,'^([0-9a-fA-F]{64})\s+hermex-windows-x64\.zip$')
+if (-not $m.Success) { throw 'unexpected checksum sidecar format' }
+$actual=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $m.Groups[1].Value.ToLowerInvariant()) { throw 'downloaded archive SHA-256 mismatch' }
+$extract=Join-Path $dir 'extract'
+Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+$candidate=Join-Path $extract 'hermex.exe'
+if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw 'release archive has no hermex.exe' }
+Copy-Item -LiteralPath $candidate -Destination (Join-Path $dir 'hermex.exe.new') -Force
+Write-Output $actual
+"#;
+    let output = crate::util::hidden_command("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            download_script,
+        ])
+        .env("HERMEX_UPDATE_DIR", temp.to_string_lossy().to_string())
+        .env(
+            "HERMEX_UPDATE_ARCHIVE_URL",
+            format!("{base}/hermex-windows-x64.zip"),
+        )
+        .env(
+            "HERMEX_UPDATE_SIDECAR_URL",
+            format!("{base}/hermex-windows-x64.zip.sha256"),
+        )
+        .output()
+        .map_err(|error| AppError::Io(error))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(AppError::Config(format!(
+            "update download/verification failed: {}{}",
+            stdout.trim(),
+            if stderr.trim().is_empty() {
+                String::new()
+            } else {
+                format!(": {}", stderr.trim())
+            }
+        )));
+    }
+    let staged = temp.join("hermex.exe.new");
+    let replace_script = r#"
+$ErrorActionPreference='Stop'
+$pidTarget=[int]$env:HERMEX_UPDATE_PID
+for ($i=0; $i -lt 600; $i++) {
+  if (-not (Get-Process -Id $pidTarget -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 200
+}
+$target=$env:HERMEX_UPDATE_TARGET
+$source=$env:HERMEX_UPDATE_SOURCE
+$prev=$target + '.prev'
+if (Test-Path -LiteralPath $target -PathType Leaf) {
+  if (Test-Path -LiteralPath $prev -PathType Leaf) { Remove-Item -LiteralPath $prev -Force -ErrorAction SilentlyContinue }
+  Move-Item -LiteralPath $target -Destination $prev -Force
+}
+try {
+  Move-Item -LiteralPath $source -Destination $target -Force
+  $logDir=Join-Path $env:USERPROFILE '.hermex\logs'
+  New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+  $stamp=(Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  Add-Content -LiteralPath (Join-Path $logDir 'update.log') -Value "$stamp hermex.exe self-update applied atomically ($($env:HERMEX_UPDATE_HASH))"
+} catch {
+  if (Test-Path -LiteralPath $prev -PathType Leaf) { Move-Item -LiteralPath $prev -Destination $target -Force }
+  throw
+}
+"#;
+    crate::util::hidden_command("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            replace_script,
+        ])
+        .env("HERMEX_UPDATE_PID", std::process::id().to_string())
+        .env("HERMEX_UPDATE_TARGET", exe.to_string_lossy().to_string())
+        .env("HERMEX_UPDATE_SOURCE", staged.to_string_lossy().to_string())
+        .env(
+            "HERMEX_UPDATE_HASH",
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        )
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(AppError::Io)?;
+    if !no_gateway_restart {
+        let gateway_dir = home.home.join("gateway");
+        let _ = fs::create_dir_all(&gateway_dir);
+        let _ = atomic_json_write(
+            &gateway_dir.join("restart_requested.json"),
+            &json!({
+                "requested": true,
+                "reason": "update",
+                "at": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            }),
+        );
+    }
+    Ok(format!(
+        "→ Update downloaded and verified (SHA-256 {}).\n✓ The single hermex.exe will be replaced atomically after this process exits (previous kept as hermex.exe.prev).\n",
+        String::from_utf8_lossy(&output.stdout).trim()
+    ))
+}
+
+#[cfg(not(windows))]
+fn windows_self_update(
+    _home: &ProfileHome,
+    _exe: &std::path::Path,
+    _no_gateway_restart: bool,
+) -> Result<String, AppError> {
+    Err(operations::unsupported_effect("live update"))
 }
 
 fn install_root() -> PathBuf {

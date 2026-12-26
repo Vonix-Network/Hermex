@@ -67,8 +67,9 @@ fn install_script_installs_both_exes_with_opt_in_tray_and_autostart() {
         );
     }
     assert!(
-        script.contains("$launchShortcut.TargetPath = $DesktopTargetExe"),
-        "install.ps1 default Start Menu shortcut must launch Hermex Desktop"
+        script.contains("$launchShortcut.TargetPath = $DesktopTargetExe")
+            && script.contains("$launchShortcut.Arguments = \"desktop\""),
+        "install.ps1 default Start Menu shortcut must launch `hermex.exe desktop`"
     );
     assert!(
         script.contains("$chatShortcut.TargetPath = $TargetExe"),
@@ -175,7 +176,7 @@ fn msix_manifest_matches_packaging_version_and_full_trust_entrypoints() {
         "Publisher=\"CN=Vonix\"",
         "rescap:Capability Name=\"runFullTrust\"",
         "Id=\"Hermex\"",
-        "Executable=\"hermex-desktop.exe\"",
+        "Executable=\"hermex.exe\"",
         "Id=\"HermexCLI\"",
         "Executable=\"hermex.exe\"",
         "EntryPoint=\"Windows.FullTrustApplication\"",
@@ -233,7 +234,7 @@ fn build_msix_stages_assets_packs_with_makeappx_and_documents_add_appxpackage() 
         "Add-AppxPackage",
         "build-msix.ps1",
         "AppxManifest.xml",
-        "hermex-desktop.exe",
+        "hermex.exe",
     ] {
         assert!(
             readme.contains(needle),
@@ -270,8 +271,6 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
     for needle in [
         "git clone --depth 1 --branch v1.0.8",
         "tags: ['v*-rs']",
-        "hermex-desktop-windows.zip",
-        "hermex-desktop-windows.zip.sha256",
         "persist-credentials: false",
         "contents: read",
         "Wait for build-release gate on this commit",
@@ -288,7 +287,7 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
         "hermes-agent-rs-linux-x64",
         "artifact: hermex-windows-x64",
         "matrix.artifact }}.zip.sha256",
-        "hermex-desktop-windows.zip",
+        "hermex.exe",
         "cargo test --all-targets --locked",
         "draft: true",
         "persist-credentials: false",

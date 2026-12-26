@@ -370,22 +370,21 @@ try {
     $kitInstall = Join-Path $ExtractDir "install.ps1"
     $kitUninstall = Join-Path $ExtractDir "uninstall.ps1"
     $kitHermexExe = Join-Path $ExtractDir "hermex.exe"
-    $kitDesktopExe = Join-Path $ExtractDir "hermex-desktop.exe"
-    foreach ($required in @($kitInstall, $kitUninstall, $kitHermexExe, $kitDesktopExe)) {
+    foreach ($required in @($kitInstall, $kitUninstall, $kitHermexExe)) {
         Assert-Condition (Test-Path -LiteralPath $required -PathType Leaf) "release kit contains $(Split-Path -Leaf $required)"
     }
+    Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $ExtractDir "hermex-desktop.exe"))) "release kit contains only one hermex.exe (no separate hermex-desktop.exe)"
     $repoInstallHash = (Get-FileHash -LiteralPath (Join-Path $RepoRoot "packaging\windows\install.ps1") -Algorithm SHA256).Hash
     $kitInstallHash = (Get-FileHash -LiteralPath $kitInstall -Algorithm SHA256).Hash
     Assert-Condition ($kitInstallHash -eq $repoInstallHash) "archive install.ps1 is the actual current packaging/windows/install.ps1"
     $kitHermexHash = (Get-FileHash -LiteralPath $kitHermexExe -Algorithm SHA256).Hash
-    $kitDesktopHash = (Get-FileHash -LiteralPath $kitDesktopExe -Algorithm SHA256).Hash
 
     Write-Step "Default install from extracted release kit"
     Invoke-ScriptInSandbox -ScriptPath $kitInstall -WorkingDirectory $ExtractDir
 
     Assert-Condition (-not (Test-Path -LiteralPath "$HermexInstallDir\hermex.exe.prev")) "first install leaves no hermex.exe.prev"
-    Assert-Condition (-not (Test-Path -LiteralPath "$HermexInstallDir\hermex-desktop.exe.prev")) "first install leaves no hermex-desktop.exe.prev"
-    foreach ($name in @("hermex.exe", "hermex-desktop.exe", "hermex-tray.ps1", "start-hermex.cmd", "uninstall.ps1")) {
+    Assert-Condition (-not (Test-Path -LiteralPath "$HermexInstallDir\hermex-desktop.exe")) "first install installs only hermex.exe (no hermex-desktop.exe)"
+    foreach ($name in @("hermex.exe", "hermex-tray.ps1", "start-hermex.cmd", "uninstall.ps1")) {
         Assert-Condition (Test-Path -LiteralPath (Join-Path $HermexInstallDir $name) -PathType Leaf) "installed $name"
     }
     $installedSkills = Join-Path $HermexInstallDir "skills"
@@ -394,7 +393,6 @@ try {
     Assert-Condition ($installedSkillFiles.Count -gt 0) "installed bundled skills tree contains SKILL.md entries"
 
     Assert-FileHash (Join-Path $HermexInstallDir "hermex.exe") $kitHermexHash "installed hermex.exe matches built candidate"
-    Assert-FileHash (Join-Path $HermexInstallDir "hermex-desktop.exe") $kitDesktopHash "installed hermex-desktop.exe matches kit artifact"
     Assert-FileHash (Join-Path $HermexInstallDir "uninstall.ps1") ((Get-FileHash -LiteralPath $kitUninstall -Algorithm SHA256).Hash) "installed uninstall.ps1 matches kit"
 
     Assert-Condition (Test-Path -LiteralPath $HermexHomeDir -PathType Container) "installer created isolated .hermex profile directory"
@@ -464,14 +462,11 @@ try {
     $profileMarker = Join-Path $HermexHomeDir "smoke-user-marker.txt"
     $profileMarkerValue = "preserve-me-" + [guid]::NewGuid().ToString("N")
     Set-Content -LiteralPath $profileMarker -Value $profileMarkerValue -Encoding ASCII
-    Invoke-ScriptInSandbox -ScriptPath $kitInstall -Arguments @("-Source", $kitHermexExe, "-DesktopSource", $kitDesktopExe) -WorkingDirectory $ExtractDir
+    Invoke-ScriptInSandbox -ScriptPath $kitInstall -Arguments @("-Source", $kitHermexExe) -WorkingDirectory $ExtractDir
 
     Assert-Condition (Test-Path -LiteralPath "$HermexInstallDir\hermex.exe.prev" -PathType Leaf) "reinstall kept hermex.exe.prev"
-    Assert-Condition (Test-Path -LiteralPath "$HermexInstallDir\hermex-desktop.exe.prev" -PathType Leaf) "reinstall kept hermex-desktop.exe.prev"
     Assert-FileHash (Join-Path $HermexInstallDir "hermex.exe") $kitHermexHash "reinstalled hermex.exe matches current candidate"
     Assert-FileHash (Join-Path $HermexInstallDir "hermex.exe.prev") $kitHermexHash "hermex.exe.prev matches current candidate"
-    Assert-FileHash (Join-Path $HermexInstallDir "hermex-desktop.exe") $kitDesktopHash "reinstalled hermex-desktop.exe matches kit artifact"
-    Assert-FileHash (Join-Path $HermexInstallDir "hermex-desktop.exe.prev") $kitDesktopHash "hermex-desktop.exe.prev matches kit artifact"
     Assert-Condition ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -eq $profileMarkerValue) "reinstall preserved existing .hermex user marker"
     $reinstalledEntries = @(Get-PathEntries (Get-UserPathRaw))
     Assert-Condition ((Get-PathEntryCount $reinstalledEntries $HermesInstallDir) -eq 1) "reinstall preserved dummy Hermes PATH entry"
@@ -500,7 +495,7 @@ try {
     Assert-Condition ((Get-TreeSnapshot $SandboxStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "keep-uninstall left dummy Hermes Start Menu folder unchanged"
 
     Write-Step "Reinstall current candidate, then uninstall with -Purge"
-    Invoke-ScriptInSandbox -ScriptPath $kitInstall -Arguments @("-Source", $kitHermexExe, "-DesktopSource", $kitDesktopExe) -WorkingDirectory $ExtractDir
+    Invoke-ScriptInSandbox -ScriptPath $kitInstall -Arguments @("-Source", $kitHermexExe) -WorkingDirectory $ExtractDir
     Assert-Condition (Test-Path -LiteralPath $installedCli -PathType Leaf) "reinstall after keep-uninstall restored hermex.exe"
     Assert-Condition (Test-Path -LiteralPath $profileMarker -PathType Leaf) "reinstall preserved .hermex profile created before uninstall"
     $postReinstallStatus = Invoke-CapturedProcess -FilePath $installedCli -Arguments @("status") -WorkingDirectory $SandboxHome
@@ -534,7 +529,7 @@ try {
     # The pinned v1.0.8-p9-rs archive predates the bundled desktop executable and the
     # current installer's sandbox known-folder fallback, so stage its released binary
     # with the current kit installer (still exercising the real upgrade overwrite).
-    Invoke-ScriptInSandbox -ScriptPath $kitInstall -Arguments @("-Source", $previousKitHermexExe, "-DesktopSource", $kitDesktopExe) -WorkingDirectory $ExtractDir
+    Invoke-ScriptInSandbox -ScriptPath $kitInstall -Arguments @("-Source", $previousKitHermexExe) -WorkingDirectory $ExtractDir
 
     Assert-Condition (-not (Test-Path -LiteralPath "$HermexInstallDir\hermex.exe.prev")) "previous release install leaves no hermex.exe.prev"
     Assert-FileHash (Join-Path $HermexInstallDir "hermex.exe") $previousKitHermexHash "pre-upgrade installed hermex.exe matches pinned previous release archive"
@@ -571,13 +566,13 @@ try {
     $upgradeSkillHash = (Get-FileHash -LiteralPath $upgradeSkill -Algorithm SHA256).Hash
 
     Write-Step "Upgrade from $PreviousReleaseTag to current candidate with current kit install.ps1"
-    Invoke-ScriptInSandbox -ScriptPath $kitInstall -Arguments @("-Source", $kitHermexExe, "-DesktopSource", $kitDesktopExe) -WorkingDirectory $ExtractDir
+    Invoke-ScriptInSandbox -ScriptPath $kitInstall -Arguments @("-Source", $kitHermexExe) -WorkingDirectory $ExtractDir
 
     Assert-FileHash (Join-Path $HermexInstallDir "hermex.exe") $kitHermexHash "upgraded hermex.exe matches current candidate identity"
     Assert-FileHash (Join-Path $HermexInstallDir "hermex.exe.prev") $previousKitHermexHash "upgrade kept previous release hermex.exe as hermex.exe.prev"
     Assert-Condition ($kitHermexHash -ne $previousKitHermexHash) "upgrade switched installed hermex.exe identity from pinned previous release to current candidate"
     Write-Host "Identity transition: $PreviousReleaseTag hermex.exe $previousKitHermexHash -> current candidate $kitHermexHash (previous retained at hermex.exe.prev)"
-    Assert-FileHash (Join-Path $HermexInstallDir "hermex-desktop.exe") $kitDesktopHash "upgraded hermex-desktop.exe matches kit artifact"
+    Assert-Condition (-not (Test-Path -LiteralPath "$HermexInstallDir\hermex-desktop.exe")) "upgrade installs only hermex.exe (no hermex-desktop.exe)"
     Assert-FileHash (Join-Path $HermexInstallDir "uninstall.ps1") ((Get-FileHash -LiteralPath $kitUninstall -Algorithm SHA256).Hash) "upgrade installed current uninstall.ps1"
     foreach ($shortcut in @("Hermex.lnk", "Hermex Chat.lnk", "Hermex CLI.lnk", "Hermex Dashboard.lnk", "Hermex Tray.lnk")) {
         Assert-Condition (Test-Path -LiteralPath (Join-Path $SandboxStartMenuHermex $shortcut) -PathType Leaf) "upgrade kept Start Menu shortcut: $shortcut"
@@ -687,9 +682,9 @@ try {
     Write-Host ""
     Write-Host "Known limitations / follow-up:"
     Write-Host "- Hosted disposable windows-latest only; Start Menu/Startup known folders are isolated under the sandbox profile/APPDATA, while HKCU user PATH is runner-scoped and restored in finally."
-    Write-Host "- hermex-desktop.exe is a CI-built fixture for install/copy/remove only; real Tauri desktop build, WebView2, launch and desktop chat are not exercised."
+    Write-Host "- Single-binary kit: only hermex.exe is installed/updated; real Tauri desktop launch is covered by the desktop workflow smoke."
     Write-Host "- Same-candidate reinstall remains a deterministic repeat install verifying .prev and preserved state; cross-version upgrade coverage uses the pinned v1.0.8-p9-rs release archive."
-    Write-Host "- The pinned v1.0.8-p9-rs archive predates the bundled desktop executable and current sandbox known-folder fallback, so its released hermex.exe is staged with the current kit installer before the upgrade; real Tauri desktop build, WebView2, launch and desktop chat are not exercised."
+    Write-Host "- The pinned v1.0.8-p9-rs archive is staged with the current single-binary kit installer for the upgrade checks."
     Write-Host "- Code signing/Authenticode, MSIX, -Autostart/-Tray opt-in paths, real Hermes installation, and provider/network flows remain follow-up coverage."
 }
 

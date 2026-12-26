@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## v1.1.0-p5-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
+
+- **ONE hermex.exe (single-binary distribution)**: the Windows release now ships exactly one
+  executable — `hermex.exe` — with the CLI and the embedded Tauri desktop shell in the same binary.
+  Bare `hermex` runs the CLI (chat by default), `hermex desktop` / `hermex gui` (and the
+  Start Menu/Desktop Hermex shortcuts, which pass `desktop`) launches the desktop window, and
+  `hermex update` updates that single file atomically (`hermex.exe.prev` backup, `.hermex/logs/update.log`
+  receipt). The separate `hermex-desktop.exe` install and `hermex-desktop-windows.zip` release asset
+  are retired; `install.ps1` installs only `hermex.exe` and removes legacy `hermex-desktop.exe`/
+  `.prev` on upgrade so a half-update state is impossible. `uninstall.ps1` still cleans legacy
+  desktop executables. Release tag builds replace `hermex.exe` inside `hermex-windows-x64.zip` with
+  the unified Tauri-linked binary.
+- **Desktop entry/console**: unified binary uses the console subsystem so bare `hermex` chat works
+  interactively on Windows; desktop mode hides the console window immediately. The legacy
+  `hermex-desktop.exe` filename remains a desktop-first test alias for harnesses.
+- **Provider fail-fast**: the embedded gateway only enables a provider route when credentials
+  resolve; a signed-out/misconfigured provider now fails a turn immediately with an actionable
+  message (`No inference provider is configured or signed in…`) instead of waiting silently, and the
+  startup log records the missing credentials.
+- **Installed self-update**: `hermex update` / `hermex update --yes` from
+  `%LOCALAPPDATA%\Programs\Hermex\hermex.exe` downloads the latest `hermex-windows-x64.zip`,
+  verifies its `.sha256`, extracts `hermex.exe`, and replaces the running executable atomically
+  after exit (source-tree/parity runs keep the existing preflight/apply behavior).
+
 ## v1.1.0-p4-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
 
 - **Renderer watchdog + heartbeat (hang resilience)**: `desktop-bridge.js` sends a heartbeat every 2s

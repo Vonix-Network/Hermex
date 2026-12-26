@@ -125,11 +125,23 @@ fn start_backend() -> Result<BackendInfo, String> {
             if base_url.trim().is_empty() || route.model.trim().is_empty() {
                 return None;
             }
-            let api_key =
-                hermes_agent_rs::web_server::configured_provider_api_key(&home, &route.provider);
+            let Some(api_key) =
+                hermes_agent_rs::web_server::configured_provider_api_key(&home, &route.provider)
+            else {
+                // Misconfigured / signed-out provider: keep the gateway providerless so a turn
+                // fails immediately with a login instruction instead of waiting on a dead HTTP call.
+                health::append_log(
+                    "provider",
+                    &format!(
+                        "no credentials for configured provider '{}' (model '{}'); turns will fail fast",
+                        route.provider, route.model
+                    ),
+                );
+                return None;
+            };
             Some(
                 GatewayProviderConfig::new(base_url, route.model)
-                    .with_api_key(api_key)
+                    .with_api_key(Some(api_key))
                     .with_timeouts(
                         std::time::Duration::from_secs(30),
                         std::time::Duration::from_secs(300),

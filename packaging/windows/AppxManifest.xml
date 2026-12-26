@@ -29,7 +29,7 @@
   <Applications>
     <Application
         Id="Hermex"
-        Executable="hermex-desktop.exe"
+        Executable="hermex.exe"
         EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
           DisplayName="Hermex"

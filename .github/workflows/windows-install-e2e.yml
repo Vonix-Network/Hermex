@@ -81,18 +81,6 @@ jobs:
           Copy-Item skills "$dir/skills" -Recurse -Force
           Copy-Item PORTING.md, CHANGELOG.md, Dockerfile, .dockerignore "$dir/" -ErrorAction SilentlyContinue
 
-          # install.ps1 requires hermex-desktop.exe beside it. The real Tauri desktop
-          # build lives in desktop.yml; this installer E2E only needs a stable PE for
-          # copy/preserve/remove assertions and never launches it.
-          $fixtureSource = Join-Path $env:RUNNER_TEMP "hermex-desktop-install-fixture.rs"
-          @'
-          fn main() {
-              println!("hermex-desktop install/e2e fixture; desktop shell is not launched");
-          }
-          '@ | Set-Content -LiteralPath $fixtureSource -Encoding ASCII
-          rustc --edition 2021 $fixtureSource -o "$dir/hermex-desktop.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
           $zip = "dist/windows/hermex-windows-x64.zip"
           Compress-Archive -Path "$dir/*" -DestinationPath $zip -Force
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
@@ -139,5 +127,4 @@ jobs:
             -PreviousArchivePath "dist/windows/previous/$env:PREVIOUS_HERMEX_WINDOWS_ZIP" `
             -PreviousArchiveSha256 $env:PREVIOUS_HERMEX_WINDOWS_ZIP_SHA256 `
             -PreviousReleaseTag $env:PREVIOUS_HERMEX_RELEASE_TAG `
-            -PreviousExpectedVersion $env:PREVIOUS_HERMEX_VERSION `
-            -DesktopFixture
+            -PreviousExpectedVersion $env:PREVIOUS_HERMEX_VERSION

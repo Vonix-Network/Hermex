@@ -1,15 +1,14 @@
 <#
 .SYNOPSIS
-Install Hermex Desktop + CLI for the current Windows user.
+Install Hermex (single hermex.exe: CLI chat + desktop UI) for the current Windows user.
 
 .DESCRIPTION
-Unified per-user install: copies hermex.exe (the bundled backend/CLI, renamed from the
-built hermes-agent-rs.exe) and hermex-desktop.exe (the Tauri v2 desktop UI) plus the
-Windows helper scripts and bundled skills tree into %LOCALAPPDATA%\Programs\Hermex,
-adds that directory to the user PATH, creates %USERPROFILE%\.hermex with a best-effort
-current-user-only ACL, and creates Start Menu shortcuts. Hermex Desktop
-(hermex-desktop.exe) is the default launcher; the classic CLI / browser-dashboard
-launcher (start-hermex.cmd) and the tray menu remain available as separate shortcuts.
+Unified per-user install: copies ONE hermex.exe (CLI chat + embedded Tauri desktop UI;
+`hermex` opens chat, `hermex desktop` opens the desktop window) plus the Windows helper
+scripts and bundled skills tree into %LOCALAPPDATA%\Programs\Hermex, adds that directory
+to the user PATH, creates %USERPROFILE%\.hermex with a best-effort current-user-only
+ACL, and creates Start Menu/Desktop shortcuts. Any legacy hermex-desktop.exe is removed
+so there is a single binary to update atomically.
 
 Hermex Desktop requires the Microsoft Edge WebView2 Runtime. The installer detects it
 and, when missing, runs a bundled MicrosoftEdgeWebView2Setup.exe (place it beside
@@ -24,8 +23,7 @@ Path to hermex.exe (or the built hermes-agent-rs.exe). Defaults to the standard
 install/staging/cross-build locations.
 
 .PARAMETER DesktopSource
-Path to hermex-desktop.exe (Tauri desktop shell). Defaults to the staging directory
-beside install.ps1 or the cross-build locations.
+Deprecated and ignored: Hermex ships as one hermex.exe. Accepted for old install scripts.
 
 .PARAMETER Autostart
 Register the per-user Scheduled Task HermexGateway to run
@@ -87,9 +85,8 @@ function Get-ShellKnownFolderPath {
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Hermex"
 $ExeName = "hermex.exe"
 $BuiltExeName = "hermes-agent-rs.exe"
-$DesktopExeName = "hermex-desktop.exe"
 $TargetExe = Join-Path $InstallDir $ExeName
-$DesktopTargetExe = Join-Path $InstallDir $DesktopExeName
+$DesktopTargetExe = $TargetExe
 $TrayScript = Join-Path $InstallDir "hermex-tray.ps1"
 $StartCmd = Join-Path $InstallDir "start-hermex.cmd"
 $ProfileDir = Join-Path $env:USERPROFILE ".hermex"
@@ -116,46 +113,30 @@ if ([string]::IsNullOrWhiteSpace($Source)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($Source) -or -not (Test-Path -LiteralPath $Source -PathType Leaf)) {
-    throw "$ExeName not found. Build it with scripts/windows-build.sh for x86_64-pc-windows-gnu, or pass -Source <path> (hermes-agent-rs.exe is accepted and installed as $ExeName)."
-}
-
-if ([string]::IsNullOrWhiteSpace($DesktopSource)) {
-    $desktopCandidates = @(
-        (Join-Path $PSScriptRoot "$DesktopExeName"),
-        (Join-Path $PSScriptRoot "..\..\desktop\tauri\target\release\$DesktopExeName"),
-        (Join-Path $PSScriptRoot "..\target\release\$DesktopExeName")
-    )
-    foreach ($candidate in $desktopCandidates) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            $DesktopSource = $candidate
-            break
-        }
-    }
-}
-
-if ([string]::IsNullOrWhiteSpace($DesktopSource) -or -not (Test-Path -LiteralPath $DesktopSource -PathType Leaf)) {
-    throw "$DesktopExeName not found next to install.ps1. Download the same-release hermex-windows-x64.zip (which bundles both hermex.exe and hermex-desktop.exe) or hermex-desktop-windows.zip from https://github.com/Vonix-Network/Hermex/releases, or pass -DesktopSource <path>; the unified Hermex install ships both $ExeName and $DesktopExeName together."
+    throw "$ExeName not found. Build it with scripts/windows-build.sh for x86_64-pc-windows-gnu, or pass -Source <path> (the single hermex.exe carries both CLI chat and the desktop UI; hermes-agent-rs.exe is accepted and installed as $ExeName)."
 }
 
 $Source = (Resolve-Path -LiteralPath $Source).Path
-$DesktopSource = (Resolve-Path -LiteralPath $DesktopSource).Path
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-foreach ($pair in @(
-    @($TargetExe, $Source, $ExeName),
-    @($DesktopTargetExe, $DesktopSource, $DesktopExeName)
-)) {
-    $target = $pair[0]
-    $from = $pair[1]
-    $label = $pair[2]
-    if (Test-Path -LiteralPath $target -PathType Leaf) {
-        Copy-Item -LiteralPath $target -Destination ($target + ".prev") -Force
-        Write-Host "Kept previous $label at $target.prev"
+if (Test-Path -LiteralPath $TargetExe -PathType Leaf) {
+    Copy-Item -LiteralPath $TargetExe -Destination ($TargetExe + ".prev") -Force
+    Write-Host "Kept previous $ExeName at $TargetExe.prev"
+}
+if ($Source.TrimEnd('\').ToLowerInvariant() -ne $TargetExe.TrimEnd('\').ToLowerInvariant()) {
+    Copy-Item -LiteralPath $Source -Destination $TargetExe -Force
+}
+Write-Host "Installed $TargetExe"
+# Single-binary migration: remove the legacy separate desktop executable if an older kit left it.
+foreach ($legacy in @((Join-Path $InstallDir "hermex-desktop.exe"), (Join-Path $InstallDir "hermex-desktop.exe.prev"))) {
+    if (Test-Path -LiteralPath $legacy -PathType Leaf) {
+        try {
+            Remove-Item -LiteralPath $legacy -Force
+            Write-Host "Removed legacy $legacy (single hermex.exe now hosts the desktop UI)"
+        } catch {
+            Write-Warning "Could not remove legacy ${legacy}: $($_.Exception.Message)"
+        }
     }
-    if ($from.TrimEnd('\').ToLowerInvariant() -ne $target.TrimEnd('\').ToLowerInvariant()) {
-        Copy-Item -LiteralPath $from -Destination $target -Force
-    }
-    Write-Host "Installed $target"
 }
 
 foreach ($name in @("hermex-tray.ps1", "start-hermex.cmd", "uninstall.ps1")) {
@@ -297,6 +278,7 @@ $wsh = New-Object -ComObject WScript.Shell
 
 $launchShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex.lnk"))
 $launchShortcut.TargetPath = $DesktopTargetExe
+$launchShortcut.Arguments = "desktop"
 $launchShortcut.WorkingDirectory = $InstallDir
 $launchShortcut.WindowStyle = 1
 $launchShortcut.Description = "Hermex Desktop"
@@ -337,6 +319,7 @@ $DesktopDir = try { [Environment]::GetFolderPath("Desktop") } catch { "" }
 if (-not [string]::IsNullOrWhiteSpace($DesktopDir) -and (Test-Path -LiteralPath $DesktopDir -PathType Container)) {
     $desktopShortcut = $wsh.CreateShortcut((Join-Path $DesktopDir "Hermex.lnk"))
     $desktopShortcut.TargetPath = $DesktopTargetExe
+    $desktopShortcut.Arguments = "desktop"
     $desktopShortcut.WorkingDirectory = $InstallDir
     $desktopShortcut.WindowStyle = 1
     $desktopShortcut.Description = "Hermex Desktop"

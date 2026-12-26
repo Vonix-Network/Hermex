@@ -132,14 +132,16 @@ jobs:
         working-directory: desktop/tauri
         run: tauri build --no-bundle
 
-      - name: Package desktop zip + SHA-256
+      - name: Package unified hermex.exe + test zip
         shell: pwsh
         run: |
-          $stage = "dist/hermex-desktop"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item desktop/tauri/target/release/hermex-desktop.exe "$stage/hermex-desktop.exe" -Force
-          Copy-Item packaging/windows/README.md "$stage/README.md" -Force
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/hermex-desktop-windows.zip" -Force
+          New-Item -ItemType Directory -Force -Path "dist/hermex-desktop" | Out-Null
+          # The one shipped Windows executable: CLI (bare chat) + embedded Tauri desktop UI.
+          Copy-Item desktop/tauri/target/release/hermex-desktop.exe "dist/hermex.exe" -Force
+          # Test-only legacy-named alias/zip for the harness scripts (never uploaded to a release).
+          Copy-Item desktop/tauri/target/release/hermex-desktop.exe "dist/hermex-desktop/hermex-desktop.exe" -Force
+          Copy-Item packaging/windows/README.md "dist/hermex-desktop/README.md" -Force
+          Compress-Archive -Path "dist/hermex-desktop/*" -DestinationPath "dist/hermex-desktop-windows.zip" -Force
           $hash = (Get-FileHash "dist/hermex-desktop-windows.zip" -Algorithm SHA256).Hash.ToLower()
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist").Path "hermex-desktop-windows.zip.sha256"), "$hash  hermex-desktop-windows.zip`n")
 
@@ -148,21 +150,19 @@ jobs:
         with:
           name: hermex-desktop-windows
           path: |
-            desktop/tauri/target/release/hermex-desktop.exe
+            dist/hermex.exe
             dist/hermex-desktop-windows.zip
             dist/hermex-desktop-windows.zip.sha256
           if-no-files-found: error
 
       # The tag-only release attachment job runs in its own read-only checkout and
-      # downloads only these two files; build jobs never hold a write token.
-      - name: Upload release desktop archive (tags)
+      # downloads only the unified executable; build jobs never hold a write token.
+      - name: Upload release unified executable (tags)
         if: startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@v4
         with:
           name: hermex-desktop-release
-          path: |
-            dist/hermex-desktop-windows.zip
-            dist/hermex-desktop-windows.zip.sha256
+          path: dist/hermex.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -256,7 +256,7 @@ jobs:
           echo "::error::timed out waiting for build-release on $SHA"
           exit 1
 
-      - name: Bundle desktop exe into Windows archive
+      - name: Replace Windows hermex.exe with unified binary
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -271,6 +271,7 @@ jobs:
           fi
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
+          test -f dist/hermex.exe
           asset_id="$(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets" \
             --jq '.[] | select(.name == "hermex-windows-x64.zip") | .id' | head -n 1)"
           if [ -z "$asset_id" ]; then
@@ -278,16 +279,15 @@ jobs:
             exit 1
           fi
           gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$asset_id" > "$tmp/win.zip"
-          mkdir -p "$tmp/win" "$tmp/desktop"
+          mkdir -p "$tmp/win"
           unzip -q "$tmp/win.zip" -d "$tmp/win"
-          unzip -q dist/hermex-desktop-windows.zip -d "$tmp/desktop"
-          test -f "$tmp/desktop/hermex-desktop.exe"
-          cp "$tmp/desktop/hermex-desktop.exe" "$tmp/win/hermex-desktop.exe"
+          rm -f "$tmp/win/hermex-desktop.exe" "$tmp/win/hermex-desktop.exe.prev"
+          cp dist/hermex.exe "$tmp/win/hermex.exe"
           (cd "$tmp/win" && zip -qr "$tmp/hermex-windows-x64.zip" .)
           cp "$tmp/hermex-windows-x64.zip" dist/hermex-windows-x64.zip
           hash="$(sha256sum dist/hermex-windows-x64.zip | awk '{print $1}')"
           printf '%s  hermex-windows-x64.zip\n' "$hash" > dist/hermex-windows-x64.zip.sha256
-          echo "bundled hermex-desktop.exe into hermex-windows-x64.zip ($hash)"
+          echo "installed unified hermex.exe into hermex-windows-x64.zip ($hash)"
 
       - name: Attach desktop zip to release
         env:
@@ -307,7 +307,7 @@ jobs:
           echo "release id $release_id for $TAG"
           upload_url="$(gh api "repos/$GH_REPO/releases/$release_id" --jq .upload_url)"
           base="${upload_url%%\{*}"
-          for file in dist/hermex-windows-x64.zip dist/hermex-windows-x64.zip.sha256 dist/hermex-desktop-windows.zip dist/hermex-desktop-windows.zip.sha256; do
+          for file in dist/hermex-windows-x64.zip dist/hermex-windows-x64.zip.sha256; do
             name="$(basename "$file")"
             for asset_id in $(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets" \
               --jq ".[] | select(.name == \"$name\") | .id"); do

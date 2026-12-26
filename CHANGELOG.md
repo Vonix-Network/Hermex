@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Fresh-profile and self-update proof on this Windows host**: fresh `HERMEX_HOME` profile on the
+  installed `%LOCALAPPDATA%\Programs\Hermex\hermex.exe` imported Codex CLI credentials and returned
+  `FRESHOK` in ~3.1s. Live `hermex update --yes` against GitHub downloaded and SHA-256-verified
+  `hermex-windows-x64.zip`, replaced the running binary atomically (`.prev` backup, `update.log`
+  entry, `gateway/restart_requested.json`), and relaunched cleanly. **Exposed release blocker:**
+  latest published release `v1.1.0-p4-rs` predates the unified binary and ships a 27 MB CLI-only
+  `hermex.exe`; running update therefore replaced the 82 MB unified binary with the old CLI-only
+  one. The merged `desktop.yml` `attach-release` step replaces `hermex-windows-x64.zip` with the
+  unified Tauri exe on new tags, so this closes only after a new tagged release is published
+  (owner approval required). The current local unified build was reinstalled afterward and
+  verified (`--version`, `FINALOK`/`FINALUI`).
 - **Installed-binary verification + installer loader fix**: `packaging/windows/install.ps1`
   now copies `WebView2Loader.dll` beside `hermex.exe` when the build produced one (GNU/MinGW Tauri
   builds link it dynamically; MSVC builds do not), so `hermex desktop` launches from

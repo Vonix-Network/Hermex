@@ -32,7 +32,13 @@ pub fn setup_command(
         return Err(config_ignored_error());
     }
     if args.portal {
-        return Err(operations::unsupported_effect("portal setup"));
+        return super::extras::portal_command(
+            home,
+            ignore_user_config,
+            super::extras::PortalArgs {
+                command: Some(super::extras::PortalCommand::Login),
+            },
+        );
     }
     let section = setup_section_name(args.section);
     let mutating_flags = args.reset || args.reconfigure || args.quick || section.is_some();
@@ -157,6 +163,61 @@ fn interactive_wizard(
             .collect(),
     };
     for section in candidates {
+        if only_section.is_none() && section == "model" {
+            write!(
+                std::io::stdout(),
+                "Choose an inference provider now (leave blank to skip):\n"
+            )?;
+            let entries = crate::provider::catalog::entries();
+            for (index, entry) in entries.iter().enumerate() {
+                std::io::stdout().write_all(
+                    format!(
+                        "  {}. {} - {} ({})\n",
+                        index + 1,
+                        entry.slug,
+                        entry.label,
+                        entry.default_model.as_deref().unwrap_or("no default")
+                    )
+                    .as_bytes(),
+                )?;
+            }
+            write!(std::io::stdout(), "Provider [name or number]: ")?;
+            std::io::stdout().flush()?;
+            let selection = lines
+                .next()
+                .transpose()?
+                .map(|line| line.trim().to_owned())
+                .unwrap_or_default();
+            if !selection.is_empty() {
+                let provider_slug = if let Ok(index) = selection.parse::<usize>() {
+                    entries
+                        .get(index.saturating_sub(1))
+                        .map(|entry| entry.slug.clone())
+                } else {
+                    crate::provider::catalog::find(&selection)
+                        .map(|entry| entry.slug.clone())
+                        .or(Some(selection.clone()))
+                };
+                if let Some(slug) = provider_slug {
+                    let default_model = crate::provider::catalog::default_model(&slug)
+                        .unwrap_or("")
+                        .to_owned();
+                    write!(std::io::stdout(), "Model [{default_model}]: ")?;
+                    std::io::stdout().flush()?;
+                    let model = lines
+                        .next()
+                        .transpose()?
+                        .map(|line| line.trim().to_owned())
+                        .filter(|line| !line.is_empty())
+                        .unwrap_or(default_model);
+                    if !model.is_empty() {
+                        super::models::set_route(home, false, &format!("{slug}/{model}"))?;
+                        configured.push("model");
+                    }
+                }
+            }
+            continue;
+        }
         write!(std::io::stdout(), "Configure {section}? [Y/n] ")?;
         std::io::stdout().flush()?;
         let answer = lines

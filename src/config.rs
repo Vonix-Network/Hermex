@@ -408,19 +408,27 @@ fn promote_model_keys(base: &mut Value, overlay: &mut Value) {
 
 // ---- Managed scope ------------------------------------------------------
 
-/// Resolve the managed-scope directory. `$HERMES_MANAGED_DIR` is an
-/// IT-only override and wins when it names an existing directory; otherwise
-/// POSIX hosts use `/etc/hermes` when present.
+/// Resolve the managed-scope directory. `$HERMEX_MANAGED_DIR` (legacy
+/// `$HERMES_MANAGED_DIR`) is an IT-only override and wins when it names an
+/// existing directory; otherwise POSIX hosts check `/etc/hermex` then
+/// `/etc/hermes` when present.
 pub fn managed_config_dir() -> Option<PathBuf> {
-    if let Some(value) = env::var_os("HERMES_MANAGED_DIR") {
-        if value.is_empty() {
-            return None;
+    for key in ["HERMEX_MANAGED_DIR", "HERMES_MANAGED_DIR"] {
+        if let Some(value) = env::var_os(key) {
+            if value.is_empty() {
+                return None;
+            }
+            let path = PathBuf::from(value);
+            return path.is_dir().then_some(path);
         }
-        let path = PathBuf::from(value);
-        return path.is_dir().then_some(path);
     }
-    let path = PathBuf::from("/etc/hermes");
-    path.is_dir().then_some(path)
+    for path in ["/etc/hermex", "/etc/hermes"] {
+        let path = PathBuf::from(path);
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 pub fn load_managed_config() -> Result<Option<Value>, AppError> {

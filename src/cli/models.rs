@@ -442,10 +442,7 @@ fn set(home: &ProfileHome, ignore_user_config: bool, route: &str) -> Result<Stri
     let registry = provider::default_provider_registry();
     let provider_name = provider::runtime::canonical_provider(&provider_name);
     let catalog_known = catalog::find(&provider_name).is_some();
-    if !registry.names().contains(&provider_name)
-        && !catalog_known
-        && provider_name != "custom"
-    {
+    if !registry.names().contains(&provider_name) && !catalog_known && provider_name != "custom" {
         let mut available = provider::catalog::entries()
             .iter()
             .map(|entry| entry.slug.clone())

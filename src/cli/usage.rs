@@ -67,7 +67,11 @@ fn number(value: Option<&Value>) -> Option<f64> {
         value
             .as_f64()
             .or_else(|| value.as_u64().map(|n| n as f64))
-            .or_else(|| value.as_str().and_then(|text| text.trim().parse::<f64>().ok()))
+            .or_else(|| {
+                value
+                    .as_str()
+                    .and_then(|text| text.trim().parse::<f64>().ok())
+            })
     })
 }
 
@@ -114,7 +118,10 @@ fn codex_usage(home: &ProfileHome) -> Result<Option<UsageSnapshot>, AppError> {
     };
     let rate_limit = payload.get("rate_limit").cloned().unwrap_or(Value::Null);
     let mut windows = Vec::new();
-    for (key_name, fallback) in [("primary_window", "Session"), ("secondary_window", "Weekly")] {
+    for (key_name, fallback) in [
+        ("primary_window", "Session"),
+        ("secondary_window", "Weekly"),
+    ] {
         let Some(window) = rate_limit.get(key_name) else {
             continue;
         };
@@ -194,9 +201,11 @@ fn anthropic_usage(home: &ProfileHome) -> Result<Option<UsageSnapshot>, AppError
                     .get("providers")
                     .and_then(|providers| providers.get("anthropic"))
                     .and_then(|state| {
-                        state
-                            .get("access_token")
-                            .or_else(|| state.get("tokens").and_then(|tokens| tokens.get("access_token")))
+                        state.get("access_token").or_else(|| {
+                            state
+                                .get("tokens")
+                                .and_then(|tokens| tokens.get("access_token"))
+                        })
                     })
                     .and_then(Value::as_str)
                     .unwrap_or("")
@@ -223,7 +232,10 @@ fn anthropic_usage(home: &ProfileHome) -> Result<Option<UsageSnapshot>, AppError
         }));
     }
     let headers = vec![
-        ("Authorization".to_owned(), format!("Bearer {}", token.trim())),
+        (
+            "Authorization".to_owned(),
+            format!("Bearer {}", token.trim()),
+        ),
         ("Accept".to_owned(), "application/json".to_owned()),
         ("Content-Type".to_owned(), "application/json".to_owned()),
         ("anthropic-beta".to_owned(), "oauth-2025-04-20".to_owned()),
@@ -268,14 +280,21 @@ fn anthropic_usage(home: &ProfileHome) -> Result<Option<UsageSnapshot>, AppError
     }
     let mut details = Vec::new();
     if let Some(extra) = payload.get("extra_usage") {
-        if extra.get("is_enabled").and_then(Value::as_bool).unwrap_or(false) {
+        if extra
+            .get("is_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             if let (Some(used), Some(limit)) = (
                 number(extra.get("used_credits")),
                 number(extra.get("monthly_limit")),
             ) {
                 details.push(format!(
                     "Extra usage: {used:.2} / {limit:.2} {}",
-                    extra.get("currency").and_then(Value::as_str).unwrap_or("USD")
+                    extra
+                        .get("currency")
+                        .and_then(Value::as_str)
+                        .unwrap_or("USD")
                 ));
             }
         }
@@ -377,22 +396,21 @@ fn render_human(snapshot: &UsageSnapshot) -> String {
 }
 
 pub fn usage_command(home: &ProfileHome, args: UsageArgs) -> Result<String, AppError> {
-    let provider = match args
-        .provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(provider_runtime::canonical_provider)
-        .or_else(|| configured_provider(home))
-    {
-        Some(provider) => provider,
-        None => {
-            return Err(AppError::InvalidInput(
+    let provider =
+        match args
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(provider_runtime::canonical_provider)
+            .or_else(|| configured_provider(home))
+        {
+            Some(provider) => provider,
+            None => return Err(AppError::InvalidInput(
                 "No provider is configured. Pass --provider <slug> or configure a model provider."
                     .into(),
-            ))
-        }
-    };
+            )),
+        };
     let snapshot = match provider.as_str() {
         "openai-codex" => codex_usage(home)?,
         "anthropic" => anthropic_usage(home)?,
@@ -424,7 +442,10 @@ pub fn usage_command(home: &ProfileHome, args: UsageArgs) -> Result<String, AppE
             "details": snapshot.details,
             "unavailable_reason": snapshot.unavailable_reason,
         });
-        return Ok(format!("{}\n", serde_json::to_string_pretty(&document).unwrap()));
+        return Ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&document).unwrap()
+        ));
     }
     if snapshot.windows.is_empty() && snapshot.details.is_empty() {
         if let Some(reason) = snapshot.unavailable_reason.as_deref() {

@@ -54,7 +54,7 @@ fn write_exe(path: &Path, body: &str) {
 fn fake_binary(marker: &str) -> String {
     format!(
         "#!/usr/bin/env bash\n\
-         if [ \"${{1:-}}\" = \"--version\" ]; then printf 'hermes 1.1.0\\n'; exit 0; fi\n\
+         if [ \"${{1:-}}\" = \"--version\" ]; then printf 'Hermex v1.1.0\\n'; exit 0; fi\n\
          printf '{marker}\\n'\n"
     )
 }
@@ -116,9 +116,9 @@ fn install_dry_run_prints_every_path_and_writes_nothing() {
     assert_success(&output);
     let plan = stdout(&output);
 
-    let unit = scratch.path(".config/systemd/user/hermes-agent.service");
+    let unit = scratch.path(".config/systemd/user/hermex.service");
     for expected in [
-        format!("CREATE {}/bin/hermes", prefix.display()),
+        format!("CREATE {}/bin/hermex", prefix.display()),
         format!("CREATE {} (directory, mode 0700)", profile.display()),
         format!("CREATE {}/config.yaml.example", profile.display()),
         format!(
@@ -126,7 +126,7 @@ fn install_dry_run_prints_every_path_and_writes_nothing() {
             profile.display()
         ),
         format!("CREATE {}", unit.display()),
-        format!("RUN {}/bin/hermes --version", prefix.display()),
+        format!("RUN {}/bin/hermex --version", prefix.display()),
         "DRY_RUN no changes were made".to_owned(),
     ] {
         assert!(
@@ -169,10 +169,10 @@ fn reinstall_upgrades_in_place_preserves_profile_and_uninstalls() {
     let output = run_script(&install_script(), &first_args, &scratch.root);
     assert_success(&output);
 
-    let installed = prefix.join("bin/hermes");
-    let previous = prefix.join("lib/hermes/previous");
-    let version_file = prefix.join("lib/hermes/VERSION");
-    let unit = scratch.path(".config/systemd/user/hermes-agent.service");
+    let installed = prefix.join("bin/hermex");
+    let previous = prefix.join("lib/hermex/previous");
+    let version_file = prefix.join("lib/hermex/VERSION");
+    let unit = scratch.path(".config/systemd/user/hermex.service");
     assert!(fs::read_to_string(&installed)
         .unwrap()
         .contains("marker-v1"));
@@ -192,7 +192,7 @@ fn reinstall_upgrades_in_place_preserves_profile_and_uninstalls() {
     let unit_text = fs::read_to_string(&unit).unwrap();
     assert!(
         unit_text.contains(&format!(
-            "ExecStart={}/bin/hermes gateway run",
+            "ExecStart={}/bin/hermex gateway run",
             prefix.display()
         )),
         "unit did not use the requested prefix:\n{unit_text}"
@@ -231,7 +231,7 @@ fn reinstall_upgrades_in_place_preserves_profile_and_uninstalls() {
     assert_success(&output);
     assert!(!installed.exists(), "uninstall left the binary");
     assert!(
-        !prefix.join("lib/hermes").exists(),
+        !prefix.join("lib/hermex").exists(),
         "uninstall left lib data"
     );
     assert!(!unit.exists(), "uninstall left the service unit");
@@ -311,7 +311,7 @@ fn bundle_is_deterministic_and_self_verifying() {
         .to_owned();
     assert_eq!(digest.len(), 64, "not a sha256: {digest}");
 
-    let name = "hermes-agent-1.1.0-x86_64-unknown-linux-gnu.tar.gz";
+    let name = "hermex-1.1.0-x86_64-unknown-linux-gnu.tar.gz";
     let first_archive = first_out.join(name);
     assert!(first_archive.is_file(), "missing {first_archive:?}");
     assert_eq!(
@@ -344,12 +344,13 @@ fn bundle_is_deterministic_and_self_verifying() {
         .unwrap();
     assert_success(&output);
 
-    let package = extracted.join("hermes-agent-1.1.0-x86_64-unknown-linux-gnu");
+    let package = extracted.join("hermex-1.1.0-x86_64-unknown-linux-gnu");
     for member in [
-        "bin/hermes",
+        "bin/hermex",
+        "bin/hermes-agent-rs",
         "LICENSE",
         "README.md",
-        "hermes-agent.service",
+        "hermex.service",
         "SHA256SUMS",
     ] {
         assert!(package.join(member).is_file(), "bundle omits {member}");
@@ -424,7 +425,7 @@ fn dockerfile_declares_hardened_runtime_contract() {
     assert!(
         lines
             .iter()
-            .any(|line| line.starts_with("ENTRYPOINT") && line.contains("/usr/local/bin/hermes")),
+            .any(|line| line.starts_with("ENTRYPOINT") && line.contains("/usr/local/bin/hermex")),
         "entrypoint is not the hermes binary"
     );
     for forbidden in ["config.yaml", ".env", "credentials", ".hermes"] {

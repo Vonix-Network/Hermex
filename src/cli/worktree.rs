@@ -581,11 +581,11 @@ pub fn worktree_space_shortfall(
 pub fn shortfall_summary(sf: &WorktreeSpaceShortfall) -> String {
     let checkout = if sf.checkout_bytes > 0 {
         format!(
-            "A new worktree of this repo needs about {}, and Hermes keeps ",
+            "A new worktree of this repo needs about {}, and Hermex keeps ",
             format_size(sf.checkout_bytes)
         )
     } else {
-        "Hermes keeps ".to_owned()
+        "Hermex keeps ".to_owned()
     };
     format!(
         "Not creating a worktree: {} is on a disk with {} free. {}{} free so sessions and tools can still write.",
@@ -598,7 +598,7 @@ pub fn shortfall_summary(sf: &WorktreeSpaceShortfall) -> String {
 
 pub fn shortfall_message(sf: &WorktreeSpaceShortfall, anyway: &str) -> String {
     format!(
-        "{}\nTo get past this:\n  - free space: hermes worktree prune --emergency  (deletes dependency folders and idle worktrees Hermes made; no work is lost)\n  - lower or turn off the margin: hermes config set worktree_min_free_gb 0\n  - or {anyway}",
+        "{}\nTo get past this:\n  - free space: hermex worktree prune --emergency  (deletes dependency folders and idle worktrees Hermex made; no work is lost)\n  - lower or turn off the margin: hermex config set worktree_min_free_gb 0\n  - or {anyway}",
         shortfall_summary(sf)
     )
 }
@@ -3490,7 +3490,7 @@ fn format_list_lines(
     let mut out = String::new();
     if !archives.is_empty() {
         out.push_str(&format!(
-            "{} archived worktree(s) (restore with `hermes worktree restore <name>`):\n",
+            "{} archived worktree(s) (restore with `hermex worktree restore <name>`):\n",
             archives.len()
         ));
         let now = now_secs();
@@ -3561,7 +3561,7 @@ fn format_list_lines(
             ));
         }
         out.push_str(&format!(
-            "\n{} tree(s), {} total — {} reclaimable now via `hermes worktree prune`.\n",
+            "\n{} tree(s), {} total — {} reclaimable now via `hermex worktree prune`.\n",
             rows.len(),
             fmt_size_mb(Some(total_mb)),
             fmt_size_mb(Some(reapable_mb))
@@ -3588,7 +3588,7 @@ fn format_list_lines(
             out.push_str(&format!("  {}  [{branch}]  {state}\n", ext.path));
         }
         if external.iter().any(|e| e.missing && !e.locked) {
-            out.push_str("  Stale registrations (MISSING) are cleaned by `hermes worktree prune` (metadata only).\n");
+            out.push_str("  Stale registrations (MISSING) are cleaned by `hermex worktree prune` (metadata only).\n");
         }
     }
     let deletable = audit_branches(repo_root)
@@ -3640,7 +3640,7 @@ pub fn worktree_command(home: &ProfileHome, args: WorktreeArgs) -> Result<String
     };
     if args.emergency && args.branches_only {
         return Err(AppError::OracleFailure(
-            "--branches-only leaves worktrees alone and --emergency removes them; nothing was done. Run `hermes worktree prune --emergency` or `hermes worktree prune --branches-only`.".to_owned(),
+            "--branches-only leaves worktrees alone and --emergency removes them; nothing was done. Run `hermex worktree prune --emergency` or `hermex worktree prune --branches-only`.".to_owned(),
         ));
     }
     if args.emergency {
@@ -3657,7 +3657,7 @@ pub fn worktree_command(home: &ProfileHome, args: WorktreeArgs) -> Result<String
         }
         if real_repos.is_empty() {
             return Err(AppError::OracleFailure(
-                "No git repository here and none with Hermes worktrees on record (or pass --repo <path>)."
+                "No git repository here and none with Hermex worktrees on record (or pass --repo <path>)."
                     .to_owned(),
             ));
         }
@@ -3723,7 +3723,7 @@ pub fn worktree_command(home: &ProfileHome, args: WorktreeArgs) -> Result<String
     if action == "restore" {
         let Some(name) = args.name.clone() else {
             return Err(AppError::OracleFailure(
-                "Usage: hermes worktree restore <name> [--path DIR]".to_owned(),
+                "Usage: hermex worktree restore <name> [--path DIR]".to_owned(),
             ));
         };
         match restore_archive(&repo_root, &name, args.path.as_deref()) {
@@ -3888,7 +3888,7 @@ pub fn worktree_command(home: &ProfileHome, args: WorktreeArgs) -> Result<String
     }
     if !actions.is_empty() {
         out.push_str(
-            "Attended reclaim (`hermes worktree prune` only; the automatic sweep is the table above):\n",
+            "Attended reclaim (`hermex worktree prune` only; the automatic sweep is the table above):\n",
         );
         for line in &actions {
             out.push_str(&format!("  {line}\n"));

@@ -263,8 +263,28 @@ impl ApprovalPolicy {
             }
         };
 
-        let mode = parse_mode(get(block, "mode"))?;
-        let yolo = parse_yolo(get(block, "yolo"))?;
+        let mut mode = parse_mode(get(block, "mode"))?;
+        let mut yolo = parse_yolo(get(block, "yolo"))?;
+        // CLI flags (`--yolo`, `--safe-mode`) are per-process overrides.
+        if std::env::var("HERMEX_YOLO")
+            .or_else(|_| std::env::var("HERMES_YOLO"))
+            .ok()
+            .as_deref()
+            == Some("1")
+        {
+            yolo = true;
+        }
+        if std::env::var("HERMEX_SAFE_MODE")
+            .or_else(|_| std::env::var("HERMES_SAFE_MODE"))
+            .ok()
+            .as_deref()
+            == Some("1")
+        {
+            yolo = false;
+            if matches!(mode, ApprovalMode::Allow) {
+                mode = ApprovalMode::Ask;
+            }
+        }
         let allowlist = parse_string_list(get(block, "allowlist"), "allowlist")?;
         let deny = parse_string_list(get(block, "deny"), "deny")?;
         let workspace = parse_optional_string(get(block, "workspace"), "workspace")?;

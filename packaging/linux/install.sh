@@ -18,16 +18,17 @@ if [ -z "$SOURCE_DIR" ]; then
     SOURCE_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 fi
 BIN=""
-for candidate in "$SOURCE_DIR/hermes-agent-rs" "$SOURCE_DIR/hermex.exe" "$SOURCE_DIR/hermex"; do
+for candidate in "$SOURCE_DIR/hermex" "$SOURCE_DIR/hermex.exe" "$SOURCE_DIR/hermes-agent-rs"; do
     if [ -x "$candidate" ]; then BIN="$candidate"; break; fi
 done
 if [ -z "$BIN" ]; then
-    echo "Hermex binary not found in $SOURCE_DIR (expected hermes-agent-rs)" >&2
+    echo "Hermex binary not found in $SOURCE_DIR (expected hermex)" >&2
     exit 1
 fi
 LIBDIR="$PREFIX/lib/hermex"
 mkdir -p "$LIBDIR" "$PREFIX/bin"
-install -m 0755 "$BIN" "$LIBDIR/hermes-agent-rs"
+install -m 0755 "$BIN" "$LIBDIR/hermex"
+ln -sf hermex "$LIBDIR/hermes-agent-rs"
 if [ -d "$SOURCE_DIR/skills" ]; then
     rm -rf "$LIBDIR/skills"
     cp -R "$SOURCE_DIR/skills" "$LIBDIR/skills"
@@ -43,7 +44,7 @@ if [ -n "${HERMEX_LIB_PREFIX:-}" ]; then
     HERMEX_LIB="$HERMEX_LIB_PREFIX/lib/hermex"
 fi
 export HERMEX_HOME="${HERMEX_HOME:-$HOME/.hermex}"
-exec "$HERMEX_LIB/hermes-agent-rs" "$@"
+exec "$HERMEX_LIB/hermex" "$@"
 EOF
 chmod 0755 "$PREFIX/bin/hermex"
 # Record install prefix for the launcher if non-default.

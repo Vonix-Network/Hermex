@@ -86,34 +86,15 @@ fn success(output: &Output) -> String {
     stdout(output)
 }
 
-#[cfg(not(windows))]
 #[test]
-fn version_matches_v108_oracle() {
+fn version_is_hermex_branded() {
     let _guard = serial();
     let home = TempHome::new("version");
     let output = home.run(&["--version"]);
     let text = success(&output);
-    assert_eq!(
-        text,
-        lf(include_str!(
-            "../parity/app-cases/example-001-version.stdout"
-        ))
-    );
-    assert_eq!(text, lf(frontdoor::version_text()));
-    assert_eq!(frontdoor::INSTALL_DIR, V110_INSTALL_DIR);
-    assert!(text.contains("Hermes Agent v1.1.0 (2026.9.24)"));
-    assert!(text.contains(&format!("Install directory: {V110_INSTALL_DIR}\n")));
-}
-
-#[cfg(windows)]
-#[test]
-fn version_is_sanitized_hermex_on_windows() {
-    let _guard = serial();
-    let home = TempHome::new("version");
-    let output = home.run(&["--version"]);
-    let text = success(&output);
-    assert_eq!(text, lf(frontdoor::version_text()));
+    assert_eq!(text, lf(&frontdoor::version_text()));
     assert!(text.contains("Hermex v1.1.0"));
+    assert!(text.contains("upstream Hermes Agent 064c0c9df2d1"));
     assert!(!text.contains("/home/vibegonex"));
     assert!(!text.contains("Python:"));
     assert!(!text.contains("OpenAI SDK:"));
@@ -127,9 +108,11 @@ fn top_level_help_matches_v108_oracle() {
     let text = success(&output);
     assert_eq!(
         text,
-        lf(include_str!("../parity/app-cases/example-002-help.stdout"))
+        lf(&frontdoor::brand_text(include_str!(
+            "../parity/app-cases/example-002-help.stdout"
+        )))
     );
-    assert_eq!(text, lf(frontdoor::top_help()));
+    assert_eq!(text, lf(&frontdoor::top_help()));
 }
 
 #[test]
@@ -177,8 +160,12 @@ fn command_help_matches_v108_corpus() {
     for (command, expected) in cases {
         let output = home.run(&[command, "--help"]);
         let text = success(&output);
-        assert_eq!(text, lf(expected), "{command} --help");
-        let expected_help = frontdoor::command_help(command).map(lf);
+        assert_eq!(
+            text,
+            lf(&frontdoor::brand_text(expected)),
+            "{command} --help"
+        );
+        let expected_help = frontdoor::command_help(command).map(|s| lf(&s));
         assert_eq!(
             Some(text.as_str()),
             expected_help.as_deref(),
@@ -193,23 +180,26 @@ fn changed_v108_help_assets_match_oracle() {
     let home = TempHome::new("changed-help");
     let worktree = home.run(&["worktree", "--help"]);
     let worktree = success(&worktree);
-    assert_eq!(worktree, lf(WORKTREE_HELP));
+    assert_eq!(worktree, lf(&frontdoor::brand_text(WORKTREE_HELP)));
     let prune = home.run(&["worktree", "prune", "--help"]);
     let prune = success(&prune);
-    assert_eq!(prune, lf(WORKTREE_PRUNE_HELP));
+    assert_eq!(prune, lf(&frontdoor::brand_text(WORKTREE_PRUNE_HELP)));
     let auto_update = home.run(&["plugins", "auto-update", "--help"]);
     let auto_update = success(&auto_update);
-    assert_eq!(auto_update, lf(PLUGINS_AUTO_UPDATE_HELP));
+    assert_eq!(
+        auto_update,
+        lf(&frontdoor::brand_text(PLUGINS_AUTO_UPDATE_HELP))
+    );
     let connectors = home.run(&["connectors", "--help"]);
     let connectors = success(&connectors);
     assert_eq!(
         connectors,
-        lf(frontdoor::command_help("connectors").unwrap())
+        lf(&frontdoor::command_help("connectors").unwrap())
     );
     assert!(connectors.contains("enable,disable"), "{connectors}");
     let machines = home.run(&["machines", "--help"]);
     let machines = success(&machines);
-    assert_eq!(machines, lf(frontdoor::command_help("machines").unwrap()));
+    assert_eq!(machines, lf(&frontdoor::command_help("machines").unwrap()));
 }
 
 #[test]
@@ -245,9 +235,9 @@ fn models_help_is_v108_refusal_without_legacy_warning() {
     assert!(output.stdout.is_empty(), "stdout: {}", stdout(&output));
     assert_eq!(
         stderr(&output),
-        "hermes: 'models' is not a `hermes` command.\n\
+        "hermex: 'models' is not a `hermex` command.\n\
 Did you mean: model?\n\
-Run `hermes --help` to see all commands.\n"
+Run `hermex --help` to see all commands.\n"
     );
 }
 

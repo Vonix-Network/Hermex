@@ -51,9 +51,7 @@ pub enum MoaCommand {
 
 fn parse_slot(raw: &str) -> Result<Value, AppError> {
     let (provider, model) = raw.split_once('/').ok_or_else(|| {
-        AppError::InvalidInput(format!(
-            "model slot must be provider/model, got {raw:?}"
-        ))
+        AppError::InvalidInput(format!("model slot must be provider/model, got {raw:?}"))
     })?;
     let provider = provider.trim();
     let model = model.trim();
@@ -227,14 +225,18 @@ fn fallback_entries(home: &ProfileHome, ignore: bool) -> Result<Vec<String>, App
                 return Some(route.trim().to_owned());
             }
             let provider = item.get("provider").and_then(serde_yaml::Value::as_str)?;
-            let model = item.get("model").and_then(serde_yaml::Value::as_str).unwrap_or("");
+            let model = item
+                .get("model")
+                .and_then(serde_yaml::Value::as_str)
+                .unwrap_or("");
             Some(format!("{provider}/{model}"))
         })
         .collect())
 }
 
 fn save_fallback(home: &ProfileHome, entries: &[String]) -> Result<(), AppError> {
-    let yaml = serde_yaml::to_string(&entries).map_err(|error| AppError::Config(error.to_string()))?;
+    let yaml =
+        serde_yaml::to_string(&entries).map_err(|error| AppError::Config(error.to_string()))?;
     config::set(home, "fallback_providers", yaml.trim())?;
     Ok(())
 }
@@ -327,10 +329,14 @@ pub fn fallback_command(
                     Err("missing model".to_owned())
                 } else {
                     match crate::provider::runtime::validate_route(&route) {
-                        Ok(()) => match crate::provider::runtime::resolve_auth(home, &provider, "") {
+                        Ok(()) => match crate::provider::runtime::resolve_auth(home, &provider, "")
+                        {
                             Ok((key, _)) => {
                                 if key.as_deref().map(str::trim).unwrap_or("").is_empty()
-                                    && !matches!(provider.as_str(), "custom" | "ollama" | "lmstudio")
+                                    && !matches!(
+                                        provider.as_str(),
+                                        "custom" | "ollama" | "lmstudio"
+                                    )
                                 {
                                     Err("no credentials configured".to_owned())
                                 } else {
@@ -434,23 +440,22 @@ pub fn monitoring_command(
         MonitoringCommand::Status => {
             let config_value =
                 config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
-            let mon = config::get(&config_value, "monitoring")
-                .and_then(serde_yaml::Value::as_mapping);
+            let mon =
+                config::get(&config_value, "monitoring").and_then(serde_yaml::Value::as_mapping);
             let section = |key: &str| -> Option<&serde_yaml::Value> {
                 mon.and_then(|mapping| mapping.get(serde_yaml::Value::String(key.into())))
             };
-            let gh = section("gateway_health_export")
-                .and_then(serde_yaml::Value::as_mapping);
+            let gh = section("gateway_health_export").and_then(serde_yaml::Value::as_mapping);
             let gh_val = |key: &str| -> Option<&serde_yaml::Value> {
                 gh.and_then(|mapping| mapping.get(serde_yaml::Value::String(key.into())))
             };
             let bool_or = |value: Option<&serde_yaml::Value>, default: bool| {
-                value.and_then(serde_yaml::Value::as_bool).unwrap_or(default)
+                value
+                    .and_then(serde_yaml::Value::as_bool)
+                    .unwrap_or(default)
             };
             let int_or = |value: Option<&serde_yaml::Value>, default: i64| {
-                value
-                    .and_then(serde_yaml::Value::as_i64)
-                    .unwrap_or(default)
+                value.and_then(serde_yaml::Value::as_i64).unwrap_or(default)
             };
             let enabled = bool_or(gh_val("enabled"), false);
             let otlp = section("export")
@@ -472,16 +477,28 @@ pub fn monitoring_command(
             if enabled {
                 output.push_str(&format!(
                     "    Metrics:            {} (interval {}s)\n",
-                    if bool_or(gh_val("metrics_enabled"), true) { "on" } else { "off" },
+                    if bool_or(gh_val("metrics_enabled"), true) {
+                        "on"
+                    } else {
+                        "off"
+                    },
                     int_or(gh_val("export_interval_seconds"), 60)
                 ));
                 output.push_str(&format!(
                     "    Diagnostic events:  {}\n",
-                    if bool_or(gh_val("diagnostic_events_enabled"), true) { "on" } else { "off" }
+                    if bool_or(gh_val("diagnostic_events_enabled"), true) {
+                        "on"
+                    } else {
+                        "off"
+                    }
                 ));
                 output.push_str(&format!(
                     "    Warning/error logs: {} (interval {}s)\n",
-                    if bool_or(gh_val("warning_error_events_enabled"), true) { "on" } else { "off" },
+                    if bool_or(gh_val("warning_error_events_enabled"), true) {
+                        "on"
+                    } else {
+                        "off"
+                    },
                     int_or(gh_val("logs_export_interval_seconds"), 5)
                 ));
                 output.push_str(
@@ -493,7 +510,8 @@ pub fn monitoring_command(
             } else {
                 output.push_str("  OTLP endpoint:  not configured (monitoring.export.otlp)\n");
             }
-            output.push_str("  OTel SDK:       not installed (optional extra: hermes-agent[otlp])\n");
+            output
+                .push_str("  OTel SDK:       not installed (optional extra: hermes-agent[otlp])\n");
             output.push_str(
                 "\n  Scope: gateway service health + redacted diagnostics only.\n  No prompts, messages, tool args/results, usage analytics, or traces.\n",
             );
@@ -594,7 +612,9 @@ pub fn insights_command(
     if cost_known {
         output.push_str(&format!("  Cost:         ${cost:.4}\n"));
     } else {
-        output.push_str(&format!("  Cost:         ${cost:.4} (some calls unpriced)\n"));
+        output.push_str(&format!(
+            "  Cost:         ${cost:.4} (some calls unpriced)\n"
+        ));
     }
     if !rows.is_empty() {
         output.push_str("\n  Top sessions:\n");
@@ -675,7 +695,8 @@ struct Bundle {
 
 fn load_bundle(path: &Path) -> Option<Bundle> {
     let text = std::fs::read_to_string(path).ok()?;
-    let value: serde_yaml::Value = serde_yaml::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let name = value
         .get("name")
         .and_then(serde_yaml::Value::as_str)
@@ -735,7 +756,9 @@ fn list_bundles(home: &ProfileHome) -> Vec<Bundle> {
                 .filter(|path| {
                     path.extension()
                         .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+                        .is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml")
+                        })
                 })
                 .filter_map(|path| load_bundle(&path))
                 .collect()
@@ -769,13 +792,21 @@ pub fn bundles_command(home: &ProfileHome, args: BundlesArgs) -> Result<String, 
                     bundle.description
                 ));
             }
-            output.push_str(&format!("\nBundles directory: {}\n", bundles_dir(home).display()));
+            output.push_str(&format!(
+                "\nBundles directory: {}\n",
+                bundles_dir(home).display()
+            ));
             Ok(output)
         }
         BundlesCommand::Show { name } => {
             let slug = slugify(&name);
-            let Some(bundle) = list_bundles(home).into_iter().find(|bundle| bundle.slug == slug) else {
-                return Err(AppError::InvalidInput(format!("Bundle {name:?} not found.")));
+            let Some(bundle) = list_bundles(home)
+                .into_iter()
+                .find(|bundle| bundle.slug == slug)
+            else {
+                return Err(AppError::InvalidInput(format!(
+                    "Bundle {name:?} not found."
+                )));
             };
             let mut output = format!("/{}  {}\n", bundle.slug, bundle.name);
             if !bundle.description.is_empty() {
@@ -838,7 +869,10 @@ pub fn bundles_command(home: &ProfileHome, args: BundlesArgs) -> Result<String, 
                 )));
             }
             let mut document = serde_yaml::Mapping::new();
-            document.insert("name".into(), serde_yaml::Value::String(name.trim().to_owned()));
+            document.insert(
+                "name".into(),
+                serde_yaml::Value::String(name.trim().to_owned()),
+            );
             if let Some(description) = description.filter(|value| !value.trim().is_empty()) {
                 document.insert(
                     "description".into(),
@@ -872,8 +906,14 @@ pub fn bundles_command(home: &ProfileHome, args: BundlesArgs) -> Result<String, 
         BundlesCommand::Delete { name } => {
             let slug = slugify(&name);
             let dir = bundles_dir(home);
-            let mut candidates = vec![dir.join(format!("{slug}.yaml")), dir.join(format!("{slug}.yml"))];
-            if let Some(bundle) = list_bundles(home).into_iter().find(|bundle| bundle.slug == slug) {
+            let mut candidates = vec![
+                dir.join(format!("{slug}.yaml")),
+                dir.join(format!("{slug}.yml")),
+            ];
+            if let Some(bundle) = list_bundles(home)
+                .into_iter()
+                .find(|bundle| bundle.slug == slug)
+            {
                 if !candidates.contains(&bundle.path) {
                     candidates.push(bundle.path);
                 }
@@ -884,14 +924,13 @@ pub fn bundles_command(home: &ProfileHome, args: BundlesArgs) -> Result<String, 
                     return Ok(format!("Deleted bundle: {}\n", path.display()));
                 }
             }
-            Err(AppError::InvalidInput(format!("Bundle {name:?} not found.")))
+            Err(AppError::InvalidInput(format!(
+                "Bundle {name:?} not found."
+            )))
         }
         BundlesCommand::Reload => {
             let bundles = list_bundles(home);
-            Ok(format!(
-                "Total bundles now: {}\n",
-                bundles.len()
-            ))
+            Ok(format!("Total bundles now: {}\n", bundles.len()))
         }
     }
 }
@@ -994,9 +1033,31 @@ exit 0
 pub struct ConsoleArgs {}
 
 const CONSOLE_COMMANDS: &[&str] = &[
-    "status", "doctor", "version", "config", "model", "models", "sessions", "memory", "skills",
-    "cron", "pause", "resume", "update", "logs", "prompt-size", "dump", "skin", "profile",
-    "project", "kanban", "webhook", "verify", "hooks", "checkpoints", "completion",
+    "status",
+    "doctor",
+    "version",
+    "config",
+    "model",
+    "models",
+    "sessions",
+    "memory",
+    "skills",
+    "cron",
+    "pause",
+    "resume",
+    "update",
+    "logs",
+    "prompt-size",
+    "dump",
+    "skin",
+    "profile",
+    "project",
+    "kanban",
+    "webhook",
+    "verify",
+    "hooks",
+    "checkpoints",
+    "completion",
 ];
 
 pub fn console_command() -> Result<String, AppError> {
@@ -1041,13 +1102,15 @@ pub fn console_command() -> Result<String, AppError> {
             argv.extend(tokens.iter().map(|token| (*token).to_owned()));
         }
         let args: Vec<std::ffi::OsString> = argv.into_iter().map(Into::into).collect();
-        match super::parse(args).and_then(|cli| super::execute(cli).map_err(|error| {
-            super::CliError::FrontDoor(super::frontdoor::FrontDoorError {
-                text: format!("{error}\n"),
-                code: 1,
-                stderr: false,
+        match super::parse(args).and_then(|cli| {
+            super::execute(cli).map_err(|error| {
+                super::CliError::FrontDoor(super::frontdoor::FrontDoorError {
+                    text: format!("{error}\n"),
+                    code: 1,
+                    stderr: false,
+                })
             })
-        })) {
+        }) {
             Ok(output) => print!("{output}"),
             Err(error) => {
                 let _ = error.print();
@@ -1092,25 +1155,35 @@ pub fn acp_command(
         std::env::set_var("HERMES_ACCEPT_HOOKS", "1");
     }
     if args.version {
-        return Ok(format!("Hermes ACP adapter v{}\n", env!("CARGO_PKG_VERSION")));
+        return Ok(format!(
+            "Hermes ACP adapter v{}\n",
+            env!("CARGO_PKG_VERSION")
+        ));
     }
     if args.check {
         return Ok("ACP adapter is available (protocol over stdio).\n".to_owned());
     }
     if args.setup || args.setup_browser {
-        return super::setup::setup_command(home, ignore_user_config, super::SetupArgs {
-            section: Some(super::SetupSectionArg::Model),
-            non_interactive: args.yes,
-            reset: false,
-            reconfigure: false,
-            quick: false,
-            portal: false,
-        });
+        return super::setup::setup_command(
+            home,
+            ignore_user_config,
+            super::SetupArgs {
+                section: Some(super::SetupSectionArg::Model),
+                non_interactive: args.yes,
+                reset: false,
+                reconfigure: false,
+                quick: false,
+                portal: false,
+            },
+        );
     }
     let config_value = config::load(home, ignore_user_config)?;
     let route = crate::provider::route(&config_value, None, None)?;
-    let mut adapter = crate::acp::AcpAdapter::new(home.clone(), route, crate::acp::AcpConfig::default())
-        .map_err(|error| AppError::InvalidInput(format!("ACP adapter init failed: {error:?}")))?;
+    let mut adapter =
+        crate::acp::AcpAdapter::new(home.clone(), route, crate::acp::AcpConfig::default())
+            .map_err(|error| {
+                AppError::InvalidInput(format!("ACP adapter init failed: {error:?}"))
+            })?;
     adapter
         .serve_stdio()
         .map_err(|error| AppError::InvalidInput(format!("ACP server failed: {error:?}")))?;
@@ -1265,11 +1338,17 @@ fn close_browser_profile(name: &str, dir: &Path) -> (bool, String) {
     if closed_any {
         (true, format!("Closed {name} (profile {})", dir.display()))
     } else if !errors.is_empty() {
-        (false, format!("Could not close {name}: {}", errors.join("; ")))
+        (
+            false,
+            format!("Could not close {name}: {}", errors.join("; ")),
+        )
     } else {
         (
             false,
-            format!("No running {name} process was holding the profile ({})", dir.display()),
+            format!(
+                "No running {name} process was holding the profile ({})",
+                dir.display()
+            ),
         )
     }
 }
@@ -1279,11 +1358,15 @@ pub fn browser_command(
     ignore_user_config: bool,
     args: BrowserArgs,
 ) -> Result<String, AppError> {
-    match args.command.unwrap_or(BrowserCommand::ExportSignins { json: false }) {
+    match args
+        .command
+        .unwrap_or(BrowserCommand::ExportSignins { json: false })
+    {
         BrowserCommand::CloseProfile { browser } => {
             let name = match browser.as_deref() {
-                Some(raw) => normalize_browser_name(raw)
-                    .ok_or_else(|| AppError::InvalidInput(format!("Unsupported browser {raw:?}.")))?,
+                Some(raw) => normalize_browser_name(raw).ok_or_else(|| {
+                    AppError::InvalidInput(format!("Unsupported browser {raw:?}."))
+                })?,
                 None => windows_default_browser().unwrap_or("chrome"),
             };
             let Some(dir) = browser_profile_dir(name) else {
@@ -1292,7 +1375,11 @@ pub fn browser_command(
                 )));
             };
             let (closed, message) = close_browser_profile(name, &dir);
-            if closed { Ok(format!("{message}\n")) } else { Ok(format!("{message}\n")) }
+            if closed {
+                Ok(format!("{message}\n"))
+            } else {
+                Ok(format!("{message}\n"))
+            }
         }
         BrowserCommand::ExportSignins { json: as_json } => {
             use std::io::IsTerminal;
@@ -1301,7 +1388,8 @@ pub fn browser_command(
                     "export-signins is used by Hermex Desktop; it prints cookie values and needs --json with stdout redirected to a pipe.".into(),
                 ));
             }
-            let config_value = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+            let config_value =
+                config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
             let use_real = config::get(&config_value, "browser.use_real_profile")
                 .and_then(serde_yaml::Value::as_bool)
                 .unwrap_or(false);
@@ -1479,8 +1567,7 @@ pub fn webhook_subscribe(
 ) -> Result<String, AppError> {
     use crate::web_common::{now_secs, random_hex, write_json_file};
     use crate::web_webhooks::{
-        find_webhook_key, webhook_base_url, webhook_enabled, webhook_subscriptions,
-        webhooks_path,
+        find_webhook_key, webhook_base_url, webhook_enabled, webhook_subscriptions, webhooks_path,
     };
     if !webhook_enabled(home) {
         return Err(AppError::InvalidInput(
@@ -1489,7 +1576,10 @@ pub fn webhook_subscribe(
     }
     let name = name.trim().to_ascii_lowercase().replace(' ', "-");
     let valid = !name.is_empty()
-        && name.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric())
         && name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
@@ -1520,7 +1610,12 @@ pub fn webhook_subscribe(
     let is_update = existing_key.is_some();
     let profile = route_profile
         .map(|value| value.trim().to_owned())
-        .or_else(|| existing.get("profile").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| {
+            existing
+                .get("profile")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| "default".to_owned());
     let existing_profile = existing
         .get("profile")
@@ -1584,7 +1679,10 @@ pub fn webhook_subscribe(
         route.insert("cron_job".into(), json!(cron_job.trim()));
     }
     if !deliver_chat_id.trim().is_empty() {
-        route.insert("deliver_extra".into(), json!({"chat_id": deliver_chat_id.trim()}));
+        route.insert(
+            "deliver_extra".into(),
+            json!({"chat_id": deliver_chat_id.trim()}),
+        );
     }
     let key = existing_key.unwrap_or_else(|| name.clone());
     subscriptions.insert(key, Value::Object(route.clone()));
@@ -1614,7 +1712,11 @@ trait IfEmpty {
 }
 impl IfEmpty for String {
     fn if_empty(self, fallback: &str) -> String {
-        if self.is_empty() { fallback.to_owned() } else { self }
+        if self.is_empty() {
+            fallback.to_owned()
+        } else {
+            self
+        }
     }
 }
 
@@ -1653,7 +1755,9 @@ pub fn webhook_list(home: &ProfileHome) -> Result<String, AppError> {
 
 pub fn webhook_remove(home: &ProfileHome, name: &str) -> Result<String, AppError> {
     use crate::web_common::write_json_file;
-    use crate::web_webhooks::{find_webhook_key, webhook_enabled, webhook_subscriptions, webhooks_path};
+    use crate::web_webhooks::{
+        find_webhook_key, webhook_enabled, webhook_subscriptions, webhooks_path,
+    };
     if !webhook_enabled(home) {
         return Err(AppError::InvalidInput(
             "Webhook platform is not enabled. Enable it with `hermex config set platforms.webhook.enabled true`."
@@ -1672,8 +1776,14 @@ pub fn webhook_remove(home: &ProfileHome, name: &str) -> Result<String, AppError
     Ok(format!("  Removed webhook subscription: {key}\n"))
 }
 
-pub fn webhook_test(home: &ProfileHome, name: &str, payload: Option<&str>) -> Result<String, AppError> {
-    use crate::web_webhooks::{find_webhook_key, webhook_base_url, webhook_enabled, webhook_subscriptions};
+pub fn webhook_test(
+    home: &ProfileHome,
+    name: &str,
+    payload: Option<&str>,
+) -> Result<String, AppError> {
+    use crate::web_webhooks::{
+        find_webhook_key, webhook_base_url, webhook_enabled, webhook_subscriptions,
+    };
     if !webhook_enabled(home) {
         return Err(AppError::InvalidInput(
             "Webhook platform is not enabled. Enable it with `hermex config set platforms.webhook.enabled true`."
@@ -1690,9 +1800,16 @@ pub fn webhook_test(home: &ProfileHome, name: &str, payload: Option<&str>) -> Re
     let route = subscriptions.get(&key).expect("key exists");
     let secret = route.get("secret").and_then(Value::as_str).unwrap_or("");
     let signature = route.get("signature").and_then(Value::as_str);
-    let profile = route.get("profile").and_then(Value::as_str).unwrap_or("default");
+    let profile = route
+        .get("profile")
+        .and_then(Value::as_str)
+        .unwrap_or("default");
     let base_url = webhook_base_url(home);
-    let prefix = if profile == "default" { String::new() } else { format!("/p/{profile}") };
+    let prefix = if profile == "default" {
+        String::new()
+    } else {
+        format!("/p/{profile}")
+    };
     let path = format!("{prefix}/webhooks/{key}");
     let body = payload
         .map(str::to_owned)
@@ -1722,7 +1839,9 @@ pub fn webhook_test(home: &ProfileHome, name: &str, payload: Option<&str>) -> Re
         Some(&body),
         std::time::Duration::from_secs(10),
     )
-    .map_err(|error| AppError::InvalidInput(format!("  Error: {error}\n  Is the gateway running?")))?;
+    .map_err(|error| {
+        AppError::InvalidInput(format!("  Error: {error}\n  Is the gateway running?"))
+    })?;
     Ok(format!(
         "  Sending test POST to {url}\n  Response ({}): {}\n",
         response.status,
@@ -1792,7 +1911,9 @@ fn vault_prompt_required(prompt: &str) -> Result<String, AppError> {
             return Ok(value.trim().to_owned());
         }
         if !std::io::stdin().is_terminal() {
-            return Err(AppError::InvalidInput(format!("{prompt} value is required.")));
+            return Err(AppError::InvalidInput(format!(
+                "{prompt} value is required."
+            )));
         }
     }
 }
@@ -1828,7 +1949,8 @@ pub fn vault_command(
     use crate::gateway::vault::{add_item, list_items, remove_item};
     match args.command.unwrap_or(VaultCommand::List) {
         VaultCommand::List => {
-            let items = list_items(home).map_err(|error| AppError::InvalidInput(error.to_string()))?;
+            let items =
+                list_items(home).map_err(|error| AppError::InvalidInput(error.to_string()))?;
             if items.is_empty() {
                 return Ok("Vault is empty. Add an item with `hermex vault add`.\n".to_owned());
             }
@@ -1841,11 +1963,15 @@ pub fn vault_command(
                     text("id"),
                     text("kind"),
                     text("label"),
-                    item.get("identifier").and_then(Value::as_str).unwrap_or("-"),
+                    item.get("identifier")
+                        .and_then(Value::as_str)
+                        .unwrap_or("-"),
                     text("origin")
                 ));
             }
-            output.push_str("Passwords are never shown; the agent fills them server-side from the handle.\n");
+            output.push_str(
+                "Passwords are never shown; the agent fills them server-side from the handle.\n",
+            );
             Ok(output)
         }
         VaultCommand::Add { kind } => {
@@ -1877,11 +2003,21 @@ pub fn vault_command(
                 };
                 let identifier = vault_prompt_required(&format!(
                     "{}: ",
-                    id_type.chars().next().map(|c| c.to_ascii_uppercase()).into_iter().chain(id_type.chars().skip(1)).collect::<String>()
+                    id_type
+                        .chars()
+                        .next()
+                        .map(|c| c.to_ascii_uppercase())
+                        .into_iter()
+                        .chain(id_type.chars().skip(1))
+                        .collect::<String>()
                 ))?;
                 let password = vault_prompt_secret("Password (hidden): ")?;
-                let otp = vault_prompt_secret("Authenticator key (optional, hidden; Enter to skip): ")?;
-                secret.insert("identifier_type".into(), json!(id_type.trim().to_ascii_lowercase()));
+                let otp =
+                    vault_prompt_secret("Authenticator key (optional, hidden; Enter to skip): ")?;
+                secret.insert(
+                    "identifier_type".into(),
+                    json!(id_type.trim().to_ascii_lowercase()),
+                );
                 secret.insert("identifier".into(), json!(identifier));
                 secret.insert("password".into(), json!(password));
                 if !otp.trim().is_empty() {
@@ -1921,7 +2057,11 @@ pub fn vault_command(
                     let prompt = format!(
                         "{}{}: ",
                         field.replace('_', " "),
-                        if required.contains(field) { "" } else { " (optional)" }
+                        if required.contains(field) {
+                            ""
+                        } else {
+                            " (optional)"
+                        }
                     );
                     let value = if chosen == "payment" || *field == "cvc" {
                         vault_prompt_secret(&prompt)?
@@ -1941,7 +2081,8 @@ pub fn vault_command(
             if let Some(origin) = origin {
                 params.insert("origin".into(), json!(origin));
             }
-            let id = add_item(home, &params).map_err(|error| AppError::InvalidInput(error.to_string()))?;
+            let id = add_item(home, &params)
+                .map_err(|error| AppError::InvalidInput(error.to_string()))?;
             Ok(format!(
                 "Stored. handle={id} kind={chosen} origin={}\n",
                 params.get("origin").and_then(Value::as_str).unwrap_or("-")
@@ -1972,7 +2113,9 @@ pub fn vault_command(
                 let enabling = enable.is_some();
                 let target = enable.or(disable).unwrap_or_default();
                 let normalized = target.trim().to_ascii_lowercase();
-                let Some((key, display, _)) = managers.iter().find(|(key, _, _)| *key == normalized) else {
+                let Some((key, display, _)) =
+                    managers.iter().find(|(key, _, _)| *key == normalized)
+                else {
                     return Err(AppError::InvalidInput(format!(
                         "Unknown password manager '{target}' (expected one of onepassword, bitwarden)"
                     )));
@@ -2024,7 +2167,9 @@ pub fn vault_command(
                     }
                 ));
             }
-            output.push_str("Managers are picked up automatically when their CLI is installed and signed in.\n");
+            output.push_str(
+                "Managers are picked up automatically when their CLI is installed and signed in.\n",
+            );
             Ok(output)
         }
         VaultCommand::Key { command } => {
@@ -2038,7 +2183,10 @@ pub fn vault_command(
                             .map_err(|error| AppError::Config(error.to_string()))?;
                         config::set(home, "vault.key_storage", yaml.trim())?;
                         return Ok(if existing {
-                            format!("Vault key stays in {} (vault.key_storage = file).\n", key_path.display())
+                            format!(
+                                "Vault key stays in {} (vault.key_storage = file).\n",
+                                key_path.display()
+                            )
                         } else {
                             format!("No vault key exists yet. The first saved item creates one at {} (vault.key_storage = file).\n", key_path.display())
                         });
@@ -2124,7 +2272,10 @@ fn journey_skill_frontmatter(text: &str) -> serde_yaml::Value {
     let Some(rest) = content.strip_prefix("---") else {
         return serde_yaml::Value::Null;
     };
-    let rest = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix('\n')).unwrap_or(rest);
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))
+        .unwrap_or(rest);
     let Some(end) = rest.find("\n---").or_else(|| rest.find("\r\n---")) else {
         return serde_yaml::Value::Null;
     };
@@ -2133,7 +2284,9 @@ fn journey_skill_frontmatter(text: &str) -> serde_yaml::Value {
 
 fn journey_ts(value: Option<&Value>) -> Option<i64> {
     match value? {
-        Value::Number(number) => number.as_i64().or_else(|| number.as_f64().map(|v| v as i64)),
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|v| v as i64)),
         Value::String(text) => {
             let trimmed = text.trim();
             if let Ok(number) = trimmed.parse::<i64>() {
@@ -2149,9 +2302,9 @@ fn journey_ts(value: Option<&Value>) -> Option<i64> {
 
 fn journey_yaml_ts(value: Option<&serde_yaml::Value>) -> Option<i64> {
     match value? {
-        serde_yaml::Value::Number(number) => {
-            number.as_i64().or_else(|| number.as_f64().map(|v| v as i64))
-        }
+        serde_yaml::Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|v| v as i64)),
         serde_yaml::Value::String(text) => journey_ts(Some(&Value::String(text.clone()))),
         _ => None,
     }
@@ -2308,7 +2461,11 @@ fn journey_graph(home: &ProfileHome) -> Result<Value, AppError> {
         if !seen_names.insert(name.clone()) {
             continue;
         }
-        let record = usage.get(&name).and_then(Value::as_object).cloned().unwrap_or_default();
+        let record = usage
+            .get(&name)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         let usage_ts = [
             "last_activity_at",
             "last_used_at",
@@ -2350,10 +2507,7 @@ fn journey_graph(home: &ProfileHome) -> Result<Value, AppError> {
             .get("created_by")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let use_count = record
-            .get("use_count")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+        let use_count = record.get("use_count").and_then(Value::as_i64).unwrap_or(0);
         let state = record
             .get("state")
             .and_then(Value::as_str)
@@ -2435,7 +2589,11 @@ fn journey_graph(home: &ProfileHome) -> Result<Value, AppError> {
             .filter_map(|skill| {
                 let name_tokens = journey_tokens(&skill.name);
                 let overlap = name_tokens.intersection(&text_tokens).count();
-                let hit = if text.contains(&skill.name.to_ascii_lowercase()) { 6 } else { 0 };
+                let hit = if text.contains(&skill.name.to_ascii_lowercase()) {
+                    6
+                } else {
+                    0
+                };
                 let score = hit + overlap;
                 (score > 0).then_some((score, skill.name.as_str()))
             })
@@ -2540,7 +2698,9 @@ fn journey_memory_file(home: &ProfileHome, source: &str) -> Option<PathBuf> {
 fn journey_parse_memory_id(node_id: &str) -> Result<(&str, Option<&str>), AppError> {
     let mut parts = node_id.split(':');
     if parts.next() != Some("memory") {
-        return Err(AppError::InvalidInput(format!("bad memory node id: {node_id:?}")));
+        return Err(AppError::InvalidInput(format!(
+            "bad memory node id: {node_id:?}"
+        )));
     }
     let source = parts
         .next()
@@ -2552,19 +2712,26 @@ fn journey_parse_memory_id(node_id: &str) -> Result<(&str, Option<&str>), AppErr
         .ok_or_else(|| AppError::InvalidInput(format!("bad memory node id: {node_id:?}")))?;
     let fingerprint = parts.next();
     if parts.next().is_some() {
-        return Err(AppError::InvalidInput(format!("bad memory node id: {node_id:?}")));
+        return Err(AppError::InvalidInput(format!(
+            "bad memory node id: {node_id:?}"
+        )));
     }
     Ok((source, fingerprint))
 }
 
-fn journey_memory_entry(home: &ProfileHome, node_id: &str) -> Result<(PathBuf, Vec<String>, usize), AppError> {
+fn journey_memory_entry(
+    home: &ProfileHome,
+    node_id: &str,
+) -> Result<(PathBuf, Vec<String>, usize), AppError> {
     let (source, fingerprint) = journey_parse_memory_id(node_id)?;
     let path = journey_memory_file(home, source)
         .ok_or_else(|| AppError::InvalidInput("memory source is invalid".into()))?;
     if !path.is_file() {
         return Err(AppError::InvalidInput(format!(
             "{} not found",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("memory file")
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("memory file")
         )));
     }
     let text = fs::read_to_string(&path)?;
@@ -2645,7 +2812,10 @@ pub fn journey_command(home: &ProfileHome, args: JourneyArgs) -> Result<String, 
         None => {
             let graph = journey_graph(home)?;
             if args.json {
-                return Ok(format!("{}\n", serde_json::to_string(&graph).unwrap_or_default()));
+                return Ok(format!(
+                    "{}\n",
+                    serde_json::to_string(&graph).unwrap_or_default()
+                ));
             }
             let mut nodes: Vec<&Value> = graph
                 .get("nodes")
@@ -2676,10 +2846,22 @@ pub fn journey_command(home: &ProfileHome, args: JourneyArgs) -> Result<String, 
             if let Some(stats) = graph.get("stats") {
                 output.push_str(&format!(
                     "\n  {} learned skill(s), {} memory node(s), {} edge(s)\n",
-                    stats.get("learned_skills").and_then(Value::as_i64).unwrap_or(0),
-                    stats.get("memory_nodes").and_then(Value::as_i64).unwrap_or(0),
-                    stats.get("related_edges").and_then(Value::as_i64).unwrap_or(0)
-                        + stats.get("memory_skill_edges").and_then(Value::as_i64).unwrap_or(0)
+                    stats
+                        .get("learned_skills")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    stats
+                        .get("memory_nodes")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    stats
+                        .get("related_edges")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0)
+                        + stats
+                            .get("memory_skill_edges")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0)
                 ));
             }
             Ok(output)
@@ -2720,7 +2902,13 @@ pub fn journey_command(home: &ProfileHome, args: JourneyArgs) -> Result<String, 
             let is_memory = node.starts_with("memory:");
             let label = if is_memory {
                 let (_, chunks, index) = journey_memory_entry(home, &node)?;
-                chunks[index].lines().next().unwrap_or("").chars().take(80).collect::<String>()
+                chunks[index]
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
             } else {
                 node.clone()
             };
@@ -2740,7 +2928,11 @@ pub fn journey_command(home: &ProfileHome, args: JourneyArgs) -> Result<String, 
                     format!("{}\n", chunks.join("\n§\n"))
                 };
                 fs::write(&path, file_text)?;
-                let name = if source == "memory" { "MEMORY.md" } else { "USER.md" };
+                let name = if source == "memory" {
+                    "MEMORY.md"
+                } else {
+                    "USER.md"
+                };
                 Ok(format!("  deleted memory from {name}\n"))
             } else {
                 let dir = journey_skill_path(home, &node)
@@ -2795,7 +2987,11 @@ pub fn journey_command(home: &ProfileHome, args: JourneyArgs) -> Result<String, 
                 let (source, _) = journey_parse_memory_id(&node)?;
                 chunks[index] = body.to_owned();
                 fs::write(&path, format!("{}\n", chunks.join("\n§\n")))?;
-                let name = if source == "memory" { "MEMORY.md" } else { "USER.md" };
+                let name = if source == "memory" {
+                    "MEMORY.md"
+                } else {
+                    "USER.md"
+                };
                 Ok(format!("  updated memory in {name}\n"))
             } else {
                 let dir = journey_skill_path(home, &node)
@@ -2829,8 +3025,8 @@ pub enum PortalCommand {
 }
 
 fn portal_auth_state(home: &ProfileHome) -> (bool, bool, String, String) {
-    let auth = crate::web_common::read_json_file(&home.home.join("auth.json"))
-        .unwrap_or(Value::Null);
+    let auth =
+        crate::web_common::read_json_file(&home.home.join("auth.json")).unwrap_or(Value::Null);
     let providers = auth.get("providers").and_then(Value::as_object);
     let nous = providers.and_then(|map| map.get("nous"));
     let pool_has_nous = auth
@@ -2909,7 +3105,8 @@ pub fn portal_command(
         }
         PortalCommand::Info => {
             let (logged_in, free_tier, portal_base, inference_base) = portal_auth_state(home);
-            let config_value = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+            let config_value =
+                config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
             let provider = config::get(&config_value, "model.provider")
                 .and_then(serde_yaml::Value::as_str)
                 .unwrap_or("")
@@ -2962,9 +3159,15 @@ pub fn portal_command(
                     .status()
                     .is_ok()
             } else if cfg!(target_os = "macos") {
-                std::process::Command::new("open").arg(SUBSCRIPTION_URL).status().is_ok()
+                std::process::Command::new("open")
+                    .arg(SUBSCRIPTION_URL)
+                    .status()
+                    .is_ok()
             } else {
-                std::process::Command::new("xdg-open").arg(SUBSCRIPTION_URL).status().is_ok()
+                std::process::Command::new("xdg-open")
+                    .arg(SUBSCRIPTION_URL)
+                    .status()
+                    .is_ok()
             };
             if opened {
                 Ok(String::new())
@@ -2978,7 +3181,8 @@ pub fn portal_command(
             let (logged_in, _, _, _) = portal_auth_state(home);
             let mut output = String::from("\n  Tool Gateway catalog\n  ────────────────────\n");
             if !logged_in {
-                output.push_str("  Not logged into Nous Portal — sign in with `hermex portal`.\n\n");
+                output
+                    .push_str("  Not logged into Nous Portal — sign in with `hermex portal`.\n\n");
             }
             for (_, label, partner) in catalog {
                 let state = if logged_in {
@@ -2986,9 +3190,7 @@ pub fn portal_command(
                 } else {
                     "not configured"
                 };
-                output.push_str(&format!(
-                    "  {label:<22} partner: {partner:<14} {state}\n"
-                ));
+                output.push_str(&format!("  {label:<22} partner: {partner:<14} {state}\n"));
             }
             output.push_str(&format!(
                 "\n  Manage your subscription: {SUBSCRIPTION_URL}\n  Docs: {DOCS_URL}\n"
@@ -3057,7 +3259,8 @@ pub fn slack_command(home: &ProfileHome, args: SlackArgs) -> Result<String, AppE
         no_assistant: false,
         agent_view: false,
     });
-    let fail = |message: String| AppError::InvalidInput(format!("hermex slack manifest: {message}"));
+    let fail =
+        |message: String| AppError::InvalidInput(format!("hermex slack manifest: {message}"));
     if slashes_only && (long_description.is_some() || long_description_file.is_some()) {
         return Err(fail(
             "long description options cannot be used with --slashes-only".into(),
@@ -3107,7 +3310,10 @@ pub fn slack_command(home: &ProfileHome, args: SlackArgs) -> Result<String, AppE
             } else {
                 PathBuf::from(target)
             };
-            if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            if let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
                 fs::create_dir_all(parent)?;
             }
             fs::write(
@@ -3178,12 +3384,18 @@ pub fn slack_command(home: &ProfileHome, args: SlackArgs) -> Result<String, AppE
             json!({"assistant_description": "Chat with Hermex in threads and DMs."}),
         );
         bot_scopes.push("assistant:write");
-        bot_events.extend(["assistant_thread_context_changed", "assistant_thread_started"]);
+        bot_events.extend([
+            "assistant_thread_context_changed",
+            "assistant_thread_started",
+        ]);
     }
     bot_scopes.sort_unstable();
     bot_events.sort_unstable();
     let mut display = serde_json::Map::new();
-    display.insert("name".into(), json!(bot_name.chars().take(35).collect::<String>()));
+    display.insert(
+        "name".into(),
+        json!(bot_name.chars().take(35).collect::<String>()),
+    );
     display.insert(
         "description".into(),
         json!(bot_description.chars().take(140).collect::<String>()),
@@ -3212,7 +3424,10 @@ pub fn slack_command(home: &ProfileHome, args: SlackArgs) -> Result<String, AppE
         } else {
             PathBuf::from(target)
         };
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             fs::create_dir_all(parent)?;
         }
         fs::write(&path, &payload)?;
@@ -3264,7 +3479,8 @@ pub enum DebugCommand {
 fn redact_debug_line(line: &str) -> String {
     line.split_whitespace()
         .map(|token| {
-            let trimmed = token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_');
+            let trimmed = token
+                .trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_');
             if trimmed.starts_with("sk-")
                 || trimmed.starts_with("xox")
                 || trimmed.len() >= 32
@@ -3322,7 +3538,9 @@ fn debug_report(
             for line in text.lines() {
                 scanned += 1;
                 let lower = line.to_ascii_lowercase();
-                if (lower.contains("error") || lower.contains("traceback") || lower.contains("panic"))
+                if (lower.contains("error")
+                    || lower.contains("traceback")
+                    || lower.contains("panic"))
                     && error_lines.len() < log_lines
                 {
                     if include_logs {
@@ -3362,9 +3580,7 @@ pub fn debug_command(
         } => {
             let _ = (yes, expire);
             if no_redact && !nous {
-                return Err(AppError::InvalidInput(
-                    "--no-redact requires --nous".into(),
-                ));
+                return Err(AppError::InvalidInput("--no-redact requires --nous".into()));
             }
             let config_value =
                 config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
@@ -3382,7 +3598,8 @@ pub fn debug_command(
             let target = url.unwrap_or_default();
             if target.trim().is_empty() {
                 return Err(AppError::InvalidInput(
-                    "hermex debug delete requires the paste URL returned by `hermex debug share`".into(),
+                    "hermex debug delete requires the paste URL returned by `hermex debug share`"
+                        .into(),
                 ));
             }
             Err(AppError::InvalidInput(format!(
@@ -3447,7 +3664,11 @@ fn codex_toml_value(value: &Value) -> String {
         Value::Object(map) => format!(
             "{{{}}}",
             map.iter()
-                .map(|(key, value)| format!("{} = {}", codex_toml_key(key), codex_toml_value(value)))
+                .map(|(key, value)| format!(
+                    "{} = {}",
+                    codex_toml_key(key),
+                    codex_toml_value(value)
+                ))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -3508,17 +3729,17 @@ fn codex_insert_managed_block(user_text: &str, managed: &str) -> String {
         .iter()
         .position(|line| line.trim_start().starts_with('[') && line.contains(']'));
     match first_table {
-        None => format!(
-            "{}\n\n{managed}",
-            user_text.trim_end_matches(['\r', '\n'])
-        ),
+        None => format!("{}\n\n{managed}", user_text.trim_end_matches(['\r', '\n'])),
         Some(index) => {
             let prefix = lines[..index].join("\n");
             let suffix = lines[index..].join("\n");
             if prefix.trim().is_empty() {
                 format!("{managed}\n{suffix}\n")
             } else {
-                format!("{}\n\n{managed}\n{suffix}\n", prefix.trim_end_matches(['\r', '\n']))
+                format!(
+                    "{}\n\n{managed}\n{suffix}\n",
+                    prefix.trim_end_matches(['\r', '\n'])
+                )
             }
         }
     }
@@ -3543,7 +3764,9 @@ pub fn codex_runtime_command(
                 .or_else(|| std::env::var_os("HOME"))
                 .map(|base| PathBuf::from(base).join(".codex"))
         })
-        .ok_or_else(|| AppError::InvalidInput("cannot determine the Codex home directory".into()))?;
+        .ok_or_else(|| {
+            AppError::InvalidInput("cannot determine the Codex home directory".into())
+        })?;
     let target = codex_home.join("config.toml");
     let config_value = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
     let servers = config::get(&config_value, "mcp_servers")
@@ -3595,7 +3818,11 @@ pub fn codex_runtime_command(
         block_lines.push(String::new());
         block_lines.push(format!("[mcp_servers.{}]", codex_toml_key(name)));
         for (key, value) in fields {
-            block_lines.push(format!("{} = {}", codex_toml_key(&key), codex_toml_value(&value)));
+            block_lines.push(format!(
+                "{} = {}",
+                codex_toml_key(&key),
+                codex_toml_value(&value)
+            ));
         }
         migrated.push(name.clone());
     }

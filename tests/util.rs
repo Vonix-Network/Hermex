@@ -67,11 +67,7 @@ mod paths {
     }
 
     fn default_home_name() -> &'static str {
-        if cfg!(windows) {
-            ".hermex"
-        } else {
-            ".hermes"
-        }
+        ".hermex"
     }
 
     #[test]
@@ -201,9 +197,9 @@ mod paths {
                     ("XDG_STATE_HOME", &xdg_state),
                     ("XDG_CACHE_HOME", &xdg_cache),
                 ],
-                abs_path("/xdg/state/hermes"),
-                abs_path("/xdg/cache/hermes"),
-                abs_path("/xdg/cache/hermes/scratch"),
+                abs_path("/xdg/state/hermex"),
+                abs_path("/xdg/cache/hermex"),
+                abs_path("/xdg/cache/hermex/scratch"),
             ),
             (
                 &[
@@ -212,8 +208,8 @@ mod paths {
                     ("HERMES_STATE_DIR", &explicit_state),
                 ],
                 abs_path("/explicit/state"),
-                abs_path("/xdg/cache/hermes"),
-                abs_path("/xdg/cache/hermes/scratch"),
+                abs_path("/xdg/cache/hermex"),
+                abs_path("/xdg/cache/hermex/scratch"),
             ),
             (
                 &[

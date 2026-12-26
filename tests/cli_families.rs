@@ -128,7 +128,7 @@ fn every_family_is_wired_or_refused() {
                     family.command
                 );
                 assert!(
-                    text.contains(&format!("usage: hermes {}", family.command)),
+                    text.contains(&format!("usage: hermex {}", family.command)),
                     "{} --help did not print a usage block: {text}",
                     family.command
                 );
@@ -144,7 +144,7 @@ fn every_family_is_wired_or_refused() {
                     );
                     let text = stdout(&output);
                     assert!(
-                        text.contains(&format!("usage: hermes {}", family.command)),
+                        text.contains(&format!("usage: hermex {}", family.command)),
                         "{} --help has no oracle usage block: {text}",
                         family.command
                     );
@@ -159,7 +159,7 @@ fn every_family_is_wired_or_refused() {
                 );
                 let text = stderr(&output);
                 assert!(
-                    text.contains(&format!("usage: hermes {}", family.command)),
+                    text.contains(&format!("usage: hermex {}", family.command)),
                     "{} refusal is not argparse-shaped: {text}",
                     family.command
                 );
@@ -399,8 +399,33 @@ fn extras_and_wired_families_accept_help() {
     let _guard = serial();
     let home = TempHome::new("wired-help");
     for command in [
-        "auth", "serve", "resume", "moa", "fallback", "approvals", "monitoring", "insights",
-        "bundles", "clipboard", "console", "acp", "journey", "learning", "memory-graph", "portal",
+        "auth",
+        "serve",
+        "resume",
+        "moa",
+        "fallback",
+        "approvals",
+        "monitoring",
+        "insights",
+        "bundles",
+        "clipboard",
+        "console",
+        "acp",
+        "journey",
+        "learning",
+        "memory-graph",
+        "portal",
+        "cloud",
+        "connectors",
+        "curator",
+        "egress",
+        "migrate",
+        "peer",
+        "pets",
+        "security",
+        "uninstall",
+        "webapp",
+        "whatsapp",
     ] {
         let output = home.run(&[command, "--help"]);
         assert_eq!(
@@ -413,43 +438,39 @@ fn extras_and_wired_families_accept_help() {
 }
 
 #[test]
-fn extra_commands_refuse_with_argparse_usage() {
+fn extra_commands_are_wired_with_argparse_help() {
     let _guard = serial();
-    let home = TempHome::new("extra-refusal");
-    for (command, usage_command) in [
-        ("connector-transfer", "connector-transfer"),
-        ("lsp", "lsp"),
-        ("proxy", "proxy"),
-        ("send", "send"),
-        ("whatsapp-cloud", "whatsapp-cloud"),
+    let home = TempHome::new("extra-wired");
+    for command in [
+        "connector-transfer",
+        "lsp",
+        "proxy",
+        "send",
+        "whatsapp-cloud",
     ] {
         let output = home.run(&[command, "--help"]);
         assert_eq!(
             output.status.code(),
-            Some(2),
-            "{command} did not refuse: {}",
-            stdout(&output)
+            Some(0),
+            "{command} --help failed: {}",
+            stderr(&output)
         );
-        let text = stderr(&output);
+        let text = stdout(&output);
         assert!(
-            text.contains(&format!("usage: hermes {usage_command}")),
+            text.contains(&format!("usage: hermex {command}")),
             "{command} usage missing: {text}"
-        );
-        assert!(
-            text.contains("is not available in this port"),
-            "{command} does not name the gap: {text}"
         );
     }
 }
 
 #[test]
-fn refused_family_names_its_missing_capability() {
+fn unknown_command_gets_hermex_branded_refusal() {
     let _guard = serial();
-    let home = TempHome::new("refusal");
-        let output = home.run(&["cloud"]);
-        assert_eq!(output.status.code(), Some(2));
-        let text = stderr(&output);
-        assert!(text.starts_with("usage: hermes cloud"), "{text}");
-        assert!(text.contains("Hermes Cloud agent transfer API"), "{text}");
+    let home = TempHome::new("unknown");
+    let output = home.run(&["not-a-command"]);
+    assert_eq!(output.status.code(), Some(2));
+    let text = stderr(&output);
+    assert!(text.starts_with("hermex: 'not-a-command'"), "{text}");
+    assert!(text.contains("Run `hermex --help`"), "{text}");
     assert!(home.run(&["--help"]).status.success());
 }

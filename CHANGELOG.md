@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **Full CLI parity — all 64 family entries + extras wired**: `cloud`, `connectors`,
+  `connector-transfer`, `computer-use`, `curator`, `egress`, `migrate`, `peer`, `pets`, `security`,
+  `uninstall`, `webapp`, `whatsapp`, `whatsapp-cloud`, `lsp`, `proxy`, `send`, plus `home migrate`
+  and checkpoint `prune`/`clear`/`clear-legacy`. Includes Cloud transfer/undo, hosted connector
+  accounts/policy, curator skill lifecycle/ledger/backups, OSV supply-chain audit, Meta Cloud API
+  wizard, WhatsApp bridge pairing, OpenAI-compatible OAuth proxy (caller token, Host/Origin guard,
+  allowed paths), Telegram/Discord/Slack/webhook `send`, iron-proxy egress manager, peer DMs/runs,
+  petdex pets, computer-use driver checks, foreign-agent imports, and Linux/Windows uninstall
+  modes. Verified with `tests/new_commands.rs` (8/8) and loopback/mock smoke runs.
+- **Rebrand closure (RB-01/02/04/06)**: Unix default home is `~/.hermex` with legacy `~/.hermes`
+  detection notice and `hermex home migrate` (config/skills/sessions only, never credentials);
+  `HERMEX_*` canonical with `HERMES_*` deprecation fallback warnings; XDG/`/etc` prefer `hermex`
+  with legacy reads; CLI/help/version normalized to Hermex via `frontdoor::brand_text`; brand audit
+  strips comment-only/compat identifiers and passes `--self-test`/`--check`; Linux packaging ships
+  `hermex.service`, `bin/hermex` (+ `hermes-agent-rs` compat copy), `hermex-linux-x64` (old tar
+  dual-published), Dockerfile uses `hermex`; `attachments.storage` defaults `hermex-home`.
+- **CLI flags/slash completion**: `--worktree` creates a real git worktree, `--max-turns` /
+  `--run-budget` bound REPL turns, `--yolo`/`--safe-mode` override approvals per-process,
+  `--reasoning`/`--toolsets`/`--skills` apply to turns, `--api-key` seeds provider credentials;
+  slash commands `/branch`, `/undo`, `/worktree`, `/rollback`, `/plan`, `/goal`, `/agents`, `/ctx`
+  added; model picker lists the full catalog; `setup --portal` logs into Nous Portal and interactive
+  setup offers provider+model selection.
+- **Remote desktop chat verified end to end**: over the fake-SSH harness, the desktop remote
+  transport launched `hermex --profile work serve --port 0 --json` remotely, forwarded the gateway,
+  minted a ticket, and a gateway `prompt.submit` through the tunnel returned the Codex reply
+  `REMOTEOK` in ~1.0s (`session.create` → `message.delta` `REMOTE`+`OK` → `message.complete`).
 - **Provider runtime for every catalog provider**: CLI chat, cron, delegate, and the embedded
   gateway now resolve real hosted providers through `src/provider/runtime.rs` — catalog slugs and
   aliases (`openai` → `openai-api`, `codex` → `openai-codex`, `google` → `gemini`, …), per-mode

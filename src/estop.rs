@@ -37,7 +37,9 @@ pub fn is_engaged_path(profile_home: &Path) -> bool {
     profile_home
         .parent()
         .map(|parent| parent.join(SENTINEL_NAME))
-        .is_some_and(|parent_sentinel| parent_sentinel.exists() && parent_sentinel != profile_home.join(SENTINEL_NAME))
+        .is_some_and(|parent_sentinel| {
+            parent_sentinel.exists() && parent_sentinel != profile_home.join(SENTINEL_NAME)
+        })
 }
 
 /// `(engaged, reason)` from the sentinel body; a corrupt file reports engaged with no reason.
@@ -64,7 +66,9 @@ pub fn state(home: &ProfileHome) -> Option<(bool, Option<String>)> {
 
 pub fn engagement_reason_path(profile_home: &Path) -> Option<Option<String>> {
     let primary = profile_home.join(SENTINEL_NAME);
-    let parent = profile_home.parent().map(|parent| parent.join(SENTINEL_NAME));
+    let parent = profile_home
+        .parent()
+        .map(|parent| parent.join(SENTINEL_NAME));
     for path in std::iter::once(primary).chain(parent) {
         if !path.exists() {
             continue;
@@ -94,7 +98,10 @@ pub fn engage(home: &ProfileHome, reason: Option<&str>) -> Result<PathBuf, AppEr
         "engaged_at": chrono::Utc::now().to_rfc3339(),
         "reason": reason.map(str::trim).filter(|value| !value.is_empty()),
     });
-    std::fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&payload).unwrap()))?;
+    std::fs::write(
+        &path,
+        format!("{}\n", serde_json::to_string_pretty(&payload).unwrap()),
+    )?;
     Ok(path)
 }
 

@@ -7,18 +7,19 @@ pilot. Back up Hermes first and keep the original Hermes home intact for rollbac
 
 ## 1. What is supported (read first)
 
-Only commands accepted by the Hermex CLI front door are documented here. Refused commands exit `2`
-with `... is not available in this port ... No action was taken.` Do not put them in scripts or
-production runbooks. CLI help and errors may say `hermes`; the installed command is `hermex`.
+Hermex now implements the upstream command surface; CLI help, version and errors are branded
+`hermex`/`Hermex`. Legacy `HERMES_*` environment variables and `~/.hermes` are accepted as
+deprecated fallbacks with one-time notices, while the canonical spellings are `HERMEX_*` and
+`~/.hermex`.
 
 | Capability | Status | Notes |
 |---|---|---|
 | Fresh Hermex home/profile | Supported | `HERMEX_HOME` + `hermex profile create`. |
-| Hermes home backup/restore | **Not supported in Hermex** | `hermex backup` and `hermex import` are refused. Dashboard/Desktop backup/restore and transfer endpoints spawn an external CLI named `hermes` (or `HERMES_CLI_BIN`). With no such binary they return 503; pointed at Hermex they spawn a refused command and the action fails. Not a migration path; use Hermes' own backup/UI or a filesystem snapshot for rollback. |
-| `hermex migrate` | **Not supported** | Refused; it is not a Hermes migration command. |
+| Hermes home backup/restore | **Supported** | `hermex backup` writes a zip (`--routines-paused` pauses scheduled jobs) and `hermex import <zip>` restores it (`--keep-host` keeps Nous sign-in/model/gateway; `--messaging-off`/`--routines-paused` for safe moves). `hermex home migrate` copies config/skills/sessions from a legacy `~/.hermes` without credentials. |
+| `hermex migrate` | **Supported** | `xai` rewrites retired xAI model ids (dry-run by default); `relay` converts legacy NeMo Relay variables; `openclaw`, `claude-code`, `codex`, `cursor`, `grok-bot`, `openbot` import settings/MCP/skills with `--dry-run`/`--overwrite`. |
 | Import a real Hermes v1.1.0 profile `.tar.gz` | **Encoding compatible; end-to-end parity unverified** | Dashboard/Desktop profile import (`POST /api/profiles/import`) decodes standard gzip archives (compressed deflate, including concatenated members) with bounded streaming through the pure-Rust `flate2` backend: 128 MiB compressed and 512 MiB decoded limits, library-validated checksums and lengths, and the existing archive path/extraction filters. This matches the upstream Hermes v1.1.0 `tarfile` `w:gz` profile-export encoding, but a real prior profile backup import has not been verified on the hosted candidate, and full Hermes backup/archive profile parity remains unverified. Do not plan migration around this without a disposable backup test. |
 | Import Hermes sessions | **Unverified** | No CLI session import. Dashboard `POST /api/sessions/import` accepts a JSON session payload; compatibility with a real Hermes v1.1.0 export has not been verified end-to-end. Pilot-only. |
-| Foreign-agent migration (Claude Code, Codex, etc.) | **Not supported** | `hermex migrate` is refused. Upstream Desktop session import targets foreign-agent sessions, not Hermes data; it is outside this runbook. |
+| Foreign-agent migration (Claude Code, Codex, etc.) | **Supported** | `hermex migrate <agent>` imports setup; `hermex migrate` with no argument lists detected sources. |
 | Credentials, `.env`, `auth.json`, OAuth caches | **Never import** | Re-authenticate through official flows; see section 4. |
 | Hermex profile export/import | Implemented; Hermes encoding accepted, full parity unverified | Dashboard/Desktop profile UI/API only (`POST /api/profiles/{name}/export`, `POST /api/profiles/import`). No CLI `profile import/export`. Export scrubs secrets and omits credential stores; import rejects the name `default` and accepts standard gzip (including the Hermes v1.1.0 profile-export encoding), but full Hermes profile data parity is unverified. Desktop flow is not end-to-end verified on a host. |
 | `config migrate` | Supported, Hermex-only | Migrates Hermex `config.yaml` schema and writes a `config.yaml.bak` backup first. It does not read Hermes data. |
@@ -28,10 +29,13 @@ production runbooks. CLI help and errors may say `hermes`; the installed command
 | Hermex `tools list --json`, `skills list`, `secrets list` | Supported | `tools list` requires `--json`. `skills install|update` are refused. `secrets` setup subcommands are refused; `secrets list` only reports configured external sources. |
 | Hermex dashboard | Supported | Loopback `127.0.0.1:9120` by default. `--port`, `--host`, `--no-open`; `--stop`/`--status` are refused. `--insecure` does not disable loopback token auth. |
 
-Other refused CLI commands include `backup`, `import`, `migrate`, `auth`, `login`, `logout`,
-`portal`, `vault`, `cloud`, `connectors`, `serve`, `uninstall`, `webapp`, `security`, `usage`.
-Provider OAuth flags on `hermex model` and `hermex setup --portal` are also refused. Use `hermex
---help` for the current wired surface.
+All upstream top-level commands are now wired (`cloud`, `connectors`, `connector-transfer`,
+`curator`, `computer-use`, `egress`, `lsp`, `migrate`, `peer`, `pets`, `proxy`, `security`, `send`,
+`uninstall`, `webapp`, `whatsapp`, `whatsapp-cloud`, `auth`/`login`/`logout`, `backup`/`import`,
+`serve`, `pause`/`resume`, `usage`, `vault`, `portal`, `moa`, `fallback`, `approvals`,
+`monitoring`, `insights`, `bundles`, `clipboard`, `console`, `acp`, `browser`, `pairing`,
+`webhook`, `journey`/`learning`/`memory-graph`, `slack`, `debug`, `codex-runtime`, `home`). Use
+`hermex --help` for the current surface.
 
 ## 2. Distinct homes and isolation
 
@@ -40,14 +44,16 @@ Hermes and Hermex must not share a home.
 - Hermes: `~/.hermes` (or `HERMES_HOME`).
 - Hermex: `HERMEX_HOME` wins. On Windows, `HERMES_HOME` is ignored and the default is
   `%USERPROFILE%\.hermex`. The Linux installer exports `HERMEX_HOME=$HOME/.hermex`.
-- Caveat: on Unix, a directly invoked Hermex binary with neither `HERMEX_HOME` nor `HERMES_HOME`
-  set falls back to `~/.hermes`. Always set `HERMEX_HOME` explicitly in every shell and service
-  unit. Never point `HERMEX_HOME` at the live Hermes home.
+- Canonical home is `~/.hermex` on every platform. On Unix, when `~/.hermex` does not exist yet
+  and `~/.hermes` does, Hermex starts on the legacy home with a stderr notice and suggests
+  `hermex home migrate` (explicit, credential-free copy). `HERMES_HOME` remains a deprecated
+  fallback on Unix only. Never point `HERMEX_HOME` at the live Hermes home.
 - Compatibility aliases: `HERMEX_*` is the canonical prefix. At process start the CLI and desktop
   bridge each `HERMEX_<NAME>` variable into the legacy `HERMES_<NAME>` spelling when the legacy
   name is unset or empty; an explicit `HERMES_*` value is never overwritten. This keeps every
-  existing `HERMES_*` setting working while new scripts can use `HERMEX_*`. The default Unix home
-  switch (`~/.hermes` → `~/.hermex` with legacy detection) remains staged in `docs/REBRAND-AUDIT.md`.
+  existing `HERMES_*` setting working while new scripts can use `HERMEX_*`. The Unix default home
+  switch is complete: `~/.hermex` is canonical, legacy `~/.hermes` is detected with a notice, and
+  `hermex home migrate` performs the explicit credential-free copy.
 
 ```bash
 # Unix
@@ -93,12 +99,11 @@ tickets, screenshots, or logs. If a secret is accidentally exposed, rotate it wi
 
 Re-establish credentials through official flows inside the new Hermex profile:
 
-- Provider sign-in/OAuth and API-key entry through Hermex's official dashboard/Desktop provider
-  setup surfaces where supported; verify each required provider with a real test turn in the pilot.
-  CLI `hermex auth/login/logout` and provider OAuth CLI flags are refused.
-- For external secret managers, configure the source reference in Hermex and verify with
-  `hermex secrets list`; 1Password/Bitwarden setup subcommands are refused, so configure them through
-  a supported UI/flow and test.
+- Provider sign-in/OAuth and API-key entry through `hermex auth add <provider>`, `hermex auth
+  status`, `hermex auth list`, `hermex logout`, the dashboard, or Desktop provider setup; verify
+  each required provider with a real test turn in the pilot.
+- For external secret managers, configure the source reference in Hermex, verify with
+  `hermex secrets list`, and use `hermex vault` for the local encrypted autofill store.
 - Recreate only non-secret routing settings (`model`, provider URL, feature flags) with supported
   config commands or the dashboard. Do not copy Hermes `.env` or credential files.
 - Provider onboarding/OAuth and end-to-end chat remain tracked open/partial in

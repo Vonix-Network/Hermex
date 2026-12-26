@@ -112,9 +112,8 @@ fn dos_datetime() -> (u16, u16) {
     use chrono::{Datelike, Timelike};
     let year = (now.year() - 1980).clamp(0, 127) as u16;
     let date = (year << 9) | ((now.month() as u16) << 5) | now.day() as u16;
-    let time = ((now.hour() as u16) << 11)
-        | ((now.minute() as u16) << 5)
-        | ((now.second() as u16) / 2);
+    let time =
+        ((now.hour() as u16) << 11) | ((now.minute() as u16) << 5) | ((now.second() as u16) / 2);
     (time, date)
 }
 
@@ -198,10 +197,14 @@ fn write_zip(path: &Path, entries: &BTreeMap<String, Vec<u8>>) -> Result<(), App
 }
 
 fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(data.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        data.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(data.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        data.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn read_zip(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, AppError> {
@@ -219,7 +222,9 @@ fn read_zip(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, AppError> {
     let mut entries = BTreeMap::new();
     for _ in 0..count {
         if cursor + 46 > central_end || u32_at(&data, cursor) != Some(ZIP_CENTRAL_SIG) {
-            return Err(AppError::InvalidInput("corrupt zip central directory".into()));
+            return Err(AppError::InvalidInput(
+                "corrupt zip central directory".into(),
+            ));
         }
         let method = u16_at(&data, cursor + 10).unwrap_or(0);
         let crc = u32_at(&data, cursor + 16).unwrap_or(0);
@@ -457,7 +462,10 @@ fn quick_backup(home: &ProfileHome, args: &BackupArgs) -> Result<String, AppErro
         "created_at": chrono::Utc::now().to_rfc3339(),
         "files": files,
     });
-    fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap())?;
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )?;
     fs::rename(&staging, root.join(&snap_id))?;
     // Prune older snapshots beyond the keep limit.
     let mut snaps: Vec<PathBuf> = fs::read_dir(&root)
@@ -609,12 +617,8 @@ fn merge_keep_host(
             .and_then(|bytes| String::from_utf8(bytes.clone()).ok())
             .unwrap_or_default();
         let bots = crate::backup_keep_host::builtin_bots();
-        let (next, off) = crate::backup_keep_host::messaging_off_json(
-            &merged,
-            &env_text,
-            Some(&bots),
-            None,
-        );
+        let (next, off) =
+            crate::backup_keep_host::messaging_off_json(&merged, &env_text, Some(&bots), None);
         merged = next;
         if !off.is_empty() {
             notes.push(format!("Messaging switched off: {}", off.join(", ")));

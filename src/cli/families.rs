@@ -85,51 +85,21 @@ pub const FAMILIES: &[Family] = &[
     wired("bundles.py", "bundles"),
     wired("checkpoints.py", "checkpoints"),
     wired("clipboard.py", "clipboard"),
-    refused(
-        "cloud.py",
-        "cloud",
-        "Hermes Cloud agent transfer API",
-        "usage: hermes cloud [-h] {list,transfer,undo} ...",
-    ),
+    wired("cloud.py", "cloud"),
     wired("codex_runtime.py", "codex-runtime"),
     wired("completion.py", "completion"),
-    refused(
-        "computer_use.py",
-        "computer-use",
-        "screen capture/input automation (computer-use)",
-        "usage: hermes computer-use [-h] {install,status,doctor,permissions,screen} ...",
-    ),
-    refused(
-        "computer_use_screen.py",
-        "computer-use",
-        "screen capture/input automation (computer-use)",
-        "usage: hermes computer-use [-h] {install,status,doctor,permissions,screen} ...",
-    ),
+    wired("computer_use.py", "computer-use"),
+    wired("computer_use_screen.py", "computer-use"),
     wired("config.py", "config"),
-    refused(
-        "connectors.py",
-        "connectors",
-        "connector account registry and OAuth connect flows",
-        "usage: hermes connectors [-h] {list,ls,accounts,connect,rename,disconnect,enable,disable} ...",
-    ),
+    wired("connectors.py", "connectors"),
     wired("console.py", "console"),
     wired("cron.py", "cron"),
-    refused(
-        "curator.py",
-        "curator",
-        "background skill curator store and ledger",
-        "usage: hermes curator [-h]\n                      {status,usage,run,pause,resume,pin,unpin,lock,unlock,list-unmanaged,adopt,restore,list-archived,archive,prune,backup,rollback,ledger,purge} ...",
-    ),
+    wired("curator.py", "curator"),
     wired("dashboard.py", "dashboard"),
     wired("debug.py", "debug"),
     wired("doctor.py", "doctor"),
     wired("dump.py", "dump"),
-    refused(
-        "egress.py",
-        "egress",
-        "iron-proxy egress firewall manager",
-        "usage: hermes egress [-h]\n                     {install,setup,start,stop,restart,reload,status,disable,config} ...",
-    ),
+    wired("egress.py", "egress"),
     wired("fallback.py", "fallback"),
     wired("gateway.py", "gateway"),
     wired("gui.py", "desktop"),
@@ -142,39 +112,19 @@ pub const FAMILIES: &[Family] = &[
     wired("logs.py", "logs"),
     wired("mcp.py", "mcp"),
     wired("memory.py", "memory"),
-    refused(
-        "migrate.py",
-        "migrate",
-        "foreign-agent import/migration",
-        "usage: hermes migrate [-h]\n                      {xai,relay,openclaw,claude-code,codex,cursor,grok-bot,openbot} ...",
-    ),
+    wired("migrate.py", "migrate"),
     wired("moa.py", "moa"),
     wired("model.py", "model"),
     wired("monitoring.py", "monitoring"),
     wired("pairing.py", "pairing"),
     wired("pause.py", "pause"),
-    refused(
-        "peer.py",
-        "peer",
-        "peer bot-to-bot DM registry",
-        "usage: hermes peer [-h] {add,set,list,ls,remove,rm,dm,run,status,stop} ...",
-    ),
-    refused(
-        "pets.py",
-        "pets",
-        "petdex animated pets",
-        "usage: hermes pets [-h] {list,install,select,show,off,scale,remove,doctor} ...",
-    ),
+    wired("peer.py", "peer"),
+    wired("pets.py", "pets"),
     wired("plugins.py", "plugins"),
     wired("profile.py", "profile"),
     wired("prompt_size.py", "prompt-size"),
     wired("secrets.py", "secrets"),
-    refused(
-        "security.py",
-        "security",
-        "OSV supply-chain audit",
-        "usage: hermes security [-h] <subcommand> ...",
-    ),
+    wired("security.py", "security"),
     wired("sessions.py", "sessions"),
     wired("setup.py", "setup"),
     wired("skills.py", "skills"),
@@ -182,29 +132,14 @@ pub const FAMILIES: &[Family] = &[
     wired("slack.py", "slack"),
     wired("status.py", "status"),
     wired("tools.py", "tools"),
-    refused(
-        "uninstall.py",
-        "uninstall",
-        "uninstall/data-removal workflow",
-        "usage: hermes uninstall [-h] [--full | --gui | --data |\n                        --migrate-from-source PATH] [--keep-checkout]\n                        [--force-stop] [--json] [--gui-summary] [--yes]\n                        [--dry-run]",
-    ),
+    wired("uninstall.py", "uninstall"),
     wired("update.py", "update"),
     wired("usage.py", "usage"),
     wired("vault.py", "vault"),
     wired("verify.py", "verify"),
-    refused(
-        "webapp.py",
-        "webapp",
-        "web app build/registration server",
-        "usage: hermes webapp [-h] [--host HOST] [--port PORT] [--no-open]\n                     [--force-build] [--skip-build] [--build-only | --status |\n                     --sign-out]\n                     {register,password} ...",
-    ),
+    wired("webapp.py", "webapp"),
     wired("webhook.py", "webhook"),
-    refused(
-        "whatsapp.py",
-        "whatsapp",
-        "WhatsApp integration setup",
-        "usage: hermes whatsapp [-h] [--passkey-browser EXECUTABLE]",
-    ),
+    wired("whatsapp.py", "whatsapp"),
     wired("worktree.py", "worktree"),
 ];
 
@@ -217,33 +152,7 @@ struct ExtraCommand {
 /// Parser-registered top-level commands that are outside the 64
 /// `hermes_cli/subcommands/` modules. Their aliases (`learning`,
 /// `memory-graph`) resolve to the same command upstream.
-const EXTRA_REFUSALS: &[ExtraCommand] = &[
-    ExtraCommand {
-        command: "connector-transfer",
-        capability: "connector transfer between installs",
-        usage: "usage: hermes connector-transfer [-h]",
-    },
-    ExtraCommand {
-        command: "lsp",
-        capability: "LSP server management",
-        usage: "usage: hermes lsp [-h] {status,list,install,install-all,restart,which} ...",
-    },
-    ExtraCommand {
-        command: "proxy",
-        capability: "local OpenAI-compatible OAuth proxy",
-        usage: "usage: hermes proxy [-h] {start,status,providers} ...",
-    },
-    ExtraCommand {
-        command: "send",
-        capability: "outbound platform message delivery",
-        usage: "usage: hermes send [-h] [-t TARGET] [-f PATH] [-s LINE]\n                   [--mention PHONE_OR_JID] [-l] [-q] [--json]\n                   [message]",
-    },
-    ExtraCommand {
-        command: "whatsapp-cloud",
-        capability: "WhatsApp Business Cloud API setup",
-        usage: "usage: hermes whatsapp-cloud [-h]",
-    },
-];
+const EXTRA_REFUSALS: &[ExtraCommand] = &[];
 
 /// Port-owned front-door commands that have no upstream `subcommands/` module.
 pub const PORT_COMMANDS: &[&str] = &["chat", "kanban", "models", "pm", "project"];
@@ -268,7 +177,7 @@ pub fn intercept(raw: &[OsString]) -> Option<FrontDoorError> {
                 if help_before_subcommand(rest) {
                     if let Some(text) = wired_help(command) {
                         return Some(FrontDoorError {
-                            text: text.to_owned(),
+                            text,
                             code: 0,
                             stderr: false,
                         });
@@ -286,9 +195,9 @@ pub fn intercept(raw: &[OsString]) -> Option<FrontDoorError> {
 
 fn refusal(command: &str, capability: &str, usage: &str) -> FrontDoorError {
     FrontDoorError {
-        text: format!(
+        text: super::frontdoor::brand_text(&format!(
             "{usage}\nhermes: error: '{command}' is not available in this port: {capability}. No action was taken.\nRun `hermes --help` to see available commands.\n"
-        ),
+        )),
         code: 2,
         stderr: true,
     }
@@ -344,8 +253,8 @@ fn help_before_subcommand(rest: &[String]) -> bool {
         .any(|token| token == "-h" || token == "--help")
 }
 
-fn wired_help(command: &str) -> Option<&'static str> {
-    Some(match command {
+fn wired_help(command: &str) -> Option<String> {
+    let raw = match command {
         "checkpoints" => CHECKPOINTS_HELP,
         "completion" => COMPLETION_HELP,
         "desktop" => include_str!("help/desktop.txt"),
@@ -356,7 +265,8 @@ fn wired_help(command: &str) -> Option<&'static str> {
         "skin" => include_str!("help/skin.txt"),
         "verify" => VERIFY_HELP,
         _ => return None,
-    })
+    };
+    Some(super::frontdoor::brand_text(raw))
 }
 
 const VERIFY_HELP: &str = "usage: hermes verify [-h] [--detect-only] [--save] [--skip-start]
@@ -588,6 +498,23 @@ pub enum CheckpointsCommand {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Delete orphan/stale checkpoints and GC the store
+    Prune {
+        #[arg(long, short = 'y')]
+        yes: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete the entire checkpoint base (all /rollback history)
+    Clear {
+        #[arg(long, short = 'y')]
+        yes: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete only legacy-<ts>/ archives from v1 migration
+    #[command(name = "clear-legacy")]
+    ClearLegacy,
     #[command(external_subcommand)]
     Other(Vec<String>),
 }
@@ -1367,6 +1294,126 @@ pub fn checkpoints(home: &ProfileHome, args: CheckpointsArgs) -> Result<String, 
         None => checkpoints_status(home, 20),
         Some(CheckpointsCommand::Status { limit } | CheckpointsCommand::List { limit }) => {
             checkpoints_status(home, limit)
+        }
+        Some(CheckpointsCommand::Prune { yes: _, dry_run }) => {
+            let base = home.home.join("checkpoints");
+            let mut orphans = Vec::new();
+            if let Ok(entries) = fs::read_dir(&base) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name == "store" || !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        continue;
+                    }
+                    if name.starts_with("legacy-") {
+                        orphans.push(entry.path());
+                        continue;
+                    }
+                    if entry.path().join("HEAD").is_file() {
+                        let workdir = fs::read_to_string(entry.path().join("HERMES_WORKDIR"))
+                            .unwrap_or_default()
+                            .trim()
+                            .to_owned();
+                        if !workdir.is_empty() && !Path::new(&workdir).is_dir() {
+                            orphans.push(entry.path());
+                        }
+                    }
+                }
+            }
+            let store_projects = base.join("store").join("projects");
+            if let Ok(entries) = fs::read_dir(&store_projects) {
+                for entry in entries.flatten() {
+                    if entry.path().extension().and_then(|value| value.to_str()) != Some("json") {
+                        continue;
+                    }
+                    if let Ok(text) = fs::read_to_string(entry.path()) {
+                        if let Ok(meta) = serde_json::from_str::<Value>(&text) {
+                            let workdir = meta.get("workdir").and_then(Value::as_str).unwrap_or("");
+                            if !workdir.is_empty() && !Path::new(workdir).is_dir() {
+                                orphans.push(entry.path());
+                            }
+                        }
+                    }
+                }
+            }
+            let freed: u64 = orphans.iter().map(|path| directory_size(path)).sum();
+            if dry_run {
+                return Ok(format!(
+                    "would prune {} orphaned checkpoint(s) ({})\n",
+                    orphans.len(),
+                    format_bytes(freed)
+                ));
+            }
+            let mut removed = 0usize;
+            for path in &orphans {
+                let ok = if path.is_dir() {
+                    fs::remove_dir_all(path).is_ok()
+                } else {
+                    fs::remove_file(path).is_ok()
+                };
+                if ok {
+                    removed += 1;
+                }
+            }
+            // GC empty project directories in the store.
+            if let Ok(entries) = fs::read_dir(base.join("store").join("repos")) {
+                for entry in entries.flatten() {
+                    if entry.path().is_dir()
+                        && fs::read_dir(entry.path())
+                            .map(|mut items| items.next().is_none())
+                            .unwrap_or(false)
+                    {
+                        let _ = fs::remove_dir(entry.path());
+                    }
+                }
+            }
+            Ok(format!(
+                "pruned {removed} orphaned checkpoint(s), freed {}\n",
+                format_bytes(freed)
+            ))
+        }
+        Some(CheckpointsCommand::Clear { yes, dry_run }) => {
+            let base = home.home.join("checkpoints");
+            if !base.exists() {
+                return Ok("checkpoint base is already empty\n".to_owned());
+            }
+            let size = directory_size(&base);
+            if dry_run {
+                return Ok(format!(
+                    "would delete {} ({})\n",
+                    base.display(),
+                    format_bytes(size)
+                ));
+            }
+            if !yes {
+                return Err(AppError::InvalidInput(
+                    "refusing to delete the entire checkpoint base without --yes".into(),
+                ));
+            }
+            fs::remove_dir_all(&base)?;
+            Ok(format!(
+                "deleted checkpoint base {} ({})\n",
+                base.display(),
+                format_bytes(size)
+            ))
+        }
+        Some(CheckpointsCommand::ClearLegacy) => {
+            let base = home.home.join("checkpoints");
+            let mut removed = 0usize;
+            let mut freed = 0u64;
+            if let Ok(entries) = fs::read_dir(&base) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with("legacy-") {
+                        freed += directory_size(&entry.path());
+                        if fs::remove_dir_all(entry.path()).is_ok() {
+                            removed += 1;
+                        }
+                    }
+                }
+            }
+            Ok(format!(
+                "removed {removed} legacy checkpoint archive(s), freed {}\n",
+                format_bytes(freed)
+            ))
         }
         Some(CheckpointsCommand::Other(tokens)) => {
             let name = tokens.first().map(String::as_str).unwrap_or("subcommand");

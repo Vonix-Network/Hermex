@@ -99,7 +99,25 @@ fixtures and internal compat identifiers.
   (same and improved) Rust port of Hermes Agent." (D30) and new-profile SOUL seeds inherit it;
   existing SOUL.md files are never overwritten. Windows packaged `--version` is Hermex-branded
   and no longer leaks the build-host path/Python lines (D12).
-- **Staged (not yet changed)**: Unix default home switch `~/.hermes` → `~/.hermex` with legacy
-  detection notice; CLI help/version label sweep + brand-normalization ADR; renderer build-time
-  brand patch; packaging/systemd/asset renames; bundled-skill policy. These remain owner-approved
-  v1 tasks in `docs/TEAM-TASKS.md` (RB-01..06).
+- **Completed 26 Dec 2026** (all RB-01/02/04/06 items closed; see §8 below): Unix home switch,
+  CLI/help/version sweep with runtime brand normalization, product branding of installers,
+  systemd unit, release assets and Dockerfile, and the updated brand-audit ratchet.
+
+## 8. Closure — 26 Dec 2026
+
+Classification applied: **rename** user-facing brand, **keep** upstream/attribution/oracle text,
+**alias** legacy identifiers for one release.
+
+| Item | Decision | Evidence |
+|---|---|---|
+| RB-01 Unix home/env | **done** | Default home is `~/.hermex` on every OS (`home::default_profile_dir_name`); Unix legacy `~/.hermes` is used only when `~/.hermex` is absent, with a one-time stderr notice; `HERMES_HOME` is accepted as a deprecated fallback with a notice; XDG dirs prefer `hermex` and fall back to legacy `hermes`; `/etc/hermex` then `/etc/hermes`; `hermex home migrate [--dry-run] [--from] [--to] [--force]` copies config/skills/sessions and never credentials; `tests/windows_runtime.rs`, `tests/util.rs`, live `home migrate` test. |
+| RB-02 CLI/help/version | **done** | `clap` name/bin_name/about are Hermex; `frontdoor::brand_text` normalizes captured help (`usage: hermex`, `hermex …`, `~/.hermex`, `HERMEX_*`) at runtime; `--version` emits `Hermex v1.1.0 … upstream Hermes Agent 064c0c9df2d1`; unknown-command and argparse errors use `hermex`; remaining product strings in `cli.rs` updated; `tests/cli_frontdoor.rs` (7/7), `tests/cli_families.rs` (9/9), `tests/cli_remaining.rs` (11/11), `tests/cli_surface.rs` (6/6). |
+| RB-03 identity/display | **done (earlier)** | `src/agent.rs` identity and default profile `display_name: Hermex`; SOUL seeds preserve existing user files. |
+| RB-04 Linux packaging/assets | **done** | `packaging/hermex.service` (new installs write `hermex.service`; legacy `hermes-agent.service` deprecated); `scripts/install.sh` installs `bin/hermex`, `lib/hermex`, validates `Hermex vX.Y.Z`; `packaging/bundle.sh` emits `hermex-<ver>-<target>.tar.gz` containing `bin/hermex` + `bin/hermes-agent-rs` compat copy + `hermex.service`; `release.yml` artifact `hermex-linux-x64` with old tar dual-published; `Dockerfile` uses `/usr/local/bin/hermex` + `HERMEX_HOME`. |
+| RB-05 desktop labels | **done (earlier)** | Bridge display name Hermex; renderer brand patch runs in build; Tauri title Hermex; internal `window.hermesDesktop`/`hermes_bridge`/`hermes:` channels kept as compat identifiers. |
+| RB-06 brand audit | **done** | `scripts/parity/brand-audit.py` now counts product-visible brand tokens only: it ignores allowlisted upstream/oracle/history/test-corpus files (`parity/**`, `docs/**`, `tests/**`, `plugins/**`, `skills/**`, captured `src/cli/help/**`, attribution docs, `LICENSE`) and strips comment-only lines plus the documented compat identifiers (`hermes_*`, `hermes:`, `hermes://`, `~/.hermes`, `.hermes`, `/etc/hermes`). Self-test covers these rules; baseline ratcheted down in `parity/brand-baseline.json`; CI runs `--self-test` + `--check`. |
+| Config schema | **done** | `attachments.storage` canonical `hermex-home`; accepts legacy `hermes-home`; `src/config_schema.rs` choices updated. |
+| Upstream skills/attribution | **keep** | Bundled upstream skills, `LICENSE`, parity oracle records and historical changelog/ADR text intentionally retain `Hermes` references. |
+
+**Remaining known brand tokens** are limited to the audited allowlist categories above and documented
+compatibility identifiers; the ratchet baseline is the enforced ceiling.

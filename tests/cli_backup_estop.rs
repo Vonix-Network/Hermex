@@ -42,27 +42,15 @@ fn backup_and_import_round_trip_files() {
     fs::write(root_a.join("skills/demo/SKILL.md"), "hello skill\n").unwrap();
     fs::write(root_a.join("notes.txt"), "backup content\n").unwrap();
     let zip = root_a.join("out.zip");
-    let result = run_cli(&[
-        "hermes",
-        "backup",
-        "-o",
-        zip.to_str().unwrap(),
-        "-k",
-        "0",
-    ])
-    .expect("full backup");
+    let result = run_cli(&["hermes", "backup", "-o", zip.to_str().unwrap(), "-k", "0"])
+        .expect("full backup");
     assert!(result.contains("Backup complete"), "{result}");
     assert!(zip.is_file());
     assert!(fs::metadata(&zip).unwrap().len() > 100);
 
     std::env::set_var("HERMEX_HOME", &root_b);
-    let imported = run_cli(&[
-        "hermes",
-        "import",
-        zip.to_str().unwrap(),
-        "--force",
-    ])
-    .expect("import backup");
+    let imported =
+        run_cli(&["hermes", "import", zip.to_str().unwrap(), "--force"]).expect("import backup");
     assert!(imported.contains("Import complete"), "{imported}");
     assert_eq!(
         fs::read_to_string(root_b.join("skills/demo/SKILL.md")).unwrap(),
@@ -87,7 +75,10 @@ fn quick_backup_creates_a_state_snapshot_directory() {
     let result = run_cli(&["hermes", "backup", "--quick", "-l", "unit"]).expect("quick backup");
     assert!(result.contains("State snapshot created:"), "{result}");
     let snapshots = root.join("state-snapshots");
-    let entries: Vec<_> = fs::read_dir(&snapshots).unwrap().filter_map(Result::ok).collect();
+    let entries: Vec<_> = fs::read_dir(&snapshots)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
     assert_eq!(entries.len(), 1);
     let snapshot = entries[0].path();
     assert!(snapshot.join("config.yaml").is_file());
@@ -104,10 +95,16 @@ fn pause_blocks_new_chat_turns_until_resumed() {
     std::env::set_var("HERMEX_HOME", &root);
     assert!(run_cli(&["hermes", "config", "set", "model.provider", "mock"]).is_ok());
     let paused = run_cli(&["hermes", "pause", "--reason", "maintenance"]).expect("pause");
-    assert!(paused.contains("Hermex paused") && paused.contains("maintenance"), "{paused}");
+    assert!(
+        paused.contains("Hermex paused") && paused.contains("maintenance"),
+        "{paused}"
+    );
     assert!(root.join("ESTOP").is_file());
     let error = run_cli(&["hermes", "-z", "hi", "--provider", "mock"]).unwrap_err();
-    assert!(error.contains("paused") && error.contains("maintenance"), "{error}");
+    assert!(
+        error.contains("paused") && error.contains("maintenance"),
+        "{error}"
+    );
     let resumed = run_cli(&["hermes", "resume"]).expect("resume");
     assert!(resumed.contains("Hermex resumed"), "{resumed}");
     assert!(!root.join("ESTOP").is_file());

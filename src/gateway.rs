@@ -11376,10 +11376,22 @@ fn execute_gateway_turn(job: &GatewayTurnJob) -> GatewayTurnFinish {
                 reason: "cancelled".to_owned(),
             }
         }
-        Err(AppError::Provider(message)) => GatewayTurnFinish::Failed {
-            reason: "provider_error".to_owned(),
-            message,
-        },
+        Err(AppError::Provider(message)) => {
+            let lower = message.to_ascii_lowercase();
+            let reason = if lower.contains("timed out")
+                || lower.contains("timeout")
+                || lower.contains("deadline")
+                || lower.contains("elapsed")
+            {
+                "timeout"
+            } else {
+                "provider_error"
+            };
+            GatewayTurnFinish::Failed {
+                reason: reason.to_owned(),
+                message,
+            }
+        }
         Err(AppError::Persistence(error)) => GatewayTurnFinish::Failed {
             reason: "persistence_error".to_owned(),
             message: error.to_string(),

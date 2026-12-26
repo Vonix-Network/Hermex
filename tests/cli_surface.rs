@@ -98,7 +98,7 @@ fn every_new_command_has_help() {
         let output = home.run(&[command, "--help"]);
         let output = success(&output);
         assert!(
-            output.contains("usage: hermes "),
+            output.contains("usage: hermex "),
             "{command} --help did not print oracle usage: {output}"
         );
     }
@@ -106,7 +106,7 @@ fn every_new_command_has_help() {
     // refusal, not a usage block.
     let refusal = home.run(&["models", "--help"]);
     assert!(!refusal.status.success());
-    assert!(stderr(&refusal).contains("'models' is not a `hermes` command."));
+    assert!(stderr(&refusal).contains("'models' is not a `hermex` command."));
     let top = home.run(&["--help"]);
     let top = success(&top);
     for command in ["cron", "memory", "skills", "model", "logs"] {

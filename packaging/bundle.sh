@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build a deterministic release tarball:
-#   hermes-agent-<version>-<target>.tar.gz
-# containing bin/hermes, LICENSE, README.md, hermes-agent.service and
-# SHA256SUMS. Prints the archive's sha256.
+#   hermex-<version>-<target>.tar.gz
+# containing bin/hermex (plus bin/hermes-agent-rs compat copy), LICENSE,
+# README.md, hermex.service and SHA256SUMS. Prints the archive's sha256.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -55,25 +55,26 @@ if [ -z "$TARGET" ]; then
   esac
 fi
 
-for member in LICENSE packaging/README.md packaging/hermes-agent.service; do
+for member in LICENSE packaging/README.md packaging/hermex.service; do
   [ -f "$ROOT/$member" ] || die "missing bundle member: $ROOT/$member"
 done
 
-NAME="hermes-agent-${VERSION}-${TARGET}"
+NAME="hermex-${VERSION}-${TARGET}"
 STAGE=$(mktemp -d)
 trap 'rm -rf -- "$STAGE"' EXIT HUP INT TERM
 PKG="$STAGE/$NAME"
 mkdir -p -- "$PKG/bin"
 
-install -m 755 -- "$BINARY" "$PKG/bin/hermes"
+install -m 755 -- "$BINARY" "$PKG/bin/hermex"
+install -m 755 -- "$BINARY" "$PKG/bin/hermes-agent-rs"
 install -m 644 -- "$ROOT/LICENSE" "$PKG/LICENSE"
 install -m 644 -- "$ROOT/packaging/README.md" "$PKG/README.md"
-install -m 644 -- "$ROOT/packaging/hermes-agent.service" "$PKG/hermes-agent.service"
+install -m 644 -- "$ROOT/packaging/hermex.service" "$PKG/hermex.service"
 
 # Fixed member order, content hashes only, no paths outside the package.
 (
   cd -- "$PKG"
-  sha256sum LICENSE README.md bin/hermes hermes-agent.service > SHA256SUMS
+  sha256sum LICENSE README.md bin/hermex bin/hermes-agent-rs hermex.service > SHA256SUMS
 )
 chmod 644 -- "$PKG/SHA256SUMS"
 

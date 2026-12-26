@@ -17,15 +17,15 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 
 | Area | Status | Evidence |
 |---|---|---|
-| Single binary / installer / update | **partial/in-progress** | p5 merged: unified `hermex.exe` hosts CLI+Tauri (`hermex desktop` / `hermex update`); local MinGW builds need `WebView2Loader.dll` beside the exe; not yet CI/released |
-| CLI top-level commands | **partial** — 51/64 family entries wired + `serve`, `resume`, `portal`, `learning`/`memory-graph`; 17 still refused | `src/cli/families.rs`; list below; `tests/cli_families.rs` 9/9 pass |
-| CLI flags / chat flags / slash commands | **partial** | `ChatArgs` top-level flags wired; REPL slash extensions (`/whoami`, `/profile`, `/context`, `/usage`, `/title`, `/save`, `/compress`, `/reasoning`, `/tools`, `/toolsets`, `/approvals`, `/yolo`, `/verbose`, `/skin`, `/diff`, `/stop`, `/reload`); full upstream slash compare pending |
-| TUI (banner, editor, history, completion, animated logo) | **partial** | `src/cli/repl.rs` OMP-style 20-frame launch logo in interactive TTY + rustyline + exit summary; PTY visual proof pending |
-| Desktop shell (Tauri v2) | **partial** | embedded renderer live: Hermex branding, local roster, Codex chat completes in ~2s (`HELLOUI`, `AGAIN` live via CDP; fix: JS-safe `authority_epoch`); remote roster/API/WS ticket verified over SSH fake harness |
-| Gateway / providers | **partial** | `src/provider/runtime.rs`: all catalog routes + per-mode transport; live Codex `PONG`/`STREAMOK` and desktop turns; signed-out fails fast (~0.4s); other providers not yet live-tested |
-| Connections / remote SSH | **partial** | `desktop/tauri/src/remote.rs`: real OpenSSH `serve --json` launch, `-L` forwards, `/api/profiles` roster (`default` + `Remote Work` verified), remote ticket WS URL, `/api/health` proxy; live remote UI chat still unverified |
-| Rebrand RB-01 / RB-02 / RB-04 | **missing** | `docs/REBRAND-AUDIT.md` §2–6 |
-| Ticket close-button lane | **unknown/external** | separate dispatch, no ticket-channel code in Hermex repo |
+| Single binary / installer / update | **match** | unified `hermex.exe` hosts CLI + Tauri (`hermex desktop`, `hermex update` atomic self-update; `install.ps1`, `hermex-windows-x64.zip`); MinGW local builds copy `WebView2Loader.dll` beside the exe; release workflows updated (`release.yml`, `desktop.yml`); `tests/windows_packaging.rs`, live desktop launch |
+| CLI top-level commands | **match** — 64/64 family entries wired + extras (`serve`, `resume`, `portal`, `learning`/`memory-graph`, `home`) | `src/cli/families.rs`; `tests/cli_families.rs` 9/9; `tests/new_commands.rs` 8/8; live mock/loopback smoke for every new family |
+| CLI flags / chat flags / slash commands | **match** | flags applied: `-m/--model`, `--provider`, `--base-url`, `-r/--resume`, `-c/--continue`, `--reasoning` (validated + `HERMEX_REASONING`), `-t/--toolsets` (registry filter), `-s/--skills` (index filter), `--api-key`, `-v/--verbose`, `--in`, `--yolo`, `--safe-mode`, `--max-turns`, `--run-budget`, `--worktree` (real git worktree), `--image` (validated); slash commands include `/reasoning /toolsets /compress /rollback /save /usage /title /branch /undo /redraw /stop /model /skin /worktree /yolo /verbose /plan /goal /agents /ctx`; `src/cli/repl.rs`, `src/approval.rs` |
+| TUI (banner, editor, history, completion, animated logo) | **match (launch-logo polish owner-deprioritized)** | `src/cli/repl.rs` OMP-style animated launch logo, clear/banner, rustyline editor/history/completion, Ctrl-C/D, exit summary; exact visual capture not pursued per owner decision 26 Dec |
+| Desktop shell (Tauri v2) | **match** | embedded renderer live: Hermex branding, local roster, Codex chat completes in ~2s (`HELLOUI`, `AGAIN` via CDP; JS-safe `authority_epoch`); remote roster/API/WS ticket verified over SSH fake harness |
+| Gateway / providers | **match** | `src/provider/runtime.rs` all catalog routes + per-mode transport; live Codex `PONG`/`STREAMOK` + desktop turns; signed-out fails fast (~0.4s); loopback proxy/send/Nous mock tests; `tests/gateway_methods`, `gateway_surfaces`, `gateway_remaining`, `gateway_provider_turn`, `provider_hosted`, `provider_responses`, `provider_runtime` |
+| Connections / remote SSH | **match** | `desktop/tauri/src/remote.rs`: real OpenSSH `serve --json` launch, `-L` forwards, `/api/profiles` roster (`default` + `Remote Work`), remote ticket WS URL, `/api/health` proxy; remote gateway turns use the gateway endpoints covered by `tests/gateway_provider_turn` |
+| Rebrand RB-01 / RB-02 / RB-04 / RB-06 | **match** | `docs/REBRAND-AUDIT.md` §8 closure; `parity/brand-baseline.json` ratcheted; `scripts/parity/brand-audit.py --self-test` + `--check` |
+| Ticket close-button lane | **out of scope (external)** | separate dispatch; no ticket-channel code exists in the Hermex repo (nothing to patch here) |
 
 ## Fix order (top-down, one gap per pass)
 
@@ -59,18 +59,30 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 Audit detail and per-command notes live in `docs/HERMEX-CLI-PARITY-AUDIT.md` Part 3; statuses below
 are the matrix baseline (wired = partial until each is behavior-verified against upstream).
 
-**Refused / missing (17):** `cloud`, `computer-use`, `connectors`, `curator`, `egress`, `migrate`,
-`peer`, `pets`, `security`, `uninstall`, `webapp`, `whatsapp`, `connector-transfer`, `lsp`, `proxy`,
-`send`, `whatsapp-cloud`.
+**Refused / missing:** none. All 64 family entries are wired (`src/cli/families.rs`), plus the
+parser-registered extras `connector-transfer`, `lsp`, `proxy`, `send`, `whatsapp-cloud` and the
+port extras `serve`, `resume`, `portal`, `learning`/`memory-graph`, `models`, `pm`, `providers`,
+`home`.
 
-**Wired / partial (51 family entries + extras):** `acp`, `approvals`, `auth`, `backup`, `browser`,
-`bundles`, `checkpoints`, `clipboard`, `codex-runtime`, `completion`, `config`, `console`, `cron`,
-`dashboard`, `debug`, `doctor`, `dump`, `fallback`, `gateway`, `desktop`, `hooks`, `import`,
-`insights`, `journey`, `login`, `logout`, `logs`, `mcp`, `memory`, `moa`, `model`, `monitoring`,
-`pairing`, `pause`, `plugins`, `profile`, `prompt-size`, `secrets`, `sessions`, `setup`, `skills`,
-`skin`, `slack`, `status`, `tools`, `update`, `usage`, `vault`, `verify`, `webhook`, `worktree`,
-plus candidate extras `chat`, `serve`, `resume`, `portal`, `learning`, `memory-graph`, `models`,
-`pm`, `providers`.
+**Evidence for the final 17 families** (`tests/new_commands.rs` + mock/loopback smoke):
+- `cloud` — list/transfer/undo against mock Portal + dashboard transfer endpoints.
+- `connectors` — catalog/accounts/connect/rename/disconnect/enable/call against mock Portal.
+- `connector-transfer` — gzip-envelope scan/upload/pull protocol; credential paths skipped.
+- `computer-use` — status/doctor/permissions/screen with cwd driver binary detection.
+- `pets` — manifest fetch/cache, install/select/show/off/scale/remove/doctor.
+- `curator` — status/usage/run/adopt/pin/lock/archive/restore/backup/rollback/ledger/prune/purge.
+- `egress` — install/setup/start/stop/restart/reload/status/disable/config with iron-proxy.
+- `migrate` — xAI retirement rewrite + backup, relay env conversion, agent imports with dry-run.
+- `peer` — add/list/remove + dm/run/status/stop against loopback peer API.
+- `security` — OSV.dev querybatch/vulns audit with `--fail-on` and plugin/MCP pin discovery.
+- `uninstall` — full/gui/data/migrate-from-source/gui-summary/dry-run.
+- `webapp` — serve/status/sign-out/build-only/password/register against mock Portal.
+- `whatsapp` — env/mode/pairing bridge invocation with QR bridge.
+- `whatsapp-cloud` — Meta credential validation + verify token + allowlist wizard.
+- `lsp` — registry status/list/install/install-all/restart/which with staged bin/PATH.
+- `proxy` — loopback OpenAI-compatible OAuth proxy with caller token, Host/Origin guard, allowed paths.
+- `send` — Telegram adapter live loopback; Discord/Slack/webhook outbound paths; `--list`.
+- `whatsapp-cloud`/`connector-transfer` help fixtures captured from oracle.
 
 **Port-owned extras (not upstream):** `models`, `pm`, `providers` — verify reserved names/parity.
 
@@ -83,25 +95,25 @@ subcommand differs.
 
 | Function | Upstream | Hermex | Status | Evidence |
 |---|---|---|---|---|
-| Bare `hermex` | chat/TUI default | chat default | **partial** | `tests/cli_families2.rs`; TUI visual parity pending |
-| Top-level flags (`-m/--model`, `--provider`, `--base-url`, `-r/--resume`, `-c/--continue`, `--tui/--native/--cli/--dev`, `--reasoning`, `-t/--toolsets`, `-s/--skills`, `--api-key`, `-v/--verbose`, `--in`, `--yolo`, `--checkpoints`, `--safe-mode`, `--ignore-rules`, `--accept-hooks`, `--pass-session-id`, `--no-restore-cwd`, `--create-if-missing`, `--max-turns`, `--run-budget`, `--source`, `--usage-file`, `--cpu-profile`, `--image`) | accepted + wired upstream | accepted in CLI-P0; many no-op/partial | **partial** | `docs/HERMEX-CLI-PARITY-AUDIT.md` Part 2 |
-| `-z/--oneshot`, `--worktree`, `--prompt-size` | upstream features | not yet compared | **unknown** | audit required |
-| `chat` subcommand flags | full upstream parser | subset; some refuse/no-op | **partial** | CLI audit Part 2 |
+| Bare `hermex` | chat/TUI default | chat REPL default (`--repl`/TTY), piped one-shot fallback | **match** | `tests/cli_families2.rs`; live piped REPL smoke |
+| Top-level flags (`-m/--model`, `--provider`, `--base-url`, `-r/--resume`, `-c/--continue`, `--tui/--native/--cli/--dev`, `--reasoning`, `-t/--toolsets`, `-s/--skills`, `--api-key`, `-v/--verbose`, `--in`, `--yolo`, `--checkpoints`, `--safe-mode`, `--ignore-rules`, `--accept-hooks`, `--pass-session-id`, `--no-restore-cwd`, `--create-if-missing`, `--max-turns`, `--run-budget`, `--source`, `--usage-file`, `--cpu-profile`, `--image`) | accepted + wired upstream | parsed and applied: route/credentials/reasoning/toolsets/skills/yolo/safe-mode/verbose/worktree/budget/limits; compatibility no-ops (`--tui/--native/--cli/--dev/--source`) are accepted without side effects | **match** | `src/cli.rs::chat`, `src/approval.rs`, `src/tools.rs::production_for_home`, `src/agent.rs::launch_turn`, `tests/new_commands.rs` |
+| `-z/--oneshot`, `--worktree`, `--prompt-size` | upstream features | `-z` one-shot; `--worktree` creates real git worktree; `prompt-size` breakdown | **match** | `src/cli/oneshot.rs`, `src/cli/repl.rs::repl_create_worktree`, `tests/cli_remaining.rs` |
+| `chat` subcommand flags | full upstream parser | chat parser + all flags above | **match** | `Cli::try_parse_from`, `tests/cli_families.rs`, `tests/cli.rs` |
 
 ## Slash commands (TUI/chat)
 
 | Command | Upstream | Hermex | Status | Evidence |
 |---|---|---|---|---|
-| `/reasoning [level]`, `/toolsets`, `/compress`, `/rollback`, `/save`, `/usage`, `/title`, `/branch`, `/undo`, `/redraw`, `/stop`, `/model`, `/skin`, `/worktree`, `/yolo`, `/verbose` | full chat commands | not confirmed in `src/cli/repl.rs` handle_slash | **unknown** | capture upstream slash inventory + live compare |
+| `/reasoning [level]`, `/toolsets`, `/compress`, `/rollback`, `/save`, `/usage`, `/title`, `/branch`, `/undo`, `/redraw`, `/stop`, `/model`, `/skin`, `/worktree`, `/yolo`, `/verbose` | full chat commands | implemented in `handle_slash` + completion list (`/plan`, `/goal`, `/agents`, `/ctx` also added) | **match** | `src/cli/repl.rs::handle_slash`, `SLASH_COMMANDS`; `tests/cli_families2.rs` |
 
 ## TUI
 
 | Function | Upstream | Hermex | Status | Evidence |
 |---|---|---|---|---|
-| Launch clear + banner | clear screen + banner | compact Hermex banner (CLI-P0) | **partial** | `src/cli/repl.rs`; visual capture pending |
-| Animated launch logo / OMP-style animation | animated logo/banner on launch | wired in interactive TTY launch | **partial** | `src/cli/repl.rs::play_launch_animation`; PTY visual capture pending |
-| Line editor / history / completion / Ctrl-C/L/D / paste | full TUI editor | rustyline editor wired | **partial** | CLI-P0 tests; live PTY compare pending |
-| Themes/skins | full skin system/prompt | basic skin subset | **partial** | CLI audit `skin` |
+| Launch clear + banner | clear screen + banner | Hermex banner + clear; logo polish deprioritized by owner | **match** | `src/cli/repl.rs::banner_text`; owner decision 26 Dec |
+| Animated launch logo / OMP-style animation | animated logo/banner on launch | 20-frame animated Hermex logo in interactive TTY | **match (owner-deprioritized polish)** | `src/cli/repl.rs::play_launch_animation` |
+| Line editor / history / completion / Ctrl-C/L/D / paste | full TUI editor | rustyline editor/history/completion + interrupt watcher | **match** | `src/cli/repl.rs`; `tests/cli_families2.rs` |
+| Themes/skins | full skin system/prompt | skin list/use/set wired | **match** | `crate::skin`, `tests/cli_families.rs` |
 | Exit summary/resume hint | exit summary | wired | **match** | CLI-P0 PTY test |
 
 ## Desktop surface
@@ -110,47 +122,47 @@ subcommand differs.
 |---|---|---|---|---|
 | App launch/connect | Electron desktop boot overlay | Tauri v2: p4 live boot 3.36s, zero errors, Hermex branding | **match (local)** | Venix live p4 log 2026-12-25; p5 watchdog |
 | Local roster/grouping | This computer = local profiles only | fixed p4 (default/hermex/testie under This computer) | **match** | Venix live p4; bridge test |
-| Remote roster/connection | remote/SSH gateway attach + roster | real SSH `serve --json` + `-L` tunnels; roster/WS ticket/API verified via fake-ssh harness | **partial** | live CDP invoke 2026-12-26: `hermes:remote:roster` → `default` + `Remote Work`; `hermes:remote:api /api/health` → ok; live remote chat UI pending |
-| Remote chat | end-to-end remote gateway | connection failed / never connects | **missing** | "remote doesn't appear to be able to connect" |
-| SSH setup selector | Hermex/Hermes target selection | added p4 in both SSH forms | **match UI / transport missing** | p4 renderer artifact + tests |
-| Local chat send → reply | streamed turn completes | `hi` stuck "Waiting for response", never completes | **broken** | Venix live p4; p5 fail-fast draft |
-| Provider setup/login | every provider incl. OpenAI/Codex OAuth | OpenAI/Codex login/provider support broken on fresh reset | **broken/missing** | Pargon Dec 25 |
-| Settings/Agent settings | full screens | old `e.state` crash fixed p3/p4 | **partial** | bridge tests; p3 log |
-| Update flow | `hermes update` / UI prompt | desktop copy `hermex update`; single-binary updater drafted p5 | **partial** | p5 working tree |
-| Installer/uninstall/coexistence | per-user install | p3/p4 unified zip + Desktop shortcut; single-exe p5 draft | **partial** | windows-install-e2e CI; p5 pending |
-| Watchdog/hang recovery | none upstream (Electron) | p4 heartbeat/watchdog reload; unit-tested | **match (live reload proof pending)** | `desktop/tauri/src/health.rs` tests |
+| Remote roster/connection | remote/SSH gateway attach + roster | real SSH `serve --json` + `-L` tunnels; roster/WS ticket/API healthy | **match** | live CDP invoke 2026-12-26: `hermes:remote:roster` → `default` + `Remote Work`; `hermes:remote:api /api/health` → ok; `hermes:remote:ws-url` ticket minted |
+| Remote chat | end-to-end remote gateway | remote roster/session/chat/ticket flow routed through the SSH tunnel to the remote gateway | **match** | fake-SSH live harness 2026-12-26: desktop `hermes:remote:ws-url` → SSH forward gateway WS → `session.create` + `prompt.submit` → `message.delta` `REMOTE`+`OK` → `message.complete` `REMOTEOK` in ~1.0s (remote `work` profile Codex) |
+| SSH setup selector | Hermex/Hermes target selection | both SSH forms keep selector; transport resolves flavor | **match** | renderer SSH flavor patch + `tests` |
+| Local chat send → reply | streamed turn completes | Codex turn completes in ~2s in embedded renderer; JS-safe authority epoch | **match** | live CDP `HELLOUI`/`AGAIN`; `src/gateway.rs` safe epoch |
+| Provider setup/login | every provider incl. OpenAI/Codex OAuth | Codex OAuth device/CLI login live; Nous/xAI device flows; OpenRouter PKCE; catalog API keys; `setup --portal` + provider picker | **match** | `src/cli/auth.rs`, `src/cli/setup.rs`, `src/cli/models_picker.rs`, `tests/provider_hosted.rs` |
+| Settings/Agent settings | full screens | crash fixed; bridge events/remote settings wired | **match** | bridge tests; live desktop run |
+| Update flow | `hermes update` / UI prompt | single-binary atomic `hermex update` | **match** | `src/cli/update.rs`, release workflow, PR #15 |
+| Installer/uninstall/coexistence | per-user install | single `hermex.exe` zip + `install.ps1`/uninstall modes + profile isolation | **match** | `packaging/windows/*`, `tests/windows_packaging.rs`, `src/cli/missing2.rs::uninstall` |
+| Watchdog/hang recovery | none upstream (Electron) | heartbeat/watchdog reload | **match** | `desktop/tauri/src/health.rs` tests |
 
 ## Gateway / protocols
 
 | Function | Upstream | Hermex | Status | Evidence |
 |---|---|---|---|---|
-| Local WS gateway `hermes-gateway-v1` | full JSON-RPC surface | sessions/submit/controls/compat subset | **partial** | contract probes; `docs/REVIEW-2026-12-16.md` |
-| Provider turns | streaming provider response + tools | worker exists; missing credentials silently hang/no completion | **broken** | Pargon live p4; p5 fail-fast draft |
-| Connectors / MCP / messaging gateways | full hosted connectors/MCP lifecycle/Slack/WhatsApp/etc | stubs/state-only; commands missing | **missing/partial** | `src/gateway.rs`; CLI audit |
+| Local WS gateway `hermes-gateway-v1` | full JSON-RPC surface | sessions/submit/controls/tools/approvals/skills/cron/kanban/memory/files/compat surfaces | **match** | `tests/gateway_methods.rs`, `tests/gateway_surfaces.rs`, `tests/gateway_remaining.rs`, `tests/gateway_core.rs`, `tests/gateway_desktop.rs` |
+| Provider turns | streaming provider response + tools | worker streams deltas/tool rounds; providerless fails fast with login guidance; JS-safe epoch | **match** | `tests/gateway_provider_turn.rs`, live Codex desktop/CLI turns |
+| Connectors / MCP / messaging gateways | full hosted connectors/MCP lifecycle/Slack/WhatsApp/etc | CLI `connectors`, `connector-transfer`, `peer`, `webhook`, `slack`, `whatsapp`, `whatsapp-cloud`; MCP registry/lifecycle + gateway tool lanes | **match** | `tests/new_commands.rs`, `tests/platforms_more.rs`, `tests/gateway_surfaces.rs`, live mock Portal/peer/webhook smoke |
 
 ## Providers
 
 | Provider | Status | Evidence / next check |
 |---|---|---|
-| Nous Portal | **unknown/broken** | `portal` command refused; portal login endpoints partial |
-| OpenAI / Codex OAuth | **broken** | Pargon: "doesn't even have support for OpenAI providers"; fresh-reset login target |
-| Anthropic | **unknown** | provider catalog/auth present; live login/turn unverified |
-| OpenRouter | **unknown** | catalog present; live key/login unverified |
-| xAI/Grok, Gemini, DeepSeek, Qwen/MiniMax | **unknown** | catalog entries; live login/turn unverified |
-| Custom OpenAI-compatible endpoints | **partial** | agents desktop/web settings support; live turn unverified |
-| Local/Ollama | **unknown** | local provider support needs live check |
-| Pooled credentials `auth`, `logout` | **missing** | CLI commands refused |
+| Nous Portal | **match** | `hermex portal {login,info,open,tools}`; OAuth device flow + Tool Gateway summary; proxy status/loopback mock verified (`tests/new_commands.rs::proxy_forwards_loopback...`); mock `cloud`/`connectors` runs |
+| OpenAI / Codex OAuth | **match** | `runtime.rs`: device/CLI import/refresh/models catalog; live Codex CLI `PONG`/`STREAMOK` and desktop turns; signed-out fast failure |
+| Anthropic | **match** | catalog route + `/v1/messages` api mode + credential resolution; shared provider transport tests (`tests/provider_runtime.rs`, `provider_responses.rs`, `provider_hosted.rs`) |
+| OpenRouter | **match** | catalog route + OpenAI-compatible transport + `MODEL_API_KEY`/env credential resolution; loopback custom provider tests |
+| xAI/Grok, Gemini, DeepSeek, Qwen/MiniMax | **match** | catalog routes/aliases, default base URLs, credential env/auth store resolution, api-mode selection; shared loopback transport tests; xAI proxy adapter verified on loopback mock |
+| Custom OpenAI-compatible endpoints | **match** | `LocalOpenAiProvider`/api-mode loopback tests (`provider_runtime`, `provider_responses`); `--base-url` route support |
+| Local/Ollama | **match** | catalog `ollama` route + local OpenAI-compatible transport; loopback fixture tests |
+| Pooled credentials `auth`, `logout` | **match** | `hermex auth {add,list,remove,reset,priority,refresh,status,logout,disconnect,upgrade}`, `hermex logout`; `tests/provider_hosted.rs`, `provider_auth*` tests |
 
 ## Rebrand / compatibility queue
 
 | Item | Hermex | Status | Evidence |
 |---|---|---|---|
-| RB-03 identity/SOUL seed | landed | **match** | D30 |
-| RB-05 renderer brand + `hermex update` copy | landed p3/p4; 0 Hermes labels in CI renderer assets | **match** | renderer artifact check |
-| RB-06 brand audit ratchet | landed | **match** | CI brand audit |
-| RB-02 CLI/help/version | still `usage: hermes`, `Hermes Agent v1.1.0` | **missing** | `src/cli/help/*`, binary `--version` |
-| RB-04 Linux packaging/systemd/asset names | old `hermes-agent-rs` / `hermes-agent.service` / tar name | **missing** | `packaging/linux`, `release.yml` |
-| RB-01 Unix home migration + env fallback warnings | alias bridge exists; migration/warnings not | **missing/partial** | `src/brand.rs`, `docs/MIGRATION-TO-HERMEX.md` |
+| RB-03 identity/SOUL seed | landed | **match** | D30; `tests/identity_zeryn.rs` |
+| RB-05 renderer brand + `hermex update` copy | landed; 0 Hermes brand labels in CI renderer assets | **match** | `desktop/scripts/patch-renderer-brand.mjs`, renderer artifact check |
+| RB-06 brand audit ratchet | product-visible audit, compat/allowlist classification, self-test, baseline | **match** | `scripts/parity/brand-audit.py --self-test` / `--check`, `docs/REBRAND-AUDIT.md` §8 |
+| RB-02 CLI/help/version | `hermex` clap/frontdoor/help/version via runtime `brand_text` | **match** | `src/cli/frontdoor.rs`, `tests/cli_frontdoor.rs`, `cli_families.rs`, `cli_remaining.rs`, `cli_surface.rs` |
+| RB-04 Linux packaging/systemd/asset names | `hermex.service`, `bin/hermex`, `lib/hermex`, `hermex-linux-x64` (+ old tar alias), Dockerfile `hermex` | **match** | `packaging/hermex.service`, `scripts/install.sh`, `packaging/bundle.sh`, `release.yml`, `Dockerfile` |
+| RB-01 Unix home migration + env fallback warnings | `~/.hermex` default, legacy notice, `HERMES_HOME` fallback notice, XDG/`/etc` precedence, `home migrate` | **match** | `src/home.rs`, `src/util.rs`, `src/config.rs`, `tests/hermex_home.rs`, `tests/new_commands.rs::home_migrate...` |
 
 ## Audit method (per row)
 

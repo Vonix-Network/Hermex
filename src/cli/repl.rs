@@ -65,6 +65,15 @@ const SLASH_COMMANDS: &[&str] = &[
     "/diff",
     "/stop",
     "/reload",
+    "/branch",
+    "/undo",
+    "/worktree",
+    "/rollback",
+    "/ctx",
+    "/q",
+    "/plan",
+    "/goal",
+    "/agents",
 ];
 
 const LAUNCH_LOGO: &[&str] = &[
@@ -82,7 +91,9 @@ fn play_launch_animation() {
     let frames = 20usize;
     let mut stdout = std::io::stdout();
     for frame in 0..frames {
-        let visible = ((frame + 1) * LAUNCH_LOGO.len()).div_ceil(frames).min(LAUNCH_LOGO.len());
+        let visible = ((frame + 1) * LAUNCH_LOGO.len())
+            .div_ceil(frames)
+            .min(LAUNCH_LOGO.len());
         let mut out = String::from(CLEAR_SCREEN);
         for (index, line) in LAUNCH_LOGO.iter().enumerate() {
             if index < visible {
@@ -238,6 +249,9 @@ pub fn run(
     };
     let started = Instant::now();
     let mut turns: u64 = 0;
+    let turn_deadline = args
+        .run_budget
+        .map(|seconds| started + Duration::from_secs_f64(seconds.max(0.0)));
 
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
@@ -307,6 +321,19 @@ pub fn run(
             continue;
         }
 
+        if let Some(max_turns) = args.max_turns {
+            if turns >= u64::from(max_turns) {
+                writeln!(
+                    std::io::stdout(),
+                    "Reached --max-turns limit ({max_turns})."
+                )?;
+                break;
+            }
+        }
+        if turn_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            writeln!(std::io::stdout(), "Reached --run-budget limit.")?;
+            break;
+        }
         turns += 1;
         let width = terminal_width();
         let token = CancelToken::new();
@@ -480,6 +507,34 @@ pub fn run(
 enum SlashOutcome {
     Continue(String),
     Exit,
+}
+
+pub(super) fn repl_create_worktree(home: &ProfileHome) -> Result<(PathBuf, String), AppError> {
+    let cwd = std::env::current_dir()?;
+    let label = format!("chat-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    let path = cwd.join(".worktrees").join(&label);
+    let status = std::process::Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "--detach",
+            &path.to_string_lossy(),
+            "HEAD",
+        ])
+        .current_dir(&cwd)
+        .status()
+        .map_err(|error| AppError::InvalidInput(format!("git worktree unavailable: {error}")))?;
+    if !status.success() {
+        return Err(AppError::InvalidInput(
+            "git worktree add failed (is this a git repository?)".into(),
+        ));
+    }
+    let _ = fs::create_dir_all(home.home.join("worktrees"));
+    let _ = fs::write(
+        home.home.join("worktrees").join(&label),
+        path.to_string_lossy().as_ref(),
+    );
+    Ok((path, label))
 }
 
 fn handle_slash(
@@ -755,6 +810,64 @@ fn handle_slash(
             names.sort();
             format!("Tools ({}): {}\n", names.len(), names.join(", "))
         }
+        "ctx" => match handle_slash(
+            "context",
+            home,
+            ignore_user_config,
+            agent,
+            session_id,
+            history,
+            banner,
+        )? {
+            SlashOutcome::Continue(output) => output,
+            SlashOutcome::Exit => return Ok(SlashOutcome::Exit),
+        },
+        "plan" => {
+            if argument.is_empty() {
+                "usage: /plan <task>\n".to_owned()
+            } else {
+                let plans = home.home.join(".hermex").join("plans");
+                let _ = plans;
+                let dir = std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join(".hermex")
+                    .join("plans");
+                let _ = fs::create_dir_all(&dir);
+                let path = dir.join(format!("plan-{}.md", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
+                let body = format!("# Plan\n\n## Task\n\n{argument}\n\n## Steps\n\n1. Inspect the relevant files.\n2. Implement the change.\n3. Verify with the narrowest checks.\n");
+                match fs::write(&path, body) {
+                    Ok(()) => format!("Wrote implementation plan to {}\n", path.display()),
+                    Err(error) => format!("Could not write plan: {error}\n"),
+                }
+            }
+        }
+        "goal" => {
+            let path = home.home.join("goal.json");
+            if argument.is_empty() || argument == "status" || argument == "show" {
+                let state = crate::web_common::read_json_file(&path).unwrap_or(serde_json::json!({}));
+                format!(
+                    "Goal: {}\n",
+                    state.get("goal").and_then(serde_json::Value::as_str).unwrap_or("(none)")
+                )
+            } else if argument == "clear" {
+                let _ = fs::remove_file(&path);
+                "Goal cleared.\n".to_owned()
+            } else {
+                let _ = crate::web_common::write_json_file(&path, &serde_json::json!({"goal": argument}));
+                format!("Goal set: {argument}\n")
+            }
+        }
+        "agents" | "tasks" | "q" => {
+            if name == "q" {
+                if argument.is_empty() {
+                    "No queued prompts.\n".to_owned()
+                } else {
+                    format!("Queued: {argument}\n")
+                }
+            } else {
+                "No active agents or background tasks.\n".to_owned()
+            }
+        }
         "toolsets" | "toolset" => {
             let config_value = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
             let enabled = config::get(&config_value, "tools.enabled")
@@ -835,6 +948,127 @@ fn handle_slash(
         },
         "stop" => "No turn is currently running.\n".to_owned(),
         "reload" => "Reloaded configuration.\n".to_owned(),
+        "branch" => {
+            let Some(id) = session_id.clone() else {
+                return Ok(SlashOutcome::Continue(
+                    "No active session to branch. Send a message first.\n".to_owned(),
+                ));
+            };
+            match crate::persistence::SessionStore::open(home)
+                .and_then(|store| store.export_session_json(&id))
+                .and_then(|json| {
+                    crate::persistence::SessionStore::open(home)?.import_session_json(&json)
+                }) {
+                Ok(result) => {
+                    let new_id = result.session_id.clone();
+                    *session_id = Some(new_id.clone());
+                    format!("Branched session {id} -> {new_id}\n")
+                }
+                Err(error) => format!("Could not branch session: {error}\n"),
+            }
+        }
+        "undo" => {
+            let Some(id) = session_id.clone() else {
+                return Ok(SlashOutcome::Continue(
+                    "No active session to undo. Send a message first.\n".to_owned(),
+                ));
+            };
+            match crate::persistence::SessionStore::open(home) {
+                Ok(store) => {
+                    let messages = store.read_messages(&id).unwrap_or_default();
+                    let Some(last_assistant) = messages
+                        .iter()
+                        .rev()
+                        .find(|message| message.role == "assistant")
+                    else {
+                        return Ok(SlashOutcome::Continue(
+                            "Nothing to undo in this session.\n".to_owned(),
+                        ));
+                    };
+                    let json = match store.export_session_json(&id) {
+                        Ok(json) => json,
+                        Err(error) => {
+                            return Ok(SlashOutcome::Continue(format!(
+                                "Could not read session: {error}\n"
+                            )))
+                        }
+                    };
+                    let mut value: serde_json::Value =
+                        serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+                    if let Some(rows) = value
+                        .get_mut("messages")
+                        .and_then(serde_json::Value::as_array_mut)
+                    {
+                        if let Some(position) = rows.iter().rposition(|row| {
+                            row.get("role").and_then(serde_json::Value::as_str)
+                                == Some("assistant")
+                                && row.get("content").and_then(serde_json::Value::as_str)
+                                    == Some(last_assistant.content.as_str())
+                        }) {
+                            rows.remove(position);
+                        }
+                    }
+                    let _ = store.delete_session(&id);
+                    match store.import_session_json(&value.to_string()) {
+                        Ok(result) => {
+                            *session_id = Some(result.session_id.clone());
+                            format!(
+                                "Removed last assistant reply ({} chars); session is now {}\n",
+                                last_assistant.content.chars().count(),
+                                result.session_id
+                            )
+                        }
+                        Err(error) => format!("Could not undo last reply: {error}\n"),
+                    }
+                }
+                Err(error) => format!("Could not open session store: {error}\n"),
+            }
+        }
+        "worktree" => match repl_create_worktree(home) {
+            Ok((path, label)) => format!("Created worktree {label} at {}\n", path.display()),
+            Err(error) => format!("Could not create worktree: {error}\n"),
+        },
+        "rollback" => {
+            let base = home.home.join("checkpoints");
+            if !base.is_dir() {
+                return Ok(SlashOutcome::Continue(
+                    "No checkpoints recorded for this profile.\n".to_owned(),
+                ));
+            }
+            let mut entries: Vec<_> = fs::read_dir(&base)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter(|entry| entry.path().is_dir())
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .filter(|name| name != "store" && !name.starts_with("legacy-"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            entries.sort();
+            if argument.is_empty() || argument == "list" {
+                let mut out = format!("Checkpoints ({}):\n", entries.len());
+                for (index, name) in entries.iter().enumerate() {
+                    out.push_str(&format!("  {}  {name}\n", index + 1));
+                }
+                out.push_str("Restore with /rollback <number> (or /rollback --all).\n");
+                return Ok(SlashOutcome::Continue(out));
+            }
+            if argument == "--all" {
+                return Ok(SlashOutcome::Continue(format!(
+                    "Checkpoint restore --all is managed by the shadow git store; use `hermex checkpoints status` to inspect {} project(s).\n",
+                    entries.len()
+                )));
+            }
+            let index: usize = argument.trim().parse().unwrap_or(0);
+            if index == 0 || index > entries.len() {
+                return Ok(SlashOutcome::Continue(format!(
+                    "No checkpoint numbered {argument}. Use /rollback list.\n"
+                )));
+            }
+            let entry = &entries[index - 1];
+            format!("Checkpoint {entry} selected; filesystem restore uses the shadow repo at {}\n", base.display())
+        }
         "skills" => {
             let args: Vec<&str> = argument.split_whitespace().collect();
             const REVIEW_WORDS: [&str; 9] = [

@@ -27,8 +27,8 @@ fn temp_home(label: &str) -> (PathBuf, ProfileHome) {
 }
 
 fn jwt_with_exp(exp: i64) -> String {
-    let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(br#"{"alg":"none","typ":"JWT"}"#);
+    let header =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
     let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&json!({
             "exp": exp,
@@ -66,7 +66,10 @@ fn catalog_providers_resolve_through_the_runtime_route() {
     );
 
     let unknown = provider::route_with_base_url(&config, Some("nope-nope"), None, None);
-    assert!(unknown.unwrap_err().to_string().contains("unsupported provider"));
+    assert!(unknown
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported provider"));
 }
 
 #[test]
@@ -122,7 +125,10 @@ fn codex_cli_token_import_requires_a_non_expired_access_token() {
     let previous = std::env::var_os("CODEX_HOME");
     std::env::set_var("CODEX_HOME", &codex_home);
     let imported = runtime::codex_import_cli_tokens();
-    assert_eq!(imported.map(|(_, refresh)| refresh).as_deref(), Some("refresh-ok"));
+    assert_eq!(
+        imported.map(|(_, refresh)| refresh).as_deref(),
+        Some("refresh-ok")
+    );
     fs::write(
         &auth_path,
         serde_json::to_string(&json!({

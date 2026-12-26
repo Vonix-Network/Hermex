@@ -1,0 +1,6 @@
+usage: hermes connector-transfer [-h]
+
+Process a Desktop file transfer from standard input.
+
+options:
+  -h, --help  show this help message and exit

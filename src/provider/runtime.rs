@@ -105,15 +105,26 @@ pub fn validate_route(route: &ProviderRoute) -> Result<(), AppError> {
         return Ok(());
     }
     if let Some(rest) = trimmed.strip_prefix("https://") {
-        if rest.is_empty() || rest.starts_with('/') {
+        let authority = rest.split('/').next().unwrap_or("");
+        if authority.is_empty() || rest.starts_with('/') {
             return Err(AppError::Provider(
                 "provider base URL is missing a host".into(),
+            ));
+        }
+        if authority.contains('@') {
+            return Err(AppError::Provider(
+                "provider base URL contains unsupported components (credentials in URL)".into(),
             ));
         }
         return Ok(());
     }
     if let Some(rest) = trimmed.strip_prefix("http://") {
         let authority = rest.split('/').next().unwrap_or("");
+        if authority.contains('@') {
+            return Err(AppError::Provider(
+                "provider base URL contains unsupported components (credentials in URL)".into(),
+            ));
+        }
         let host = authority
             .rsplit_once(':')
             .map(|(host, _)| host)
@@ -192,11 +203,7 @@ fn read_stored_secret(home: &ProfileHome, provider: &str) -> Option<String> {
     None
 }
 
-fn resolve_api_key(
-    home: &ProfileHome,
-    provider: &str,
-    env: &MapEnvironment,
-) -> Option<String> {
+fn resolve_api_key(home: &ProfileHome, provider: &str, env: &MapEnvironment) -> Option<String> {
     let canonical = canonical_provider(provider);
     let entry = catalog::find(&canonical);
     // Deployment-specific endpoint override.
@@ -228,8 +235,8 @@ fn resolve_api_key(
     }
     // Profile config `model.api_key` when this provider owns the model route.
     if let Some(config_value) = model_config(home) {
-        let configured_provider = config_model_field(&config_value, "provider")
-            .map(|value| canonical_provider(&value));
+        let configured_provider =
+            config_model_field(&config_value, "provider").map(|value| canonical_provider(&value));
         if configured_provider.as_deref() == Some(canonical.as_str()) {
             if let Some(value) = config_model_field(&config_value, "api_key") {
                 return Some(value);
@@ -293,7 +300,11 @@ pub fn resolve_auth(
         } else {
             "codex_cli_rs/0.0.0 (Hermes Agent)".to_owned()
         };
-        let originator = if official { "hermes-agent" } else { "codex_cli_rs" };
+        let originator = if official {
+            "hermes-agent"
+        } else {
+            "codex_cli_rs"
+        };
         extra.push(("User-Agent".to_owned(), user_agent));
         extra.push(("originator".to_owned(), originator.to_owned()));
         return Ok((api_key, extra));
@@ -338,8 +349,8 @@ fn missing_credentials_error(provider: &str) -> AppError {
 
 fn provider_mode(provider: &str, config: Option<&serde_yaml::Value>) -> String {
     if let Some(config) = config {
-        let configured_provider = config_model_field(config, "provider")
-            .map(|value| canonical_provider(&value));
+        let configured_provider =
+            config_model_field(config, "provider").map(|value| canonical_provider(&value));
         let canonical = canonical_provider(provider);
         if configured_provider.as_deref() == Some(canonical.as_str()) {
             if let Some(mode) = config_model_field(config, "api_mode") {
@@ -463,9 +474,8 @@ pub fn build_provider(
             .with_force_streaming(true);
     }
     if api_mode == ApiMode::BedrockConverse {
-        let credentials = super::bedrock::BedrockCredentials::from_env().ok_or_else(|| {
-            AppError::Provider(super::bedrock::CREDENTIALS_REFUSAL.to_owned())
-        })?;
+        let credentials = super::bedrock::BedrockCredentials::from_env()
+            .ok_or_else(|| AppError::Provider(super::bedrock::CREDENTIALS_REFUSAL.to_owned()))?;
         provider = provider.with_bedrock_credentials(credentials);
     }
     if api_mode == ApiMode::Ollama && loopback_http {
@@ -593,7 +603,9 @@ pub fn codex_request_device_code() -> Result<CodexDeviceStart, AppError> {
     for attempt in 1..=4 {
         let response = http
             .post_json(&url, &body, Duration::from_secs(15))
-            .map_err(|error| AppError::Provider(format!("Failed to request device code: {error}")))?;
+            .map_err(|error| {
+                AppError::Provider(format!("Failed to request device code: {error}"))
+            })?;
         last_status = response.status;
         if response.status == 200 {
             let payload: serde_json::Value = serde_json::from_slice(&response.body)
@@ -667,7 +679,9 @@ pub fn codex_poll_device_code(
     let mut transient = 0;
     let code_payload = loop {
         if std::time::Instant::now() >= deadline {
-            return Err(AppError::Provider("Login timed out waiting for sign-in.".into()));
+            return Err(AppError::Provider(
+                "Login timed out waiting for sign-in.".into(),
+            ));
         }
         std::thread::sleep(Duration::from_secs(start.interval_secs.max(3)));
         let response = match http.post_json(&poll_url, &poll_body, Duration::from_secs(15)) {
@@ -687,9 +701,10 @@ pub fn codex_poll_device_code(
         };
         match response.status {
             200 => {
-                let payload: serde_json::Value = serde_json::from_slice(&response.body).map_err(|_| {
-                    AppError::Provider("Device auth polling response was not JSON.".into())
-                })?;
+                let payload: serde_json::Value =
+                    serde_json::from_slice(&response.body).map_err(|_| {
+                        AppError::Provider("Device auth polling response was not JSON.".into())
+                    })?;
                 break payload;
             }
             403 | 404 => continue,
@@ -707,7 +722,9 @@ pub fn codex_poll_device_code(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            AppError::Provider("Device auth response missing authorization_code or code_verifier.".into())
+            AppError::Provider(
+                "Device auth response missing authorization_code or code_verifier.".into(),
+            )
         })?;
     let code_verifier = code_payload
         .get("code_verifier")
@@ -715,7 +732,9 @@ pub fn codex_poll_device_code(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            AppError::Provider("Device auth response missing authorization_code or code_verifier.".into())
+            AppError::Provider(
+                "Device auth response missing authorization_code or code_verifier.".into(),
+            )
         })?;
     // Use the standard form transport for the token exchange (application/x-www-form-urlencoded).
     use super::auth::OAuthHttp as _;
@@ -747,18 +766,14 @@ pub fn codex_poll_device_code(
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            AppError::Provider("Token exchange did not return an access_token.".into())
-        })?
+        .ok_or_else(|| AppError::Provider("Token exchange did not return an access_token.".into()))?
         .to_owned();
     let refresh = tokens
         .get("refresh_token")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            AppError::Provider("Token exchange did not return a refresh_token.".into())
-        })?
+        .ok_or_else(|| AppError::Provider("Token exchange did not return a refresh_token.".into()))?
         .to_owned();
     Ok((access, refresh))
 }
@@ -774,7 +789,8 @@ pub fn codex_import_cli_tokens() -> Option<(String, String)> {
                 .map(|home| std::path::PathBuf::from(home).join(".codex"))
         })?;
     let text = std::fs::read_to_string(codex_home.join("auth.json")).ok()?;
-    let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let value: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let tokens = value.get("tokens")?;
     let access = tokens
         .get("access_token")
@@ -841,16 +857,18 @@ pub fn codex_available_models(access_token: &str) -> Option<Vec<String>> {
     let http = HttpOAuthTransport;
     let mut headers = vec![
         ("Authorization".to_owned(), format!("Bearer {access_token}")),
-        ("User-Agent".to_owned(), "codex_cli_rs/0.0.0 (Hermes Agent)".to_owned()),
+        (
+            "User-Agent".to_owned(),
+            "codex_cli_rs/0.0.0 (Hermes Agent)".to_owned(),
+        ),
         ("originator".to_owned(), "codex_cli_rs".to_owned()),
     ];
     for (name, value) in super::plugin::codex_account_headers(access_token) {
         headers.push((name, value));
     }
     for client_version in ["99.0.0", "0.0.0"] {
-        let url = format!(
-            "https://chatgpt.com/backend-api/codex/models?client_version={client_version}"
-        );
+        let url =
+            format!("https://chatgpt.com/backend-api/codex/models?client_version={client_version}");
         let Ok(response) = http.get_with_headers(&url, &headers, Duration::from_secs(12)) else {
             continue;
         };
@@ -866,7 +884,10 @@ pub fn codex_available_models(access_token: &str) -> Option<Vec<String>> {
         let mut rows: Vec<(i64, String)> = models
             .iter()
             .filter_map(|model| {
-                let slug = model.get("slug").and_then(serde_json::Value::as_str)?.trim();
+                let slug = model
+                    .get("slug")
+                    .and_then(serde_json::Value::as_str)?
+                    .trim();
                 if slug.is_empty() {
                     return None;
                 }
@@ -934,7 +955,9 @@ pub fn codex_save_login(
         Some(refresh_token.to_owned()),
         jwt_expiry_epoch(access_token),
     );
-    store.save(&tokens).map_err(|error| AppError::Config(error.to_string()))?;
+    store
+        .save(&tokens)
+        .map_err(|error| AppError::Config(error.to_string()))?;
     // `auth_mode: chatgpt` mirrors the upstream Codex state shape.
     let mut auth_store = crate::credential_pool::read_auth_store(home)?;
     if let Some(providers) = auth_store
@@ -974,9 +997,7 @@ pub fn codex_save_login(
 /// Force-refresh the stored Codex OAuth token pair (used by `hermex auth refresh` and
 /// failed-turn recovery).
 pub fn codex_refresh_stored_tokens(home: &ProfileHome) -> Result<(), AppError> {
-    use super::auth::{
-        refresh_tokens, OAuthTokenStore, RefreshConfig, TokenLayout,
-    };
+    use super::auth::{refresh_tokens, OAuthTokenStore, RefreshConfig, TokenLayout};
     let store = OAuthTokenStore::new(home, CODEX_PROVIDER, TokenLayout::Nested);
     let tokens = store
         .load()
@@ -989,8 +1010,9 @@ pub fn codex_refresh_stored_tokens(home: &ProfileHome) -> Result<(), AppError> {
         })?;
     let http = HttpOAuthTransport;
     let config = RefreshConfig::new(CODEX_OAUTH_TOKEN_URL, CODEX_OAUTH_CLIENT_ID);
-    let refreshed = refresh_tokens(&http, &config, &tokens)
-        .map_err(|error| AppError::Provider(format!("Codex token refresh failed: {}", error.message())))?;
+    let refreshed = refresh_tokens(&http, &config, &tokens).map_err(|error| {
+        AppError::Provider(format!("Codex token refresh failed: {}", error.message()))
+    })?;
     store
         .save(&refreshed)
         .map_err(|error| AppError::Config(error.to_string()))?;

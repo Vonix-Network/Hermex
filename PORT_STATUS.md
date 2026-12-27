@@ -10,8 +10,9 @@ record; this ledger states where the candidate stands.
 ## Pinned identity
 
 - Candidate root: this repository (`Vonix-Network/Hermex`, branch `main` after PR merges)
-- Latest release tag: `v1.1.1-p1-rs` (sweep closure); installed Windows host proof in
-  `docs/APP-FUNCTIONAL-SWEEP.md`
+- Latest release tag: `v1.1.1-p3-rs` (remote provider error classification/logging + custom
+  provider persistence; installed unified Windows proof in `CHANGELOG.md` and
+  `docs/APP-FUNCTIONAL-SWEEP.md`)
 - Upstream tag: `v1.1.1`
 - Upstream commit: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (`parity/UPSTREAM-PIN.json`)
 - Upstream tree: `7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3`
@@ -85,6 +86,21 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 | Windows-host proof 2026-12-27 | `v1.1.1-rs` published/installed via `hermex update --yes` (SHA verified, atomic replace, `.prev` kept); installed desktop verified version/model list/Refresh/Providers Hermex Router/no Nous/remote user-device execution. Sweep-closure patch `v1.1.1-p1-rs` adds local billing/cloud coming-soon placeholders, environment/secrets and signing wiring, extended Windows remote execution (Allow/persisted On/`cmd.exe`/Don't allow/timeout/cancel), and is installed/verified live; details `docs/APP-FUNCTIONAL-SWEEP.md`. Standing release approval recorded in `docs/RELEASE-READINESS.md` §C. |
 | Owner acceptance / release approval | **Standing approval granted** (Pargon, 26 Dec 2026 18:55 EST): builder may tag/publish new Hermex releases without asking; install released build on this Windows host and track upstream sync. Verbatim in `docs/RELEASE-READINESS.md` §C. |
 | Owner acceptance | Published `v1.1.1-rs` and `v1.1.1-p1-rs`; upgraded installed binary via `hermex update --yes` on this Windows host (unified, SHA-verified, `.prev` kept); live desktop/CLI verification includes model list/Refresh, Hermex Router billing/cloud placeholders, no official feeds, extended remote execution, and full sweep `docs/APP-FUNCTIONAL-SWEEP.md`. |
+
+## Latest release proof (v1.1.1-p3-rs)
+
+- Tag `v1.1.1-p3-rs` @ `6dc05f4`; workflows `build-release` `52188598375` and `desktop`
+  `52188598381` succeeded; release published `2026-12-27T23:45:37Z`
+  (`https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.1-p3-rs`).
+- Installed previous unified `hermex.exe` ran `hermex update --yes` (SHA-256
+  `74ca90a2ac49e53c3db88f841ecd8ba3d16996233b5eaab5cfbb976071ce9fc2` verified; atomic replace
+  60,728,832 → 60,670,464 bytes; previous kept as `hermex.exe.prev`); `hermex --version` =
+  `Hermex v1.1.1 (2026.9.24) · stable · upstream Hermes Agent 4f19896848cf`.
+- Installed desktop live-verified: footer `v1.1.1-p3-rs`; Mock Custom endpoint chat completed
+  `MOCK_OK_FROM_CUSTOM_PROVIDER` (`Authorization: Bearer sk-live-mock-key`, `stream:true`);
+  real-profile copy `Deploy` remained current/authenticated/remote/selectable, chat turn showed
+  `remote provider "deploy" (https://api.deploy.com/api/v1) returned HTTP status 400`, log
+  `provider_scope:"remote"`/`status:400`, `unsupported_host` count 0. Details `CHANGELOG.md`.
 
 ## Open items
 

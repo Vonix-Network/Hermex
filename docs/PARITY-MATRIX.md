@@ -14,6 +14,17 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 - Per-command audit detail: `docs/HERMEX-CLI-PARITY-AUDIT.md` (Part 3, 73 oracle commands).
 - Rebrand detail: `docs/REBRAND-AUDIT.md`; task list: `docs/TEAM-TASKS.md`.
 
+## Latest patch release
+
+- **`v1.1.1-p3-rs`** (published `2026-12-27T23:45:37Z`; CI `build-release` `52188598375` and
+  `desktop` `52188598381` green): remote custom-provider errors stay labelled `remote` with
+  endpoint/status context and log `provider-error`/`provider-endpoint-error` JSON lines locally;
+  custom-provider persistence/migration across restart holds; installed unified Windows binary
+  was updated via `hermex update --yes` (SHA-256 verified, `.prev` kept) and live-verified for
+  CLI version, installed desktop `v1.1.1-p3-rs`, Mock Custom chat completion
+  (`MOCK_OK_FROM_CUSTOM_PROVIDER`), and real-profile copy `Deploy` remote/current/selectable with
+  0 `unsupported_host` — evidence in `CHANGELOG.md` and `docs/APP-FUNCTIONAL-SWEEP.md`.
+
 ## Executive summary
 
 | Area | Status | Evidence |

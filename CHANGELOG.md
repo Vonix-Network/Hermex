@@ -36,6 +36,25 @@
   `gateway_provider_turn` 21/21, desktop bridge + brand tests 2/2, and
   `cargo fmt --all -- --check` clean (`renderer-chat-driver.test.mjs` still needs a system
   `google-chrome` binary and fails with ENOENT in this environment).
+- **`v1.1.1-p3-rs` released and installed on this Windows host**: tag `v1.1.1-p3-rs` at commit
+  `6dc05f4`; CI `build-release` run `52188598375` (gate, Linux/Windows build, release) and
+  `desktop` run `52188598381` (renderer, Tauri Windows, attach) all succeeded. Published
+  `https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.1-p3-rs`
+  `2026-12-27T23:45:37Z` with unified `hermex-windows-x64.zip` (34,402,474 bytes), Linux
+  tar.gz, `.sha256` files and `SHA256SUMS`. Installed previous binary ran
+  `hermex update --yes`: downloaded SHA-256
+  `74ca90a2ac49e53c3db88f841ecd8ba3d16996233b5eaab5cfbb976071ce9fc2` verified, replaced
+  atomically 60,728,832 → 60,670,464 bytes (previous kept as `hermex.exe.prev`), installed
+  `hermex --version` → `Hermex v1.1.1 (2026.9.24) · stable · upstream Hermes Agent
+  4f19896848cf`; unified binary kept (no CLI-only downgrade). Installed-binary live desktop
+  (single instance per check, isolated WebView2): footer `v1.1.1-p3-rs`; Mock Custom endpoint
+  chat completed with `MOCK_OK_FROM_CUSTOM_PROVIDER`, loopback provider saw `Authorization:
+  Bearer sk-live-mock-key`, `model:"mock-model-1"`, `stream:true`; migrated read-only copy of
+  Pargon's profile reported `deploy` current/authenticated/remote/selectable and a chat turn
+  surfaced `remote provider "deploy" (https://api.deploy.com/api/v1) returned HTTP status 400`
+  with log `provider_scope:"remote"`, `status:400`, `unsupported_host` count 0. Desktop
+  signing prerequisites remain unset (all six required repo vars/secrets missing; CI emitted
+  the expected unsigned warning).
 - **Custom providers now persist, reload and switch on Windows (fixes `unsupported_host` after
   adding a custom provider)**: desktop Settings → Custom Endpoints now writes canonical
   `providers.<id>` entries into `config.yaml`, stores API keys only in `.env`

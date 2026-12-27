@@ -83,6 +83,23 @@ jobs:
           $env:PATH = "$(Join-Path $env:LOCALAPPDATA 'Programs\Hermex');$env:PATH"
           Get-Command hermex.exe | Select-Object -ExpandProperty Source
 
+      - name: Check installed hermex.exe Authenticode signature
+        shell: powershell
+        env:
+          EXPECT_SIGNED: ${{ vars.ARTIFACT_SIGNING_ACCOUNT != '' && secrets.AZURE_CLIENT_ID != '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Hermex\hermex.exe'
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe
+          $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { $null }
+          Write-Host "Authenticode: $($sig.Status) signer=$signer"
+          if ($sig.TimeStamperCertificate) { Write-Host "Timestamped: $($sig.TimeStamperCertificate.Subject)" }
+          if ($env:EXPECT_SIGNED -eq 'true') {
+            if ($sig.Status -ne 'Valid') { throw "release hermex.exe must be validly signed, got $($sig.Status)" }
+          } else {
+            Write-Host '::warning title=Installed hermex.exe is unsigned::Windows 11 Smart App Control blocks unsigned apps on stock machines; Artifact Signing is not configured yet (docs/CODE-SIGNING.md).'
+          }
+
       - name: Uninstall cleanly
         shell: powershell
         run: |

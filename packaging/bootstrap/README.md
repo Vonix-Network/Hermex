@@ -37,6 +37,12 @@ Both bootstraps do the same thing:
    `%USERPROFILE%\.hermex` on Windows, `~/.local/bin/hermex` +
    `~/.local/lib/hermex` + `~/.hermex` on Linux — an existing `~/.hermes` is
    never touched.
+5. On Windows, after the install: broadcast `WM_SETTINGCHANGE` (`Environment`) so a
+   fresh Start-menu terminal sees the new user PATH without a sign-out, clear
+   Mark-of-the-Web best-effort, and print the Authenticode signature state
+   (`Signature: valid — <subject>`, or a warning while releases are unsigned —
+   Windows 11 Smart App Control blocks unsigned `hermex.exe`; see
+   [`docs/CODE-SIGNING.md`](../../docs/CODE-SIGNING.md)).
 
 Recent releases publish a single `hermex.exe` in `hermex-windows-x64.zip` and
 `hermex-linux-x64.tar.gz`; older releases (desktop split, `hermes-agent-rs-*`

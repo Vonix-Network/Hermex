@@ -14,8 +14,11 @@ profile-home fallback (`USERPROFILE\.hermex`) and best-effort `icacls` profile A
 exist. Runtime verification on a real Windows 10/11 host (install → launch desktop →
 chat → uninstall) is still an owner/Windows-agent follow-up; the Win32/WebView2/ACL
 behaviour of `hermex.exe` cannot be validated on Linux. See
-`docs/WINDOWS-PORT-AUDIT.md` and `desktop/ACCEPTANCE.md`. Release binaries remain
-unsigned until the external code-signing certificate is supplied.
+`docs/WINDOWS-PORT-AUDIT.md` and `desktop/ACCEPTANCE.md`. Release binaries are
+Authenticode-signed in the release pipeline once the Artifact Signing repo
+variables/secrets are configured — unsigned `hermex.exe` is blocked by Windows 11
+Smart App Control on stock machines; diagnosis, options and setup are in
+[`docs/CODE-SIGNING.md`](../../docs/CODE-SIGNING.md).
 
 ## Why Hermex and an isolated profile
 

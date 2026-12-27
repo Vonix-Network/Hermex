@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **Windows Smart App Control: Authenticode signing wired into the release pipeline +
+  installer PATH/signature polish**: `hermex.exe` is unsigned, and Windows 11 Smart App
+  Control blocks unsigned apps on stock machines (`An Application Control policy has
+  blocked this file`, CodeIntegrity event 3077, policy `VerifiedAndReputableDesktop`,
+  policy ID `{0283AC0F-FFF1-49AE-ADA1-8A933130CAD6}`) — `Unblock-File`, ACLs and install
+  location cannot change that; a valid Authenticode signature from a Microsoft Trusted
+  Root Program CA can, and no user policy change is needed. `.github/workflows/release.yml`
+  now logs in with Azure OIDC and signs the staged `hermex.exe` via
+  `azure/artifact-signing-action@v2` (RFC 3161 timestamp `http://timestamp.acs.microsoft.com`,
+  SHA-256) before zipping, verifies `Get-AuthenticodeSignature` is `Valid` and timestamped
+  when signing is enabled, and warns while it is not; activation is gated on repo
+  variables `ARTIFACT_SIGNING_ENDPOINT/ACCOUNT/PROFILE` + secrets
+  `AZURE_CLIENT_ID/TENANT_ID/SUBSCRIPTION_ID`. `official-installer-e2e` reports the
+  installed binary's signature status and fails on unsigned once signing is configured.
+  New `docs/CODE-SIGNING.md`: exact mechanism, diagnostic commands, what only the owner
+  can provide, and a cost/eligibility matrix (Azure Artifact Signing $9.99/mo Basic,
+  SignPath Foundation free OSS, OV certs $99+/yr; EV not required by SAC).
+  `packaging/windows/install.ps1` now broadcasts `WM_SETTINGCHANGE` (`Environment`) after
+  updating the user PATH (raw registry write kept REG_EXPAND_SZ but never notified
+  Explorer, so fresh Start-menu terminals kept the stale PATH), clears Mark-of-the-Web
+  best-effort and prints `Signature: valid — <subject>` or a warning; the remote bootstrap
+  (`packaging/bootstrap/install.ps1`) does the same broadcast/unblock/signature check
+  after running the release installer so already-published kits get the fresh-terminal
+  PATH behaviour.
+
 - **Official Windows one-liner works on stock execution policy**: on a fresh Windows
   desktop the bootstrap threw `SecurityError UnauthorizedAccess` at line 61 when it
   invoked the extracted `install.ps1` from disk — running a `.ps1` file is policy-gated,

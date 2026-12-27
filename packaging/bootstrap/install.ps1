@@ -148,6 +148,33 @@ try {
     if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
         throw "The Hermex installer finished but $installedExe was not found. Nothing was installed."
     }
+    # The release installer writes the user PATH registry value directly (keeping
+    # REG_EXPAND_SZ); broadcast WM_SETTINGCHANGE so a fresh Start-menu terminal picks
+    # up the PATH entry without a sign-out. Also clear MOTW if a browser-downloaded
+    # kit left one (does not affect Smart App Control, which checks the signature).
+    try {
+        if (-not ("Hermex.Win32.NativeMethods" -as [type])) {
+            Add-Type -Namespace Hermex.Win32 -Name NativeMethods -MemberDefinition @'
+[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+'@ -ErrorAction Stop
+        }
+        $broadcast = [IntPtr]::Zero
+        [void][Hermex.Win32.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [IntPtr]::Zero, "Environment", 2, 5000, [ref]$broadcast)
+    } catch { }
+    Get-ChildItem -LiteralPath (Split-Path -Parent $installedExe) -File -ErrorAction SilentlyContinue | ForEach-Object {
+        try { Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue } catch { }
+    }
+    try {
+        $sig = Get-AuthenticodeSignature -LiteralPath $installedExe
+        if ($sig.Status -eq "Valid" -and $sig.SignerCertificate) {
+            Write-Host "Signature: valid — $($sig.SignerCertificate.Subject)"
+        } else {
+            Write-Warning "hermex.exe is not Authenticode-signed ($($sig.Status)). Windows 11 Smart App Control on stock machines blocks unsigned apps; see docs/CODE-SIGNING.md."
+        }
+    } catch {
+        Write-Warning "Could not read the Authenticode signature of ${installedExe}: $($_.Exception.Message)"
+    }
     Write-Host ""
     Write-Host "Hermex is installed."
     Write-Host "  Open 'Hermex' from the Start Menu, or run:  hermex --version"

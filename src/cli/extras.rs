@@ -1213,6 +1213,8 @@ pub enum BrowserCommand {
         #[arg(long)]
         json: bool,
     },
+    /// List the browsers and profiles real-profile browsing can use
+    Profiles,
 }
 
 fn normalize_browser_name(raw: &str) -> Option<&'static str> {
@@ -1353,6 +1355,238 @@ fn close_browser_profile(name: &str, dir: &Path) -> (bool, String) {
     }
 }
 
+const BROWSER_KEYS: &[(&str, &str)] = &[
+    ("chrome", "Google Chrome"),
+    ("chromium", "Chromium"),
+    ("brave", "Brave"),
+    ("brave-origin", "Brave Origin"),
+    ("edge", "Microsoft Edge"),
+];
+
+fn browser_label(key: &str) -> &'static str {
+    BROWSER_KEYS
+        .iter()
+        .find(|(candidate, _)| *candidate == key)
+        .map(|(_, label)| *label)
+        .unwrap_or("Chromium")
+}
+
+fn browser_config_choice(
+    config_value: &serde_yaml::Value,
+) -> Result<(Option<String>, Option<String>), AppError> {
+    let section = config_value.get("browser");
+    let raw_browser = section
+        .and_then(|value| value.get("real_profile_browser"))
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let pin = section
+        .and_then(|value| value.get("real_profile_pin"))
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let browser = if raw_browser.is_empty() {
+        None
+    } else {
+        Some(
+            normalize_browser_name(raw_browser)
+                .ok_or_else(|| {
+                    AppError::InvalidInput(format!(
+                        "browser.real_profile_browser is set to '{raw_browser}', which is not a supported Chromium browser. Use one of: chrome, chromium, brave, brave-origin, edge — or clear it to follow your system default browser."
+                    ))
+                })?
+                .to_owned(),
+        )
+    };
+    Ok((browser, pin))
+}
+
+fn browser_installed(name: &str) -> bool {
+    let bins: &[&str] = match name {
+        "chrome" => &["chrome", "google-chrome", "google-chrome-stable"],
+        "edge" => &["msedge", "microsoft-edge", "microsoft-edge-stable"],
+        "brave" | "brave-origin" => &["brave", "brave-browser"],
+        "chromium" => &["chromium", "chromium-browser"],
+        _ => &[],
+    };
+    if std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
+            bins.iter().any(|binary| {
+                dir.join(binary).is_file()
+                    || dir.join(format!("{binary}.exe")).is_file()
+                    || dir.join(format!("{binary}.cmd")).is_file()
+            })
+        })
+    }) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let program_files = std::env::var_os("PROGRAMFILES").map(PathBuf::from);
+        let candidates: Vec<PathBuf> = match name {
+            "chrome" => [&local, &program_files]
+                .into_iter()
+                .flatten()
+                .map(|base| base.join("Google/Chrome/Application/chrome.exe"))
+                .collect(),
+            "edge" => [&program_files, &local]
+                .into_iter()
+                .flatten()
+                .map(|base| base.join("Microsoft/Edge/Application/msedge.exe"))
+                .collect(),
+            "brave" | "brave-origin" => [&program_files, &local]
+                .into_iter()
+                .flatten()
+                .map(|base| base.join("BraveSoftware/Brave-Browser/Application/brave.exe"))
+                .collect(),
+            "chromium" => [&local, &program_files]
+                .into_iter()
+                .flatten()
+                .map(|base| base.join("Chromium/Application/chrome.exe"))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if candidates.iter().any(|path| path.is_file()) {
+            return true;
+        }
+    }
+    browser_profile_dir(name).is_some()
+}
+
+struct BrowserProfileRow {
+    directory: String,
+    name: String,
+    last_used: bool,
+}
+
+fn browser_profile_rows(dir: &Path) -> Vec<BrowserProfileRow> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let local_state: Value = fs::read_to_string(dir.join("Local State"))
+        .ok()
+        .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or(Value::Null);
+    let info_cache = local_state
+        .pointer("/profile/info_cache")
+        .and_then(Value::as_object);
+    let last_used = local_state
+        .pointer("/profile/last_used")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let mut rows: Vec<BrowserProfileRow> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            (name == "Default" || name.starts_with("Profile ")) && dir.join(name).is_dir()
+        })
+        .map(|directory| {
+            let name = info_cache
+                .and_then(|cache| cache.get(&directory))
+                .and_then(|meta| meta.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&directory)
+                .to_owned();
+            let last_used = last_used.as_deref() == Some(directory.as_str());
+            BrowserProfileRow {
+                directory,
+                name,
+                last_used,
+            }
+        })
+        .collect();
+    rows.sort_by(|left, right| left.directory.cmp(&right.directory));
+    rows
+}
+
+fn browser_profiles_output(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+) -> Result<String, AppError> {
+    let config_value = config::load(home, ignore_user_config)?;
+    let (pinned_browser, pinned_profile) = browser_config_choice(&config_value)?;
+    let detected = windows_default_browser();
+    let active = pinned_browser.as_deref().or(detected).map(str::to_owned);
+    let mut out = String::new();
+    for (key, _) in BROWSER_KEYS {
+        let installed = browser_installed(key);
+        let dir = browser_profile_dir(key);
+        let rows = dir.as_deref().map(browser_profile_rows).unwrap_or_default();
+        let mut tags = Vec::new();
+        if detected == Some(key) {
+            tags.push("system default");
+        }
+        if active.as_deref() == Some(key) {
+            tags.push("active");
+        }
+        if !installed {
+            tags.push("not installed");
+        } else if dir.is_none() {
+            tags.push("never launched");
+        }
+        out.push_str(&format!("{key}  ({})", browser_label(key)));
+        if !tags.is_empty() {
+            out.push_str(&format!(" — {}", tags.join(", ")));
+        }
+        out.push('\n');
+        if installed && dir.is_some() {
+            let resolved_profile = pinned_profile
+                .as_deref()
+                .filter(|pin| rows.iter().any(|row| row.directory == *pin))
+                .map(str::to_owned)
+                .or_else(|| {
+                    rows.iter()
+                        .find(|row| row.last_used)
+                        .map(|row| row.directory.clone())
+                })
+                .or_else(|| rows.first().map(|row| row.directory.clone()));
+            for row in rows {
+                let mut marks = Vec::new();
+                if row.last_used {
+                    marks.push("last used");
+                }
+                if active.as_deref() == Some(key)
+                    && resolved_profile.as_deref() == Some(row.directory.as_str())
+                {
+                    marks.push("in use");
+                }
+                out.push_str(&format!(
+                    "    {:<12} {}{}\n",
+                    row.directory,
+                    row.name,
+                    if marks.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  [{}]", marks.join(", "))
+                    }
+                ));
+            }
+        }
+    }
+    out.push_str("\nSet browser.real_profile_browser to a key above and browser.real_profile_pin to a profile directory to choose which identity the agent browses as.\n");
+    if let Some(profile) = pinned_profile.as_deref() {
+        let Some(active_key) = active.as_deref() else {
+            return Err(AppError::InvalidInput(format!(
+                "browser.real_profile_pin is set to '{profile}' but no active browser was resolved."
+            )));
+        };
+        let rows = browser_profile_dir(active_key)
+            .as_deref()
+            .map(browser_profile_rows)
+            .unwrap_or_default();
+        if !rows.iter().any(|row| row.directory == profile) {
+            return Err(AppError::InvalidInput(format!(
+                "browser.real_profile_pin is set to '{profile}' but that profile directory does not exist for {active_key}; list profiles with: hermex browser profiles."
+            )));
+        }
+    }
+    Ok(out)
+}
+
 pub fn browser_command(
     home: &ProfileHome,
     ignore_user_config: bool,
@@ -1362,12 +1596,20 @@ pub fn browser_command(
         .command
         .unwrap_or(BrowserCommand::ExportSignins { json: false })
     {
+        BrowserCommand::Profiles => browser_profiles_output(home, ignore_user_config),
         BrowserCommand::CloseProfile { browser } => {
+            let config_value =
+                config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+            let (pinned, _) = browser_config_choice(&config_value).unwrap_or((None, None));
             let name = match browser.as_deref() {
                 Some(raw) => normalize_browser_name(raw).ok_or_else(|| {
                     AppError::InvalidInput(format!("Unsupported browser {raw:?}."))
                 })?,
-                None => windows_default_browser().unwrap_or("chrome"),
+                None => pinned
+                    .as_deref()
+                    .and_then(normalize_browser_name)
+                    .or_else(windows_default_browser)
+                    .unwrap_or("chrome"),
             };
             let Some(dir) = browser_profile_dir(name) else {
                 return Err(AppError::InvalidInput(format!(

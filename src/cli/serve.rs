@@ -17,7 +17,7 @@ use std::time::Duration;
 #[derive(Debug, Args)]
 pub struct ServeArgs {
     /// Port for the headless web/gateway server (0 picks an ephemeral port)
-    #[arg(long, default_value_t = 9120)]
+    #[arg(long, default_value_t = 9119)]
     pub port: u16,
     /// Address to bind on (loopback only in this build)
     #[arg(long, default_value = "127.0.0.1")]

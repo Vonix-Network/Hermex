@@ -318,12 +318,14 @@ fn auxiliary_commands_use_local_stores() {
     let fish = success(&home.run(&["completion", "fish"]));
     assert!(fish.contains("complete -c hermes"), "{fish}");
 
-    let secrets = success(&home.run(&["secrets", "list"]));
-    assert!(secrets.contains("bitwarden"), "{secrets}");
-    assert!(secrets.contains("onepassword"), "{secrets}");
-    let secrets_json = success(&home.run(&["secrets", "list", "--json"]));
-    let secrets_json: Value = serde_json::from_str(&secrets_json).expect("secrets JSON");
-    assert_eq!(secrets_json["sources"].as_array().unwrap().len(), 2);
+    // v1.1.1 removed `secrets list`; unknown secret actions fail closed.
+    let secrets = home.run(&["secrets", "list"]);
+    assert!(!secrets.status.success());
+    assert!(
+        stderr(&secrets).contains("not available in this port"),
+        "{:?}",
+        stderr(&secrets)
+    );
 
     let config = home.root.join("profiles/alpha/config.yaml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();

@@ -302,7 +302,7 @@ options:
 
 const DUMP_HELP: &str = "usage: hermes dump [-h] [--show-keys]
 
-Output a compact, plain-text summary of your Hermes setup that can be copy-
+Output a compact, plain-text summary of your Hermex setup that can be copy-
 pasted into Discord/GitHub for support context
 
 options:
@@ -457,11 +457,6 @@ pub struct SecretsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum SecretsCommand {
-    /// List configured external secret sources
-    List {
-        #[arg(long)]
-        json: bool,
-    },
     #[command(external_subcommand)]
     Other(Vec<String>),
 }
@@ -1009,83 +1004,92 @@ fn fish_completion(commands: &[&str]) -> String {
 
 pub fn secrets(home: &ProfileHome, ignore: bool, args: SecretsArgs) -> Result<String, AppError> {
     match args.command {
-        None => Ok(SECRETS_HELP.to_owned()),
-        Some(SecretsCommand::List { json: as_json }) => {
-            let config_value = config::load_unexpanded(home, ignore)?;
-            let secrets = config_value
-                .get("secrets")
-                .cloned()
-                .unwrap_or(serde_yaml::Value::Null);
-            let bitwarden = secrets.get("bitwarden").cloned().unwrap_or_default();
-            let onepassword = secrets.get("onepassword").cloned().unwrap_or_default();
-            let bitwarden_token_env = bitwarden
-                .get("access_token_env")
-                .and_then(serde_yaml::Value::as_str)
-                .unwrap_or("BWS_ACCESS_TOKEN");
-            let onepassword_token_env = onepassword
-                .get("token_env")
-                .and_then(serde_yaml::Value::as_str)
-                .unwrap_or("OP_SERVICE_ACCOUNT_TOKEN");
-            let mut external_references = 0usize;
-            count_external_references(&config_value, &mut external_references);
-            let bitwarden_enabled = yaml_flag(&bitwarden, "enabled");
-            let onepassword_enabled = yaml_flag(&onepassword, "enabled");
-            let onepassword_mappings = onepassword
-                .get("env")
-                .and_then(serde_yaml::Value::as_mapping)
-                .map(|map| map.len())
-                .unwrap_or(0);
-            let bitwarden_token = env_value(home, bitwarden_token_env).is_some();
-            let onepassword_token = env_value(home, onepassword_token_env).is_some();
-            if as_json {
-                return pretty_json(&json!({
-                    "profile": home.name,
-                    "sources": [
-                        {
-                            "source": "bitwarden",
-                            "enabled": bitwarden_enabled,
-                            "token_env": bitwarden_token_env,
-                            "token_present": bitwarden_token,
-                            "project_id": bitwarden.get("project_id").and_then(serde_yaml::Value::as_str).unwrap_or(""),
-                        },
-                        {
-                            "source": "onepassword",
-                            "enabled": onepassword_enabled,
-                            "token_env": onepassword_token_env,
-                            "token_present": onepassword_token,
-                            "mappings": onepassword_mappings,
-                        }
-                    ],
-                    "external_references": external_references,
-                }));
-            }
-            let rows = vec![
-                vec![
-                    "bitwarden".to_owned(),
-                    yes_no(bitwarden_enabled),
-                    if bitwarden_token { "set" } else { "not set" }.to_owned(),
-                    format!("token {bitwarden_token_env}"),
-                ],
-                vec![
-                    "onepassword".to_owned(),
-                    yes_no(onepassword_enabled),
-                    if onepassword_token { "set" } else { "not set" }.to_owned(),
-                    format!("{onepassword_mappings} env mapping(s), token {onepassword_token_env}"),
-                ],
-            ];
-            let mut output = format!("External secret sources (profile: {})\n\n", home.name);
-            output.push_str(&table(&["SOURCE", "ENABLED", "TOKEN", "DETAIL"], &rows));
-            output.push_str(&format!(
-                "\nExternal references (op://, bws://): {external_references}\n"
-            ));
-            Ok(output)
-        }
+        None => Ok(super::frontdoor::brand_text(SECRETS_HELP)),
         Some(SecretsCommand::Other(tokens)) => {
             let name = tokens.first().map(String::as_str).unwrap_or("subcommand");
             Err(AppError::InvalidInput(format!(
-                "secrets {name}: not available in this port (external secret-manager setup is not ported; use `hermes secrets list`); no action was taken"
+                "secrets {name}: not available in this port (external secret-manager setup is not ported); no action was taken"
             )))
         }
+    }
+}
+
+#[allow(dead_code)]
+fn secrets_legacy_list(
+    home: &ProfileHome,
+    ignore: bool,
+    as_json: bool,
+) -> Result<String, AppError> {
+    let _ = (home, ignore, as_json);
+    {
+        let config_value = config::load_unexpanded(home, ignore)?;
+        let secrets = config_value
+            .get("secrets")
+            .cloned()
+            .unwrap_or(serde_yaml::Value::Null);
+        let bitwarden = secrets.get("bitwarden").cloned().unwrap_or_default();
+        let onepassword = secrets.get("onepassword").cloned().unwrap_or_default();
+        let bitwarden_token_env = bitwarden
+            .get("access_token_env")
+            .and_then(serde_yaml::Value::as_str)
+            .unwrap_or("BWS_ACCESS_TOKEN");
+        let onepassword_token_env = onepassword
+            .get("token_env")
+            .and_then(serde_yaml::Value::as_str)
+            .unwrap_or("OP_SERVICE_ACCOUNT_TOKEN");
+        let mut external_references = 0usize;
+        count_external_references(&config_value, &mut external_references);
+        let bitwarden_enabled = yaml_flag(&bitwarden, "enabled");
+        let onepassword_enabled = yaml_flag(&onepassword, "enabled");
+        let onepassword_mappings = onepassword
+            .get("env")
+            .and_then(serde_yaml::Value::as_mapping)
+            .map(|map| map.len())
+            .unwrap_or(0);
+        let bitwarden_token = env_value(home, bitwarden_token_env).is_some();
+        let onepassword_token = env_value(home, onepassword_token_env).is_some();
+        if as_json {
+            return pretty_json(&json!({
+                "profile": home.name,
+                "sources": [
+                    {
+                        "source": "bitwarden",
+                        "enabled": bitwarden_enabled,
+                        "token_env": bitwarden_token_env,
+                        "token_present": bitwarden_token,
+                        "project_id": bitwarden.get("project_id").and_then(serde_yaml::Value::as_str).unwrap_or(""),
+                    },
+                    {
+                        "source": "onepassword",
+                        "enabled": onepassword_enabled,
+                        "token_env": onepassword_token_env,
+                        "token_present": onepassword_token,
+                        "mappings": onepassword_mappings,
+                    }
+                ],
+                "external_references": external_references,
+            }));
+        }
+        let rows = vec![
+            vec![
+                "bitwarden".to_owned(),
+                yes_no(bitwarden_enabled),
+                if bitwarden_token { "set" } else { "not set" }.to_owned(),
+                format!("token {bitwarden_token_env}"),
+            ],
+            vec![
+                "onepassword".to_owned(),
+                yes_no(onepassword_enabled),
+                if onepassword_token { "set" } else { "not set" }.to_owned(),
+                format!("{onepassword_mappings} env mapping(s), token {onepassword_token_env}"),
+            ],
+        ];
+        let mut output = format!("External secret sources (profile: {})\n\n", home.name);
+        output.push_str(&table(&["SOURCE", "ENABLED", "TOKEN", "DETAIL"], &rows));
+        output.push_str(&format!(
+            "\nExternal references (op://, bws://): {external_references}\n"
+        ));
+        Ok(output)
     }
 }
 

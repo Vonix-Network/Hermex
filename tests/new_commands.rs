@@ -367,6 +367,28 @@ fn send_telegram_delivers_through_loopback_bot_api() {
 }
 
 #[test]
+fn browser_profiles_lists_supported_browsers_and_config_guidance() {
+    let home = Home::new("browser-profiles");
+    let output = home.run(&["browser", "profiles"]);
+    let text = ok(&output);
+    for key in ["chrome", "chromium", "brave", "brave-origin", "edge"] {
+        assert!(text.contains(key), "missing browser {key}: {text}");
+    }
+    assert!(text.contains("Set browser.real_profile_browser"), "{text}");
+    assert!(text.contains("real_profile_pin"), "{text}");
+
+    fs::write(
+        home.root.join("config.yaml"),
+        "browser:\n  real_profile_browser: not-a-browser\n",
+    )
+    .unwrap();
+    let invalid = home.run(&["browser", "profiles"]);
+    assert!(!invalid.status.success());
+    let err = String::from_utf8_lossy(&invalid.stderr);
+    assert!(err.contains("not a supported Chromium browser"), "{err}");
+}
+
+#[test]
 fn webapp_password_and_uninstall_dry_run() {
     let home = Home::new("webapp-uninstall");
     let mut child = Command::new(BIN)

@@ -1,16 +1,16 @@
 {
  "schema": "hermes-port/upstream-pin@1",
- "tag": "v1.1.0",
- "commit": "064c0c9df2d1df27a813b5978bcd11fd757dcb2d",
- "tree": "cafe8345752c572fa74e948fd2df5e61d61eed22",
- "source": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0",
- "recorded_at": "2026-12-23T20:56:49+00:00",
+ "tag": "v1.1.1",
+ "commit": "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec",
+ "tree": "7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3",
+ "source": "C:/Users/Richard/tools/hermes-v111",
+ "recorded_at": "2026-12-27T00:30:39+00:00",
  "offline": true,
- "method": "git rev-parse HEAD / HEAD^{tree} and tracked worktree status on the local snapshot; no fetch",
+ "method": "git clone --depth 1 --branch v1.1.1 https://github.com/NousResearch/hermes-agent.git; git rev-parse HEAD / HEAD^{tree}",
  "untracked_checked": false,
- "tracked_python_files": 14608,
+ "tracked_python_files": 14647,
  "checklist": {
-  "commit": "064c0c9df2d1df27a813b5978bcd11fd757dcb2d",
-  "tree": "cafe8345752c572fa74e948fd2df5e61d61eed22"
+  "commit": "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec",
+  "tree": "7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3"
  }
 }

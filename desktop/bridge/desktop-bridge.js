@@ -637,14 +637,24 @@
             sshRemoteHermesPath: entry.remoteHermesPath || '',
             sshRemoteFlavor: entry.remoteFlavor || entry.sshRemoteFlavor || 'auto'
           });
-          const ok = Boolean(result && result.ok);
+          const sshOk = Boolean(result && result.ok);
+          const gatewayOnline = result && typeof result.gatewayOnline === 'boolean' ? result.gatewayOnline : sshOk;
+          const ok = sshOk && gatewayOnline;
+          const offlineState = result && result.gatewayState ? ` (state: ${result.gatewayState})` : '';
+          const message = !sshOk
+            ? ((result && (result.message || result.error)) || 'SSH target unreachable.')
+            : gatewayOnline
+              ? ((result && result.message) || 'SSH target reachable; gateway online.')
+              : `SSH target reachable, but the Hermes gateway is offline${offlineState}.`;
           return {
             ok,
             reachable: ok,
-            message: (result && (result.message || result.error)) || (ok ? 'SSH target reachable.' : 'SSH target unreachable.'),
+            message,
             version: (result && result.version) || null,
             flavor: (result && result.flavor) || normalizeSshFlavor(entry.remoteFlavor || entry.sshRemoteFlavor),
             home: (result && result.home) || '',
+            gatewayOnline,
+            gatewayState: (result && result.gatewayState) || null,
             models: []
           };
         } catch (error) {

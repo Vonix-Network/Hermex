@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Remote machines now report real gateway online state (Homelab Laptop fix)**:
+  `POST /api/gateway-connections/{id}/test` no longer returns an unconditional 502 for every
+  non-local connection. It now probes: local returns the app version; remote/cloud calls
+  `<url>/api/status` with the saved session credential (and extra headers); SSH runs the real
+  SSH probe and requires both a reachable host and a live gateway (gateway_state.json + HTTP
+  health at the listener/api-server endpoint). `hermex machines test` / `machines add` probe
+  results now include `gateway_online`, `gateway_state`, `gateway_pid`, `gateway_pid_alive`,
+  `gateway_health_url`, and `gateway_health_ok`, and the CLI summary appends
+  `· gateway: online|offline`. Desktop's SSH probe reports the same fields, connection Test
+  requires an online gateway, and the embedded desktop SSH transport now speaks upstream Hermes
+  v1.1.1 `hermes serve --isolated --port 0 --ssh-session-token-file ... --ssh-owner-nonce ...`
+  (scraping `HERMES_BACKEND_READY port=N`, port-forwarding, and dialing `/api/ws?token=`) in
+  addition to Hermex `serve --json`, so a remote Hermes v1.1.1 host (Homelab Laptop
+  192.168.0.78) lists its profiles and shows online in the desktop. Also fixed the desktop
+  transport for WebView2 (`http://tauri.localhost` Origin rejected by Hermes' loopback WS gate)
+  via a local origin-stripping relay, serialized tunnel bootstrap (single-flight) and moved
+  blocking remote/SSH bridge calls off the UI thread; remote serves are cleaned up on window
+  close. Verified live: desktop Agents page lists remote `default` and `murphy` agents with no
+  bridge diagnostic; connection Test returned `ok:true, gatewayOnline:true` in 991ms with
+  Hermes v1.1.1; remote WebSocket opened and delivered `gateway.ready`; normal window close left
+  local process gone and remote owned serves at 0.
 - **`v1.1.0-p7-rs` published, installed, and upgraded to on this Windows host**: tag
   `v1.1.0-p7-rs` built/published unified Windows zip (34.1 MB, one unified `hermex.exe`). The
   installed p6 binary ran `hermex update --yes` against the newly published p7 release: archive

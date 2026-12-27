@@ -114,6 +114,106 @@ async fn gateway_connections_and_delegation_round_trip() {
 }
 
 #[tokio::test]
+async fn gateway_connection_test_probes_remote_http_and_missing_credentials() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("mock HTTP listener");
+    let port = listener.local_addr().unwrap().port();
+    let (request_tx, request_rx) = std::sync::mpsc::channel::<String>();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept probe");
+        let mut buffer = [0u8; 4096];
+        let read = stream.read(&mut buffer).unwrap_or(0);
+        let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+        let _ = request_tx.send(text);
+        let body = r#"{"version":"1.1.1","gateway_running":true,"gateway_state":"running"}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+    });
+
+    let (home, root) = temp_home("connection-test");
+    let runtime = WebServer::new(config(&home)).bind().await.unwrap();
+    let api = runtime.desktop_api();
+
+    let local = api
+        .request("POST", "/api/gateway-connections/local/test", None)
+        .await
+        .unwrap();
+    assert_eq!(local["value"]["ok"], true);
+    assert_eq!(local["value"]["version"], env!("CARGO_PKG_VERSION"));
+
+    let saved = api
+        .request(
+            "POST",
+            "/api/gateway-connections",
+            Some(&json!({
+                "label": "Homelab",
+                "kind": "remote",
+                "url": format!("http://127.0.0.1:{port}"),
+                "token": "probe-token",
+            })),
+        )
+        .await
+        .unwrap();
+    let id = saved["value"]["connection"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tested = api
+        .request("POST", &format!("/api/gateway-connections/{id}/test"), None)
+        .await
+        .unwrap();
+    assert_eq!(tested["value"]["ok"], true);
+    assert_eq!(tested["value"]["version"], "1.1.1");
+    assert_eq!(tested["value"]["gatewayRunning"], true);
+    let request = request_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(request.starts_with("GET /api/status HTTP/1.1"), "{request}");
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("x-hermes-session-token: probe-token"),
+        "{request}"
+    );
+    server.join().unwrap();
+
+    let no_token = api
+        .request(
+            "POST",
+            "/api/gateway-connections",
+            Some(&json!({
+                "label": "No Token",
+                "kind": "remote",
+                "url": "http://127.0.0.1:9",
+                "authMode": "oauth",
+            })),
+        )
+        .await
+        .unwrap();
+    let no_token_id = no_token["value"]["connection"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let missing = api
+        .request(
+            "POST",
+            &format!("/api/gateway-connections/{no_token_id}/test"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing["hermesIpc"], "error");
+    assert!(ok_message(&missing).contains("not signed in"), "{missing}");
+
+    drop(runtime);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn operations_update_and_webapp_routes() {
     let (home, root) = temp_home("ops");
     let runtime = WebServer::new(config(&home)).bind().await.unwrap();

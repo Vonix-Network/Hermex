@@ -1090,8 +1090,15 @@ impl ProbeResult {
             } else {
                 "hermes: not on PATH".into()
             };
+            let gateway = if self.value["gateway_online"].as_bool() == Some(true) {
+                " · gateway: online"
+            } else if self.value.get("gateway_online").is_some() {
+                " · gateway: offline"
+            } else {
+                ""
+            };
             format!(
-                "{} {} ({}) · {hermes}",
+                "{} {} ({}) · {hermes}{gateway}",
                 self.value["os"].as_str().unwrap_or(""),
                 self.value["arch"].as_str().unwrap_or(""),
                 self.value["hostname"].as_str().unwrap_or("")
@@ -1148,6 +1155,98 @@ fn ssh_error_message(kind: &str, user: &str, host: &str, stderr: &str) -> String
     }
 }
 
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// POSIX shell fragment that inspects `$home/gateway_state.json` and probes the
+/// gateway health endpoint. Expects a shell variable `home` to be set. Emits
+/// `GATEWAY_*` key/value lines consumed by [`apply_gateway_probe`] and by the
+/// desktop SSH probe (`desktop/tauri/src/ssh.rs`).
+pub fn gateway_probe_shell() -> String {
+    r#"state_file="$home/gateway_state.json"; gw_state=""; gw_pid=""; gw_listener=""
+if [ -f "$state_file" ]; then
+  gw_state=$(sed -n 's/.*"gateway_state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$state_file" 2>/dev/null | head -n 1)
+  gw_pid=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$state_file" 2>/dev/null | head -n 1)
+  gw_listener=$(sed -n 's/.*"listener_base"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$state_file" 2>/dev/null | head -n 1)
+fi
+gw_alive=0
+if [ -n "$gw_pid" ] && kill -0 "$gw_pid" 2>/dev/null; then gw_alive=1; fi
+health_url=""; health_ok=0
+probe_gateway_health() {
+  [ -z "$1" ] && return 1
+  code=""
+  if command -v curl >/dev/null 2>&1; then
+    code=$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$1" 2>/dev/null || true)
+  elif command -v python3 >/dev/null 2>&1; then
+    code=$(python3 -c 'import sys,urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).status)' "$1" 2>/dev/null || true)
+  fi
+  if [ "$code" = "200" ]; then health_ok=1; return 0; fi
+  return 1
+}
+if [ -n "$gw_listener" ]; then health_url="${gw_listener%/}/health"; probe_gateway_health "$health_url" || true; fi
+if [ "$health_ok" = "0" ]; then health_url="http://127.0.0.1:8642/health"; probe_gateway_health "$health_url" || true; fi
+if [ "$health_ok" = "0" ]; then health_url="http://127.0.0.1:9122/api/status"; probe_gateway_health "$health_url" || true; fi
+if [ "$health_ok" = "0" ]; then health_url="http://127.0.0.1:9119/api/health"; probe_gateway_health "$health_url" || true; fi
+gw_online=0
+if [ "$health_ok" = "1" ]; then
+  case "$gw_state" in ""|running|degraded|starting) gw_online=1 ;; esac
+fi
+printf 'GATEWAY_STATE=%s\nGATEWAY_PID=%s\nGATEWAY_PID_ALIVE=%s\nGATEWAY_HEALTH_URL=%s\nGATEWAY_HEALTH_OK=%s\nGATEWAY_ONLINE=%s\n' "$gw_state" "$gw_pid" "$gw_alive" "$health_url" "$health_ok" "$gw_online"
+"#
+    .to_owned()
+}
+
+/// Parse `GATEWAY_*` lines from a remote probe into structured probe fields.
+fn apply_gateway_probe(base: &mut Value, stdout: &str) {
+    let mut state = Value::Null;
+    let mut pid = Value::Null;
+    let mut pid_alive = false;
+    let mut health_url = Value::Null;
+    let mut health_ok = false;
+    let mut online = false;
+    for line in stdout.lines().map(str::trim) {
+        if let Some(value) = line.strip_prefix("GATEWAY_STATE=") {
+            if !value.is_empty() {
+                state = json!(value);
+            }
+        } else if let Some(value) = line.strip_prefix("GATEWAY_PID=") {
+            if let Ok(parsed) = value.parse::<u64>() {
+                pid = json!(parsed);
+            }
+        } else if let Some(value) = line.strip_prefix("GATEWAY_PID_ALIVE=") {
+            pid_alive = value == "1";
+        } else if let Some(value) = line.strip_prefix("GATEWAY_HEALTH_URL=") {
+            if !value.is_empty() {
+                health_url = json!(value);
+            }
+        } else if let Some(value) = line.strip_prefix("GATEWAY_HEALTH_OK=") {
+            health_ok = value == "1";
+        } else if let Some(value) = line.strip_prefix("GATEWAY_ONLINE=") {
+            online = value == "1";
+        }
+    }
+    if let Some(object) = base.as_object_mut() {
+        object.insert("gateway_state".into(), state);
+        object.insert("gateway_pid".into(), pid);
+        object.insert("gateway_pid_alive".into(), json!(pid_alive));
+        object.insert("gateway_health_url".into(), health_url);
+        object.insert("gateway_health_ok".into(), json!(health_ok));
+        object.insert("gateway_online".into(), json!(online));
+    }
+}
+
+fn ssh_probe_script(explicit_home: Option<&str>) -> String {
+    let home_setup = match explicit_home.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(home) => format!("home={};", shell_single_quote(home)),
+        None => r#"home="${HERMES_HOME:-$HOME/.hermes}"; if [ ! -f "$home/gateway_state.json" ] && [ -f "$HOME/.hermex/gateway_state.json" ]; then home="$HOME/.hermex"; fi"#.to_owned(),
+    };
+    format!(
+        "uname -s; uname -m; hostname; command -v hermes 2>/dev/null || true\n{home_setup}\n{}",
+        gateway_probe_shell()
+    )
+}
+
 /// Non-interactive SSH reachability probe. Never panics; failures are data.
 pub fn probe_ssh_machine(entry: &Value, timeout_s: u64) -> ProbeResult {
     let id = entry["id"].as_str().unwrap_or("");
@@ -1171,7 +1270,7 @@ pub fn probe_ssh_machine(entry: &Value, timeout_s: u64) -> ProbeResult {
             return ProbeResult { value: base };
         }
     }
-    let script = "uname -s; uname -m; hostname; command -v hermes 2>/dev/null || true";
+    let script = ssh_probe_script(entry.get("remoteHermesPath").and_then(Value::as_str));
     let mut command = ProcessCommand::new("ssh");
     command
         .arg("-o")
@@ -1260,6 +1359,7 @@ pub fn probe_ssh_machine(entry: &Value, timeout_s: u64) -> ProbeResult {
     base["hostname"] = json!(hostname);
     base["hermes_installed"] = json!(hermes_path.is_some());
     base["hermes_path"] = hermes_path.map_or(Value::Null, |value| json!(value));
+    apply_gateway_probe(&mut base, &stdout);
     ProbeResult { value: base }
 }
 
@@ -1557,5 +1657,37 @@ fn run_inner(
                 .collect();
             Ok(Some(lines.join("\n") + "\n"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_gateway_probe_fields() {
+        let mut base = json!({"ok": true});
+        apply_gateway_probe(
+            &mut base,
+            "uname\nx\nhost\nbin\nGATEWAY_STATE=running\nGATEWAY_PID=3959914\nGATEWAY_PID_ALIVE=1\nGATEWAY_HEALTH_URL=http://127.0.0.1:8642/health\nGATEWAY_HEALTH_OK=1\nGATEWAY_ONLINE=1\n",
+        );
+        assert_eq!(base["gateway_state"], json!("running"));
+        assert_eq!(base["gateway_pid"], json!(3_959_914));
+        assert_eq!(base["gateway_pid_alive"], json!(true));
+        assert_eq!(base["gateway_health_ok"], json!(true));
+        assert_eq!(base["gateway_online"], json!(true));
+        let mut stopped = json!({"ok": true});
+        apply_gateway_probe(&mut stopped, "GATEWAY_STATE=stopped\nGATEWAY_ONLINE=0\n");
+        assert_eq!(stopped["gateway_state"], json!("stopped"));
+        assert_eq!(stopped["gateway_online"], json!(false));
+    }
+
+    #[test]
+    fn gateway_probe_shell_checks_state_pid_and_health() {
+        let shell = gateway_probe_shell();
+        assert!(shell.contains("gateway_state.json"));
+        assert!(shell.contains("kill -0"));
+        assert!(shell.contains("8642/health"));
+        assert!(shell.contains("GATEWAY_ONLINE="));
     }
 }

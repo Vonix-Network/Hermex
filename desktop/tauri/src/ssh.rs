@@ -27,8 +27,33 @@ fn valid_host(host: &str) -> bool {
 fn build_remote_script(flavor: &str, explicit_path: &str) -> String {
     let flavor = shell_quote(flavor);
     let explicit = shell_quote(explicit_path.trim());
+    let gateway_probe = hermes_agent_rs::machines::gateway_probe_shell();
     format!(
-        r#"flavor={flavor}; explicit={explicit}; home=""; if [ -n "$explicit" ]; then home="$explicit"; else case "$flavor" in hermex) home="$HOME/.hermex" ;; hermes) home="$HOME/.hermes" ;; *) if [ -d "$HOME/.hermex" ]; then home="$HOME/.hermex"; flavor=hermex; elif [ -d "$HOME/.hermes" ]; then home="$HOME/.hermes"; flavor=hermes; fi ;; esac; fi; if [ -z "$home" ] || [ ! -d "$home" ]; then echo "HERMEX_PROBE=missing"; exit 3; fi; if [ -z "$explicit" ]; then case "$home" in */.hermex*) flavor=hermex ;; */.hermes*) flavor=hermes ;; esac; fi; echo "HERMEX_FLAVOR=$flavor"; echo "HERMEX_HOME=$home"; bin=""; for candidate in hermex hermes; do if command -v "$candidate" >/dev/null 2>&1; then bin="$candidate"; break; fi; done; if [ -n "$bin" ]; then echo "HERMEX_BIN=$bin"; "$bin" --version 2>/dev/null | head -n 1; else echo "HERMEX_BIN="; fi"#
+        r#"flavor={flavor}; explicit={explicit}; home=""
+if [ -n "$explicit" ]; then home="$explicit"; else
+  case "$flavor" in
+    hermex) home="$HOME/.hermex" ;;
+    hermes) home="$HOME/.hermes" ;;
+    *) if [ -d "$HOME/.hermex" ]; then home="$HOME/.hermex"; flavor=hermex; elif [ -d "$HOME/.hermes" ]; then home="$HOME/.hermes"; flavor=hermes; fi ;;
+  esac
+fi
+if [ -z "$home" ] || [ ! -d "$home" ]; then echo "HERMEX_PROBE=missing"; exit 3; fi
+if [ "$flavor" = "auto" ]; then
+  case "$home" in */.hermex|*/.hermex/*) flavor=hermex ;; */.hermes|*/.hermes/*) flavor=hermes ;; esac
+fi
+echo "HERMEX_FLAVOR=$flavor"; echo "HERMEX_HOME=$home"
+bin=""
+if [ "$flavor" = "hermes" ]; then
+  for candidate in "$HOME/.local/bin/hermes" "$home/bin/hermes" "$home/hermes-agent/.hermes/bin/hermes" "$home/hermes-agent/venv/bin/hermes" hermes; do
+    if [ -x "$candidate" ] || command -v "$candidate" >/dev/null 2>&1; then bin="$candidate"; break; fi
+  done
+else
+  for candidate in "$HOME/.local/bin/hermex" "$home/bin/hermex" "$HOME/.hermex/bin/hermex" hermex; do
+    if [ -x "$candidate" ] || command -v "$candidate" >/dev/null 2>&1; then bin="$candidate"; break; fi
+  done
+fi
+if [ -n "$bin" ]; then echo "HERMEX_BIN=$bin"; "$bin" --version 2>/dev/null | head -n 1; else echo "HERMEX_BIN="; fi
+{gateway_probe}"#
     )
 }
 
@@ -106,6 +131,10 @@ fn probe_impl(host: &str, user: &str, port: Option<u64>, key_path: &str, flavor:
     let mut home = String::new();
     let mut version = String::new();
     let mut binary = String::new();
+    let mut gateway_online = false;
+    let mut gateway_state = String::new();
+    let mut gateway_health_ok = false;
+    let mut gateway_health_url = String::new();
     for line in stdout.lines() {
         if let Some(value) = line.strip_prefix("HERMEX_FLAVOR=") {
             detected_flavor = value.trim().to_owned();
@@ -113,7 +142,18 @@ fn probe_impl(host: &str, user: &str, port: Option<u64>, key_path: &str, flavor:
             home = value.trim().to_owned();
         } else if let Some(value) = line.strip_prefix("HERMEX_BIN=") {
             binary = value.trim().to_owned();
-        } else if !line.trim().is_empty() && !line.starts_with("HERMEX_") {
+        } else if let Some(value) = line.strip_prefix("GATEWAY_ONLINE=") {
+            gateway_online = value.trim() == "1";
+        } else if let Some(value) = line.strip_prefix("GATEWAY_STATE=") {
+            gateway_state = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("GATEWAY_HEALTH_OK=") {
+            gateway_health_ok = value.trim() == "1";
+        } else if let Some(value) = line.strip_prefix("GATEWAY_HEALTH_URL=") {
+            gateway_health_url = value.trim().to_owned();
+        } else if !line.trim().is_empty()
+            && !line.starts_with("HERMEX_")
+            && !line.starts_with("GATEWAY_")
+        {
             version = line.trim().to_owned();
         }
     }
@@ -125,7 +165,15 @@ fn probe_impl(host: &str, user: &str, port: Option<u64>, key_path: &str, flavor:
             "home": home,
             "binary": binary,
             "version": version,
-            "message": format!("{} target found at {}", detected_flavor, home),
+            "gatewayOnline": gateway_online,
+            "gatewayState": if gateway_state.is_empty() { Value::Null } else { json!(gateway_state) },
+            "gatewayHealthOk": gateway_health_ok,
+            "gatewayHealthUrl": if gateway_health_url.is_empty() { Value::Null } else { json!(gateway_health_url) },
+            "message": if gateway_online {
+                format!("{} target found at {} (gateway online)", detected_flavor, home)
+            } else {
+                format!("{} target found at {} (gateway offline)", detected_flavor, home)
+            },
         })
     } else {
         let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };

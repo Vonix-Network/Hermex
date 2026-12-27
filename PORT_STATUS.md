@@ -86,7 +86,7 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 | Release envelope | release binary measured in `parity/NON-FUNCTIONAL.json` (cap 24 MiB) |
 | Windows-host proof 2026-12-27 | Published `v1.1.0-p6-rs` unified Windows zip (59,850,240-byte `hermex.exe`, no WebView2Loader) installed from the release kit; CLI `P6OK`, desktop `P6UI` (~4s, zero errors); `hermex update --yes` stayed unified (same size/hash) and post-update CLI `UPDATEDOK` + desktop `UPDATEDUI` completed. Standing release approval recorded in `docs/RELEASE-READINESS.md` §C. |
 | Owner acceptance / release approval | **Standing approval granted** (Pargon, 26 Dec 2026 18:55 EST): builder may tag/publish new Hermex releases without asking; install released build on this Windows host and track upstream sync. Verbatim in `docs/RELEASE-READINESS.md` §C. |
-| Owner acceptance | Published `v1.1.0-p6-rs` and installed/updated on this Windows host; upstream sync to Hermes v1.1.1 underway. |
+| Owner acceptance | Published `v1.1.0-p6-rs` and `v1.1.0-p7-rs`; installed p6 and upgraded p6→p7 via `hermex update --yes` on this Windows host (unified, CLI+desktop turns verified). Upstream Hermes v1.1.1 pin/CLI surface synced; remaining v1.1.1 runtime deltas listed in `docs/PARITY-MATRIX.md` (partial row). |
 
 ## Open items
 

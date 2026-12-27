@@ -223,7 +223,7 @@ fn reinstall_upgrades_in_place_preserves_profile_and_uninstalls() {
         .unwrap()
         .contains("marker-v1"));
     assert!(fs::read_to_string(&previous).unwrap().contains("marker-v1"));
-    assert_eq!(fs::read_to_string(&version_file).unwrap(), "1.1.1\n");
+    assert_eq!(fs::read_to_string(&version_file).unwrap(), "1.1.0\n");
 
     let mut uninstall_args = base.to_vec();
     uninstall_args.push("--uninstall");

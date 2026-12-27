@@ -20,10 +20,19 @@ jobs:
           - os: windows-latest
             artifact: hermex-windows-x64
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
     env:
       HERMEX_BUILD_TAG: ${{ github.ref_name }}
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
+      # Windows Authenticode signing is enabled by configuring the Artifact Signing
+      # repo variables (ARTIFACT_SIGNING_ENDPOINT/ACCOUNT/PROFILE) and the
+      # AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_SUBSCRIPTION_ID secrets with a
+      # federated GitHub OIDC credential — see docs/CODE-SIGNING.md. Until then the
+      # Windows build is unsigned and the workflow prints a warning.
+      ARTIFACT_SIGNING_ENABLED: ${{ vars.ARTIFACT_SIGNING_ACCOUNT != '' && secrets.AZURE_CLIENT_ID != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,7 +81,7 @@ jobs:
           python3 scripts/parity/diff-cli.py --recorded --rust "$binary"
           scripts/parity/no-python-check.sh "$binary"
 
-      - name: Build release (Windows)
+      - name: Build release (Windows, stage files)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -83,9 +92,53 @@ jobs:
           Copy-Item packaging/windows/* "$dir/" -Recurse -Force
           Copy-Item skills "$dir/skills" -Recurse -Force
           Copy-Item PORTING.md, CHANGELOG.md, Dockerfile, .dockerignore "$dir/" -ErrorAction SilentlyContinue
-          Compress-Archive -Path "$dir/*" -DestinationPath "dist/${{ matrix.artifact }}.zip" -Force
-          $hash = (Get-FileHash "dist/${{ matrix.artifact }}.zip" -Algorithm SHA256).Hash.ToLower()
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist").Path "${{ matrix.artifact }}.zip.sha256"), "$hash  ${{ matrix.artifact }}.zip`n")
+
+      - name: Azure login for Artifact Signing (OIDC)
+        if: runner.os == 'Windows' && env.ARTIFACT_SIGNING_ENABLED == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign hermex.exe (Artifact Signing, RFC 3161 timestamped)
+        if: runner.os == 'Windows' && env.ARTIFACT_SIGNING_ENABLED == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: dist/${{ matrix.artifact }}
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Check Windows Authenticode signature
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = "dist/${{ matrix.artifact }}/hermex.exe"
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe
+          $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { $null }
+          Write-Host "Authenticode: $($sig.Status) signer=$signer"
+          if ($env:ARTIFACT_SIGNING_ENABLED -eq 'true') {
+            if ($sig.Status -ne 'Valid') { throw "hermex.exe must be validly signed after the signing step, got $($sig.Status)" }
+            if (-not $sig.TimeStamperCertificate) { throw "hermex.exe signature is missing an RFC 3161 timestamp" }
+            Write-Host "::notice title=Windows signature::Valid - $signer (timestamped)"
+          } else {
+            Write-Host "::warning title=Unsigned Windows build::hermex.exe is unsigned; Windows 11 Smart App Control blocks unsigned apps on stock machines. Configure Artifact Signing per docs/CODE-SIGNING.md."
+          }
+
+      - name: Package release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $artifact = "${{ matrix.artifact }}"
+          Compress-Archive -Path "dist/$artifact/*" -DestinationPath "dist/$artifact.zip" -Force
+          $hash = (Get-FileHash "dist/$artifact.zip" -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist").Path "$artifact.zip.sha256"), "$hash  $artifact.zip`n")
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+- **Windows Smart App Control: Authenticode signing wired into the release pipeline +
+  installer PATH/signature polish**: `hermex.exe` is unsigned, and Windows 11 Smart App
+  Control blocks unsigned apps on stock machines (`An Application Control policy has
+  blocked this file`, CodeIntegrity event 3077, policy `VerifiedAndReputableDesktop`,
+  policy ID `{0283AC0F-FFF1-49AE-ADA1-8A933130CAD6}`) — `Unblock-File`, ACLs and install
+  location cannot change that; a valid Authenticode signature from a Microsoft Trusted
+  Root Program CA can, and no user policy change is needed. `.github/workflows/release.yml`
+  now logs in with Azure OIDC and signs the staged `hermex.exe` via
+  `azure/artifact-signing-action@v2` (RFC 3161 timestamp `http://timestamp.acs.microsoft.com`,
+  SHA-256) before zipping, verifies `Get-AuthenticodeSignature` is `Valid` and timestamped
+  when signing is enabled, and warns while it is not; activation is gated on repo
+  variables `ARTIFACT_SIGNING_ENDPOINT/ACCOUNT/PROFILE` + secrets
+  `AZURE_CLIENT_ID/TENANT_ID/SUBSCRIPTION_ID`. `official-installer-e2e` reports the
+  installed binary's signature status and fails on unsigned once signing is configured.
+  New `docs/CODE-SIGNING.md`: exact mechanism, diagnostic commands, what only the owner
+  can provide, and a cost/eligibility matrix (Azure Artifact Signing $9.99/mo Basic,
+  SignPath Foundation free OSS, OV certs $99+/yr; EV not required by SAC).
+  `packaging/windows/install.ps1` now broadcasts `WM_SETTINGCHANGE` (`Environment`) after
+  updating the user PATH (raw registry write kept REG_EXPAND_SZ but never notified
+  Explorer, so fresh Start-menu terminals kept the stale PATH), clears Mark-of-the-Web
+  best-effort and prints `Signature: valid — <subject>` or a warning; the remote bootstrap
+  (`packaging/bootstrap/install.ps1`) does the same broadcast/unblock/signature check
+  after running the release installer so already-published kits get the fresh-terminal
+  PATH behaviour.
+
+- **Official Windows one-liner works on stock execution policy**: on a fresh Windows
+  desktop the bootstrap threw `SecurityError UnauthorizedAccess` at line 61 when it
+  invoked the extracted `install.ps1` from disk — running a `.ps1` file is policy-gated,
+  while `irm … | iex` (in-memory) is not. `packaging/bootstrap/install.ps1` now reads the
+  bundled `install.ps1` text and executes it as an in-memory scriptblock (same mechanism
+  as the one-liner), inserting `$PSScriptRoot = '<extracted kit dir>'` right after its
+  `param()` block via the PowerShell AST so the installer still finds the helper files
+  shipped beside it. No execution-policy change is required from the user.
+  `official-installer-e2e` now sets `Set-ExecutionPolicy -Scope Process Restricted`, proves
+  a `.ps1` file invocation is blocked (control), then runs the real
+  `irm https://hermex.vonix.network/installer | iex` in the same process.
+
+- **Official one-command installers hosted on main (`packaging/bootstrap/`)**: the website
+  route `https://hermex.vonix.network/installer` now pulls the latest installer bootstrap from
+  `Vonix-Network/Hermex` main instead of carrying its own copy, so the install logic cannot go
+  stale between site edits and releases. `packaging/bootstrap/install.ps1` (Windows x64,
+  PowerShell 5.1+) and `packaging/bootstrap/install.sh` (Linux x86_64 glibc) download the latest
+  release archive + `.sha256`, verify SHA-256, unpack, and run the installer bundled with that
+  release. Fixes the live one-liner failing on fresh Windows: the old site installer still
+  demanded the removed `hermex-desktop-windows.zip` (404) after the desktop shell moved into the
+  single `hermex.exe` kit; legacy desktop archives are now only fetched when the release
+  publishes them, and the Linux archive lookup accepts both `hermex-linux-x64.tar.gz` and the
+  older `hermes-agent-rs-linux-x64.tar.gz` name/layout. New
+  `.github/workflows/official-installer-e2e.yml` runs the real `irm … | iex` (Windows
+  PowerShell 5.1) and `curl … | sh` one-liners on GitHub runners and asserts the installed
+  `hermex --version`, Start Menu/CLI presence and isolated `.hermex` profile.
+
 - **Remote execution on this Windows PC works end to end**: remote agent `device="user"` flow
   from Hermex Desktop to Homelab (`conn-2` / `murphy`) now authorizes and executes through the
   local user-device lane without hanging the app. Fixes: Git Bash and `taskkill` are spawned via

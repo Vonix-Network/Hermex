@@ -14,6 +14,11 @@ pub enum AppError {
     /// A bounded turn deadline elapsed. The turn made no follow-up provider request.
     Deadline(String),
     UnsupportedEffect(String),
+    /// Terminate with a specific exit code, printing the message to stdout (D7b refusal uses 4).
+    Exit {
+        code: i32,
+        message: String,
+    },
 }
 
 impl Display for AppError {
@@ -28,6 +33,16 @@ impl Display for AppError {
             Self::OracleFailure(transcript) => write!(f, "{transcript}"),
             Self::Deadline(message) => write!(f, "error: {message}"),
             Self::UnsupportedEffect(message) => write!(f, "error: unsupported effect: {message}"),
+            Self::Exit { message, .. } => write!(f, "{message}"),
+        }
+    }
+}
+
+impl AppError {
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::Exit { code, .. } => *code,
+            _ => 1,
         }
     }
 }

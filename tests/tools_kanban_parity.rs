@@ -801,6 +801,9 @@ fn delegate_report_result_entry_shape_is_stable() {
         artifacts: vec!["out/report.md".into()],
         error: None,
         usage: TaskUsage::default(),
+        key: None,
+        not_started: false,
+        cancel_requested_by: None,
     };
     let entry = report_result_entry(3, &report, 1.25);
     assert_eq!(entry["task_index"], 3);

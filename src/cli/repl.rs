@@ -1078,7 +1078,7 @@ fn handle_slash(
             let is_review = args
                 .first()
                 .map(|word| REVIEW_WORDS.contains(&word.to_ascii_lowercase().as_str()))
-                .unwrap_or(false);
+                .unwrap_or(true);
             if is_review {
                 let body = crate::write_approval::handle_pending_subcommand(
                     home,
@@ -1091,7 +1091,8 @@ fn handle_slash(
                 });
                 format!("{body}\n")
             } else {
-                "Unknown command: /skills. Type /help for commands.\n".to_owned()
+                "Unknown /skills subcommand. Use: pending, diff, approve, reject, approval.\n"
+                    .to_owned()
             }
         }
         other => format!("Unknown command: /{other}. Type /help for commands.\n"),

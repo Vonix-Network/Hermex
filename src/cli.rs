@@ -29,7 +29,7 @@ mod logs;
 mod memory;
 mod missing;
 mod missing2;
-mod models;
+pub(crate) mod models;
 mod models_picker;
 mod oneshot;
 mod pause;
@@ -94,7 +94,7 @@ impl From<clap::Error> for CliError {
 #[command(
     name = "hermex",
     bin_name = "hermex",
-    version = "1.1.0",
+    version = "1.1.1",
     about = "Hermex Agent - AI assistant with tool-calling capabilities"
 )]
 pub struct Cli {
@@ -210,7 +210,7 @@ pub enum Command {
     /// Timeline of learned skills + memories over time
     #[command(alias = "learning", alias = "memory-graph")]
     Journey(extras::JourneyArgs),
-    /// Set up Nous Portal (login, model pick, Tool Gateway)
+    /// Hermex Router (coming soon); legacy local Nous Portal setup is removed
     Portal(extras::PortalArgs),
     /// Slack integration helpers (manifest generation)
     Slack(extras::SlackArgs),
@@ -460,6 +460,9 @@ pub struct UpdateArgs {
     /// Roll back to the previous recorded update target (or a named target/sha)
     #[arg(long, value_name = "TARGET", num_args = 0..=1, default_missing_value = "")]
     pub rollback: Option<String>,
+    /// Print the D7b saved-state compatibility report as JSON; exit 4 when blocked
+    #[arg(long = "check-state-compat")]
+    pub check_state_compat: bool,
 }
 
 #[derive(Debug, Args)]

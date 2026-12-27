@@ -1486,6 +1486,9 @@ pub fn resolve_route_with_base_url(
             };
         }
     }
+    if let Some(message) = runtime::removed_provider_message(&provider) {
+        return Err(AppError::Provider(message.to_owned()));
+    }
     if provider.is_empty() {
         return Err(AppError::Provider(
             "no provider is configured; pass --provider mock for a local deterministic run".into(),

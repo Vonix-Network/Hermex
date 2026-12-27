@@ -794,7 +794,7 @@ fn codex_stored_token_and_refusal_name_the_sign_in() {
 }
 
 #[test]
-fn nous_stored_token_and_refusal_name_the_portal_login() {
+fn legacy_nous_stored_token_is_refused_with_remote_guidance() {
     let home = TempHome::new("nous");
     write_auth(
         &home.home,
@@ -809,12 +809,12 @@ fn nous_stored_token_and_refusal_name_the_portal_login() {
         }),
     );
     let env = MapEnvironment::new();
-    let resolved = resolve(&home.home, "nous", &env, None).expect("nous stored token");
-    assert_eq!(resolved.key.expose(), "nous-access-fixture");
-    assert_eq!(resolved.source, CredentialSource::AuthFile);
-
-    fs::remove_file(home.auth_path()).expect("clear nous store");
-    assert_refusal(&home.home, "nous", &env, &["Nous Portal", "hermes portal"]);
+    assert_refusal(
+        &home.home,
+        "nous",
+        &env,
+        &["remote Hermes instance", "Hermex Router"],
+    );
 }
 
 #[test]
@@ -1032,7 +1032,7 @@ fn openrouter_pool_token_and_refusal_name_the_declared_env_var() {
 }
 
 #[test]
-fn provider_family_table_names_all_nine_families() {
+fn provider_family_table_names_all_eight_local_families() {
     let ids: Vec<&str> = ProviderFamily::all()
         .iter()
         .map(|family| family.id())
@@ -1041,7 +1041,6 @@ fn provider_family_table_names_all_nine_families() {
         ids,
         vec![
             "openai-codex",
-            "nous",
             "xai-oauth",
             "qwen-oauth",
             "minimax-oauth",

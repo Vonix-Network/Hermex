@@ -16,13 +16,18 @@ const bridge = fs.readFileSync(bridgeFile, 'utf8');
 fs.copyFileSync(bridgeFile, path.join(distDir, 'desktop-bridge.js'));
 let html = fs.readFileSync(index, 'utf8');
 const marker = 'HERMEX_BRIDGE_INLINE';
-if (!html.includes(marker)) {
+const tag = `<script data-hermex-bridge="inline">\n/* ${marker} */\n${bridge}\n</script>`;
+const inlinePattern = /<script data-hermex-bridge="inline">[\s\S]*?<\/script>/;
+if (inlinePattern.test(html)) {
+  // Refresh the inline copy whenever the bridge source changed.
+  html = html.replace(inlinePattern, () => tag);
+  fs.writeFileSync(index, html);
+} else {
   if (!html.includes('<head>')) {
     console.error('renderer index has no <head>');
     process.exit(1);
   }
   // Inline the bridge so it is present even if an external asset request is blocked.
-  const tag = `<script data-hermex-bridge="inline">\n/* ${marker} */\n${bridge}\n</script>`;
   html = html.replace('<head>', `<head>\n    ${tag}`);
   fs.writeFileSync(index, html);
 }

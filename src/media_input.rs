@@ -385,7 +385,11 @@ pub fn main_scoped_cfg(
     let Some(model_cfg) = obj.get("model").and_then(Value::as_object) else {
         return Some(cfg.clone());
     };
-    if !model_cfg.contains_key("supports_audio") && !model_cfg.contains_key("audio") {
+    if !model_cfg.contains_key("supports_audio")
+        && !model_cfg.contains_key("audio")
+        && !model_cfg.contains_key("supports_video")
+        && !model_cfg.contains_key("video")
+    {
         return Some(cfg.clone());
     }
     let main_model = clean_str(model_cfg.get("default"));
@@ -415,6 +419,8 @@ pub fn main_scoped_cfg(
     let mut stripped = model_cfg.clone();
     stripped.remove("supports_audio");
     stripped.remove("audio");
+    stripped.remove("supports_video");
+    stripped.remove("video");
     let mut new_obj = obj.clone();
     new_obj.insert("model".to_string(), Value::Object(stripped));
     Some(Value::Object(new_obj))
@@ -566,6 +572,42 @@ pub fn lookup_supports_vision(
     crate::provider::catalog::find(&canonical).and_then(|entry| entry.capabilities.vision)
 }
 
+/// True/False when video-input capability is known for the route, None when unknown.
+pub fn lookup_supports_video(
+    provider: &str,
+    model: &str,
+    cfg: Option<&Value>,
+    requested_provider: &str,
+) -> Option<bool> {
+    let scoped = main_scoped_cfg(cfg, provider, model, requested_provider);
+    if let Some(v) = supports_capability_override(
+        scoped.as_ref(),
+        provider,
+        model,
+        requested_provider,
+        ("supports_video", "video"),
+    ) {
+        return Some(v);
+    }
+    let canonical = canonical_provider(provider);
+    let model = model.trim();
+    if canonical.is_empty() || model.is_empty() {
+        return None;
+    }
+    if canonical != provider.trim() {
+        if let Some(v) = supports_capability_override(
+            cfg,
+            &canonical,
+            model,
+            requested_provider,
+            ("supports_video", "video"),
+        ) {
+            return Some(v);
+        }
+    }
+    crate::provider::catalog::find(&canonical).and_then(|entry| entry.capabilities.video)
+}
+
 /// `"native"` or `"text"` for an `audio` or `video` attachment this turn.
 pub fn decide_media_input_mode(
     kind: &str,
@@ -590,7 +632,7 @@ pub fn decide_media_input_mode(
     }
     match kind {
         "video" => {
-            if lookup_supports_vision(provider, model, cfg, requested_provider) == Some(true) {
+            if lookup_supports_video(provider, model, cfg, requested_provider) == Some(true) {
                 "native"
             } else {
                 "text"

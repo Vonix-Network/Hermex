@@ -930,12 +930,15 @@ fn provider_state_helpers_and_strategy_config() {
     assert!(!is_openrouter_env_source("env:OPENROUTER_API_KEY_1"));
     assert!(!is_openrouter_env_source("env:OPENROUTER_API_KEY_0"));
     assert!(!is_openrouter_env_source("env:OTHER"));
+    // Local Nous Portal support is removed: legacy pooled Nous rows must not inherit the old
+    // agent-key / inference-base special cases.
     let mut entry = PooledCredential::new("nous", "n1", "access");
     entry.agent_key = Some("agent-key".into());
+    entry.base_url = Some("https://base.example".into());
     entry.inference_base_url = Some("https://inference.example".into());
-    assert_eq!(entry.runtime_api_key(), "agent-key");
+    assert_eq!(entry.runtime_api_key(), "access");
     assert_eq!(
         entry.runtime_base_url().as_deref(),
-        Some("https://inference.example")
+        Some("https://base.example")
     );
 }

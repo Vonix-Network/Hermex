@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Hermex-only renderer patch: add the remote SSH "Target installation" flavor toggle
-// (Hermex / Hermes / Auto) to the upstream Settings → Gateway SSH form. Applied to the
-// upstream checkout before the renderer build; the rest of the upstream UI stays 1:1.
+// (Auto / Hermex / Hermes buttons, matching the SSH/remote kind buttons) to the upstream
+// Settings SSH form. Applied to the upstream checkout before the renderer build; the
+// rest of the upstream UI stays 1:1.
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -50,7 +51,7 @@ apply(path.join(root, 'apps/desktop/src/app/settings/gateway-settings.tsx'), [
   ],
   [
     "            <ListRow\n              action={\n                <Input\n                  className={cn('h-8 font-mono', CONTROL_TEXT)}\n                  onChange={event => setState(current => ({ ...current, sshRemoteHermesPath: event.target.value }))}",
-    "            <ListRow\n              action={\n                <select\n                  aria-label=\"Target installation\"\n                  className={cn('h-8', CONTROL_TEXT)}\n                  onChange={event =>\n                    setState(current => ({\n                      ...current,\n                      sshRemoteFlavor: event.target.value as GatewaySettingsState['sshRemoteFlavor']\n                    }))\n                  }\n                  value={state.sshRemoteFlavor}\n                >\n                  <option value=\"auto\">Auto-detect (Hermex first)</option>\n                  <option value=\"hermex\">Hermex home (~/.hermex)</option>\n                  <option value=\"hermes\">Hermes home (~/.hermes)</option>\n                </select>\n              }\n              description=\"Choose whether this SSH host runs a Hermex or upstream Hermes installation. Auto prefers ~/.hermex, then ~/.hermes.\"\n              title=\"Target installation\"\n            />\n            <ListRow\n              action={\n                <Input\n                  className={cn('h-8 font-mono', CONTROL_TEXT)}\n                  onChange={event => setState(current => ({ ...current, sshRemoteHermesPath: event.target.value }))}"
+    "            <ListRow\n              action={\n                <div aria-label=\"Target installation\" className=\"flex flex-wrap items-center gap-2\" role=\"group\">\n                  {(\n                    [\n                      ['auto', 'Auto'],\n                      ['hermex', 'Hermex'],\n                      ['hermes', 'Upstream']\n                    ] as const\n                  ).map(([value, label]) => (\n                    <Button\n                      aria-pressed={state.sshRemoteFlavor === value}\n                      key={value}\n                      onClick={() => setState(current => ({ ...current, sshRemoteFlavor: value }))}\n                      size=\"sm\"\n                      type=\"button\"\n                      variant={state.sshRemoteFlavor === value ? 'default' : 'outline'}\n                    >\n                      {label}\n                    </Button>\n                  ))}\n                </div>\n              }\n              description=\"Choose whether this SSH host runs Hermex or an upstream installation. Auto prefers ~/.hermex, then ~/.hermes.\"\n              title=\"Target installation\"\n            />\n            <ListRow\n              action={\n                <Input\n                  className={cn('h-8 font-mono', CONTROL_TEXT)}\n                  onChange={event => setState(current => ({ ...current, sshRemoteHermesPath: event.target.value }))}"
   ]
 ])
 
@@ -73,7 +74,7 @@ apply(path.join(root, 'apps/desktop/src/global.d.ts'), [
 ])
 
 // The connection registry editor (Settings → Gateways → Add connection → SSH) is the primary SSH
-// setup flow; it needs the same target-installation selector as the classic gateway settings form.
+// setup flow; it needs the same target-installation toggle buttons as the classic gateway form.
 apply(path.join(root, 'apps/desktop/src/app/settings/connections-registry.tsx'), [
   [
     "  remoteHermesPath: string\n  agentExec: boolean",
@@ -96,7 +97,7 @@ apply(path.join(root, 'apps/desktop/src/app/settings/connections-registry.tsx'),
 apply(path.join(root, 'apps/desktop/src/app/settings/connection-editor.tsx'), [
   [
     "          <ListRow\n            action={\n              <Input\n                onChange={e => onEditorChange({ ...editor, remoteHermesPath: e.target.value })}",
-    "          <ListRow\n            action={\n              <select\n                aria-label=\"Target installation\"\n                className=\"h-8 rounded-md border border-input bg-background px-2 text-sm\"\n                onChange={e =>\n                  onEditorChange({\n                    ...editor,\n                    remoteFlavor: e.target.value as EditorState['remoteFlavor']\n                  })\n                }\n                value={editor.remoteFlavor}\n              >\n                <option value=\"auto\">Auto-detect (Hermex first)</option>\n                <option value=\"hermex\">Hermex home (~/.hermex)</option>\n                <option value=\"hermes\">Hermes home (~/.hermes)</option>\n              </select>\n            }\n            description=\"Choose whether this SSH host runs a Hermex or upstream Hermes installation. Auto prefers ~/.hermex, then ~/.hermes.\"\n            title=\"Target installation\"\n          />\n          <ListRow\n            action={\n              <Input\n                onChange={e => onEditorChange({ ...editor, remoteHermesPath: e.target.value })}"
+    "          <ListRow\n            action={\n              <div aria-label=\"Target installation\" className=\"flex flex-wrap items-center gap-2\" role=\"group\">\n                {(\n                  [\n                    ['auto', 'Auto'],\n                    ['hermex', 'Hermex'],\n                    ['hermes', 'Upstream']\n                  ] as const\n                ).map(([value, label]) => (\n                  <Button\n                    aria-pressed={editor.remoteFlavor === value}\n                    key={value}\n                    onClick={() => onEditorChange({ ...editor, remoteFlavor: value })}\n                    size=\"sm\"\n                    type=\"button\"\n                    variant={editor.remoteFlavor === value ? 'default' : 'outline'}\n                  >\n                    {label}\n                  </Button>\n                ))}\n              </div>\n            }\n            description=\"Choose whether this SSH host runs Hermex or an upstream installation. Auto prefers ~/.hermex, then ~/.hermes.\"\n            title=\"Target installation\"\n          />\n          <ListRow\n            action={\n              <Input\n                onChange={e => onEditorChange({ ...editor, remoteHermesPath: e.target.value })}"
   ]
 ], 'Target installation')
 

@@ -807,47 +807,80 @@ fn config_set(
             if raw_text.trim().is_empty() {
                 return Err(dom_err(id, 4002, "model value required"));
             }
-            let once = raw_text.contains("--once");
-            if !live_session && !once {
-                return Err(dom_err(
-                    id,
-                    4001,
-                    "config.set model requires a live session; to change the profile default run /setup, or use the Models page (dashboard) / Settings -> Models (Desktop)",
-                ));
-            }
-            let clean_model = raw_text
-                .split_whitespace()
-                .filter(|part| !part.starts_with('-'))
-                .collect::<Vec<_>>()
-                .join(" ");
-            if live_session {
-                let sid = if let Some(session) = guard.sessions.get_mut(&session_id) {
-                    session.model = Some(clean_model.clone());
-                    session.revision = session.revision.saturating_add(1);
-                    Some(session.id.clone())
-                } else {
-                    None
-                };
-                if let Some(sid) = sid {
-                    let info = guard
-                        .sessions
-                        .get(&sid)
-                        .map(|session| guard.session_info_result(session))
-                        .and_then(|info| serde_json::to_value(info).ok());
-                    if let Some(info) = info {
-                        guard.emit_session_event(&sid, "session.info", info, None);
+            let tokens: Vec<&str> = raw_text.split_whitespace().collect();
+            let mut model: Option<String> = None;
+            let mut requested_provider: Option<String> = None;
+            let mut session_only = false;
+            let mut once = false;
+            let mut i = 0usize;
+            while i < tokens.len() {
+                match tokens[i] {
+                    "--provider" => {
+                        i += 1;
+                        requested_provider = tokens.get(i).map(|value| (*value).to_owned());
                     }
+                    "--session" => session_only = true,
+                    "--once" => once = true,
+                    token if !token.starts_with("--") && model.is_none() => {
+                        model = Some(token.to_owned());
+                    }
+                    _ => {}
                 }
-            } else {
-                write_config_value(&home, "model.default", &Value::String(clean_model.clone()));
+                i += 1;
+            }
+            let Some(model) = model.filter(|value| !value.trim().is_empty()) else {
+                return Err(dom_err(id, 4002, "model value must be '<model> --provider <provider>'"));
+            };
+            let merged = load_config_json(&home);
+            let provider = requested_provider
+                .or_else(|| {
+                    json_get(&merged, "model.provider")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            let provider = crate::provider::runtime::canonical_provider(&provider);
+            if provider.trim().is_empty() {
+                return Err(dom_err(id, 4002, "model value must name a provider"));
+            }
+            if !session_only && !once {
+                crate::cli::models::set_route(&home, false, &format!("{provider}/{model}"))
+                    .map_err(|error| dom_err(id, 4002, error.to_string()))?;
+            }
+            if let Some(provider_config) = super::gateway_provider_config_for_home(&home) {
+                guard.config.provider = Some(provider_config);
+            }
+            let mut sid_for_event = None;
+            if live_session {
+                if let Some(session) = guard.sessions.get_mut(&session_id) {
+                    session.model = Some(model.clone());
+                    session.provider = Some(provider.clone());
+                    session.revision = session.revision.saturating_add(1);
+                    sid_for_event = Some(session.id.clone());
+                }
+            }
+            if let Some(sid) = sid_for_event {
+                let info = guard
+                    .sessions
+                    .get(&sid)
+                    .map(|session| guard.session_info_result(session))
+                    .and_then(|info| serde_json::to_value(info).ok());
+                if let Some(info) = info {
+                    guard.emit_session_event(&sid, "session.info", info, None);
+                }
             }
             json!({
+                "ok": true,
                 "key": "model",
-                "value": clean_model,
+                "value": model,
+                "model": model,
+                "provider": provider,
+                "revision": guard.sessions.get(&session_id).map(|session| session.revision),
+                "deferred": false,
                 "warning": "",
                 "confirm_required": false,
                 "confirm_message": "",
-                "scope": "session"
+                "scope": if session_only || once { "session" } else { "profile" }
             })
         }
         "fast" => {
@@ -3669,40 +3702,18 @@ fn plugins_list(config: &GatewayConfig) -> GapResult {
 fn model_options(state: &Arc<Mutex<GatewayState>>, params: &Map<String, Value>) -> GapResult {
     let guard = lock_state(state, &JsonRpcId::Null)?;
     let home = profile_home_from_config(&guard.config);
-    let merged = load_config_json(&home);
+    let refresh = params.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+    let mut payload = crate::web_server::model_options_payload(&home, refresh);
     let session_model = opt_str(params, "session_id")
         .and_then(|session_id| guard.sessions.get(session_id))
         .and_then(|session| session.model.clone())
         .filter(|value| !value.is_empty());
-    let current_model = session_model.unwrap_or_else(|| {
-        json_get(&merged, "model.default")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned()
-    });
-    let current_provider = json_get(&merged, "model.provider")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let providers = providers_for_options(&merged, &current_provider, &current_model);
-    let model = opt_str(params, "model")
-        .map(str::to_owned)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(current_model);
-    let provider = opt_str(params, "provider")
-        .map(str::to_owned)
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            model
-                .split_once('/')
-                .map(|(provider, _)| provider.to_owned())
-        })
-        .unwrap_or(current_provider);
-    Ok(json!({
-        "providers": providers,
-        "model": model,
-        "provider": provider,
-    }))
+    if let Some(session_model) = session_model {
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("model".into(), json!(session_model));
+        }
+    }
+    Ok(payload)
 }
 
 // ---------------------------------------------------------------------------

@@ -282,22 +282,10 @@ fn handle_image_generate(context: &ToolContext, arguments: &Value) -> Result<Val
                  Run `hermes plugins list` to see available image gen backends."
             )
         }
-        Some("nous") => {
-            let portal_model = configured(context, "image_gen.model").filter(|model| {
-                !image_is_fal_model(model) && !KREA_IMAGE_MODELS.contains(&model.as_str())
-            });
-            match portal_model {
-                Some(model) => format!(
-                    "image_gen.model='{model}' is a Nous Portal model but the Portal image \
-                     backend is not available. Pick another model via `hermes tools` → \
-                     Image Generation."
-                ),
-                None => image_selection_error(
-                    "nous",
-                    "the Nous Tool Gateway is not available (not entitled or unreachable)",
-                ),
-            }
-        }
+        Some("nous") => image_selection_error(
+            "nous",
+            "Local Nous Portal support has been removed. Hermex Router is coming soon; connect to a remote Hermes instance for Nous Portal models.",
+        ),
         Some("fal") if !fal_key => image_selection_error("fal", "FAL_KEY is not set"),
         _ if fal_key => "an image provider credential is configured (FAL_KEY), but this build \
          has no TLS media transport and no managed FAL gateway client"

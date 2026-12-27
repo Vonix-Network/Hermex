@@ -664,25 +664,33 @@ fn wait_health(local_web: u16, token: &str, timeout: Duration) -> Result<(), Str
     Err(format!("remote backend did not become ready: {last}"))
 }
 
+fn tunnel_running(tunnel: &mut Tunnel) -> bool {
+    matches!(tunnel.serve.try_wait(), Ok(None)) && matches!(tunnel.forward.try_wait(), Ok(None))
+}
+
+fn reuse_tunnel(connection_id: &str, key: &str) -> Option<Value> {
+    let mut map = TUNNELS.lock().ok()?;
+    let existing = map.get_mut(connection_id)?;
+    if existing.key == key && tunnel_running(existing) {
+        return Some(info_json(existing));
+    }
+    map.remove(connection_id);
+    None
+}
+
 fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
     let target = Target::from_payload(payload)?;
     let key = target.key();
+    // The fast path is lock-free except for the tunnel map and never probes HTTP:
+    // a healthy tunnel must not serialize every remote API call behind one another.
+    if let Some(info) = reuse_tunnel(&target.connection_id, &key) {
+        return Ok(info);
+    }
     let _init_guard = TUNNELS_INIT
         .lock()
         .map_err(|_| "remote tunnel initializer lock poisoned".to_owned())?;
-    if let Ok(mut map) = TUNNELS.lock() {
-        if let Some(existing) = map.get(&target.connection_id) {
-            if existing.key == key {
-                // Confirm the tunnel still answers before reusing it.
-                if wait_health(existing.local_web, &existing.token, Duration::from_secs(2)).is_ok()
-                {
-                    return Ok(info_json(existing));
-                }
-            }
-            if let Some(stale) = map.remove(&target.connection_id) {
-                drop(stale);
-            }
-        }
+    if let Some(info) = reuse_tunnel(&target.connection_id, &key) {
+        return Ok(info);
     }
 
     let token = hermes_agent_rs::web_common::random_secret_hex(32);

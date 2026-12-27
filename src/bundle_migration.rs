@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1625,6 +1625,461 @@ pub fn assess_downgrade_risk(
         reasons: deduped,
         warning,
     }
+}
+
+// ---------------------------------------------------------------------------
+// D7b saved-state compatibility (v1.1.1 HACORE-893)
+// ---------------------------------------------------------------------------
+
+pub const FEATURE_MARKER_PREFIX: &str = "state_compat.feature.v1.";
+pub const WRITER_KEY: &str = "state_compat.writer.v1";
+pub const REFUSAL_REASON: &str = "incompatible_saved_state";
+pub const STATE_COMPAT_BLOCKED_EXIT: i32 = 4;
+pub const STATE_COMPAT_UNVERIFIED_STOP: &str = "state_compat_unverified";
+pub const STATE_FEATURES: [&str; 10] = [
+    "worker_execution",
+    "worker_receipt",
+    "admission_pending",
+    "admission_unknown",
+    "async_delegation",
+    "resumable_subagent",
+    "terminal_worker",
+    "deferred_pick",
+    "queued_replacement",
+    "viewer_close",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateRelease {
+    pub version: String,
+    pub schema_version: i64,
+    pub features: Vec<String>,
+}
+
+impl StateRelease {
+    pub fn new(schema_version: i64, features: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let mut features: Vec<String> = features.into_iter().map(Into::into).collect();
+        features.sort();
+        features.dedup();
+        let mut hasher = Sha256::new();
+        hasher.update(features.join(",").as_bytes());
+        let digest = hasher.finalize();
+        let suffix: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+        Self {
+            version: format!("state-{schema_version}+{suffix}"),
+            schema_version,
+            features,
+        }
+    }
+
+    pub fn running_build() -> Self {
+        Self::new(
+            crate::persistence::store_schema_version(),
+            STATE_FEATURES.iter().copied(),
+        )
+    }
+
+    pub fn to_record(&self) -> serde_json::Value {
+        serde_json::json!({
+            "version": self.version,
+            "schema_version": self.schema_version,
+            "features": self.features,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompatStatus {
+    Compatible,
+    IncompatibleDowngrade,
+    IncompatibleUpgrade,
+    Unverified,
+}
+
+impl CompatStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compatible => "compatible",
+            Self::IncompatibleDowngrade => "incompatible_downgrade",
+            Self::IncompatibleUpgrade => "incompatible_upgrade",
+            Self::Unverified => "unverified",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompatVerdict {
+    pub source_version: String,
+    pub target_version: String,
+    pub status: CompatStatus,
+    pub blocking_features: Vec<String>,
+    pub reason: String,
+}
+
+impl CompatVerdict {
+    pub fn compatible(&self) -> bool {
+        self.status == CompatStatus::Compatible
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCompatReport {
+    pub profile: String,
+    pub home: String,
+    pub db_path: Option<String>,
+    pub status: CompatStatus,
+    pub compatible: bool,
+    pub source_version: String,
+    pub target_version: String,
+    pub blocking_features: Vec<String>,
+    pub declared_features: Vec<String>,
+    pub schema_version: Option<i64>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateCompatReport {
+    pub schema: u32,
+    pub compatible: bool,
+    pub status: CompatStatus,
+    pub stop_class: Option<String>,
+    pub target: serde_json::Value,
+    pub profiles: Vec<ProfileCompatReport>,
+    pub reason: String,
+}
+
+impl StateCompatReport {
+    pub fn to_dict(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateCompatRefusal {
+    pub stop_class: String,
+    pub error: String,
+    pub exit_code: i32,
+}
+
+/// Keys in `state_meta` yield the feature names they declare.
+pub fn declared_features_from_keys<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+) -> BTreeSet<String> {
+    keys.into_iter()
+        .filter_map(|key| key.strip_prefix(FEATURE_MARKER_PREFIX))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Parse the writer stamp stored under `WRITER_KEY`. Without a stamp the stored schema with
+/// no recorded features is assumed; an unreadable stamp yields None.
+pub fn parse_writer_record(
+    raw: Option<&[u8]>,
+    schema_version: Option<i64>,
+) -> Option<StateRelease> {
+    let Some(raw) = raw else {
+        return Some(StateRelease {
+            version: "unrecorded".into(),
+            schema_version: schema_version.unwrap_or(0),
+            features: Vec::new(),
+        });
+    };
+    let value: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    let object = value.as_object()?;
+    let version = object.get("version")?.as_str()?.to_owned();
+    let schema = object.get("schema_version")?.as_i64()?;
+    let features = object.get("features")?.as_array()?;
+    let mut names = Vec::with_capacity(features.len());
+    for feature in features {
+        names.push(feature.as_str()?.to_owned());
+    }
+    names.sort();
+    names.dedup();
+    Some(StateRelease {
+        version,
+        schema_version: schema,
+        features: names,
+    })
+}
+
+fn compat_direction(source: &StateRelease, target: &StateRelease) -> CompatStatus {
+    if target.schema_version < source.schema_version {
+        CompatStatus::IncompatibleDowngrade
+    } else if target.schema_version > source.schema_version {
+        CompatStatus::IncompatibleUpgrade
+    } else {
+        CompatStatus::Unverified
+    }
+}
+
+/// Whether `target` may own a store whose markers declare `declared` and whose `source` last
+/// took it over. Every declared feature `target` does not read blocks.
+pub fn assess_state_compatibility(
+    declared: &BTreeSet<String>,
+    source: Option<&StateRelease>,
+    target: &StateRelease,
+) -> CompatVerdict {
+    let Some(source) = source else {
+        return CompatVerdict {
+            source_version: "unreadable".into(),
+            target_version: target.version.clone(),
+            status: CompatStatus::Unverified,
+            blocking_features: Vec::new(),
+            reason: format!("saved state could not be read: {WRITER_KEY}"),
+        };
+    };
+    let target_features: BTreeSet<&str> = target.features.iter().map(String::as_str).collect();
+    let blocking: Vec<String> = declared
+        .iter()
+        .filter(|feature| !target_features.contains(feature.as_str()))
+        .cloned()
+        .collect();
+    if blocking.is_empty() {
+        return CompatVerdict {
+            source_version: source.version.clone(),
+            target_version: target.version.clone(),
+            status: CompatStatus::Compatible,
+            blocking_features: Vec::new(),
+            reason: format!("{} reads every saved-state feature in use", target.version),
+        };
+    }
+    CompatVerdict {
+        source_version: source.version.clone(),
+        target_version: target.version.clone(),
+        status: compat_direction(source, target),
+        blocking_features: blocking.clone(),
+        reason: format!(
+            "{} cannot read saved state in use: {}",
+            target.version,
+            blocking.join(", ")
+        ),
+    }
+}
+
+fn read_state_meta(db_path: &Path) -> Result<Option<BTreeMap<String, Vec<u8>>>, String> {
+    match fs::symlink_metadata(db_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+        Ok(_) => {}
+    }
+    let connection = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| error.to_string())?;
+    let _ = connection.busy_timeout(Duration::from_secs(1));
+    let has_meta: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='state_meta')",
+            [],
+            |row| row.get::<_, i64>(0).map(|value| value != 0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !has_meta {
+        return Ok(Some(BTreeMap::new()));
+    }
+    let mut statement = connection
+        .prepare("SELECT key, value FROM state_meta")
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            let key: String = row.get(0)?;
+            let value: rusqlite::types::Value = row.get(1)?;
+            let bytes = match value {
+                rusqlite::types::Value::Text(text) => text.into_bytes(),
+                rusqlite::types::Value::Blob(blob) => blob,
+                rusqlite::types::Value::Integer(number) => number.to_string().into_bytes(),
+                rusqlite::types::Value::Real(number) => number.to_string().into_bytes(),
+                rusqlite::types::Value::Null => Vec::new(),
+            };
+            Ok((key, bytes))
+        })
+        .map_err(|error| error.to_string())?;
+    let mut meta = BTreeMap::new();
+    for row in rows {
+        let (key, value) = row.map_err(|error| error.to_string())?;
+        meta.insert(key, value);
+    }
+    Ok(Some(meta))
+}
+
+/// Assess one profile store against a target build.
+pub fn check_profile_state_compat(
+    profile: &str,
+    home: &Path,
+    target: &StateRelease,
+) -> ProfileCompatReport {
+    let db_path = home.join("state.db");
+    let db_display = Some(db_path.display().to_string());
+    let meta = match read_state_meta(&db_path) {
+        Ok(Some(meta)) => meta,
+        Ok(None) => {
+            return ProfileCompatReport {
+                profile: profile.to_owned(),
+                home: home.display().to_string(),
+                db_path: db_display,
+                status: CompatStatus::Compatible,
+                compatible: true,
+                source_version: target.version.clone(),
+                target_version: target.version.clone(),
+                blocking_features: Vec::new(),
+                declared_features: Vec::new(),
+                schema_version: None,
+                reason: "no saved state store".into(),
+            };
+        }
+        Err(error) => {
+            return ProfileCompatReport {
+                profile: profile.to_owned(),
+                home: home.display().to_string(),
+                db_path: db_display,
+                status: CompatStatus::Unverified,
+                compatible: false,
+                source_version: "unreadable".into(),
+                target_version: target.version.clone(),
+                blocking_features: Vec::new(),
+                declared_features: Vec::new(),
+                schema_version: None,
+                reason: format!("saved state could not be inspected: {error}"),
+            };
+        }
+    };
+    let declared = declared_features_from_keys(meta.keys().map(String::as_str));
+    let schema = read_state_db_schema_version(&db_path).ok().flatten();
+    let source = parse_writer_record(meta.get(WRITER_KEY).map(Vec::as_slice), schema);
+    let verdict = assess_state_compatibility(&declared, source.as_ref(), target);
+    ProfileCompatReport {
+        profile: profile.to_owned(),
+        home: home.display().to_string(),
+        db_path: db_display,
+        status: verdict.status,
+        compatible: verdict.compatible(),
+        source_version: verdict.source_version,
+        target_version: verdict.target_version,
+        blocking_features: verdict.blocking_features,
+        declared_features: declared.into_iter().collect(),
+        schema_version: schema,
+        reason: verdict.reason,
+    }
+}
+
+/// Check every profile's saved state against the running build (D7b).
+pub fn check_state_compat_for_running_build(hermes_home: &Path) -> StateCompatReport {
+    let target = StateRelease::running_build();
+    let profiles: Vec<ProfileCompatReport> = profile_homes(hermes_home)
+        .into_iter()
+        .map(|(name, home)| check_profile_state_compat(&name, &home, &target))
+        .collect();
+    let worst = profiles
+        .iter()
+        .map(|profile| profile.status)
+        .max_by_key(|status| match status {
+            CompatStatus::Compatible => 0,
+            CompatStatus::Unverified => 1,
+            CompatStatus::IncompatibleUpgrade => 2,
+            CompatStatus::IncompatibleDowngrade => 3,
+        })
+        .unwrap_or(CompatStatus::Compatible);
+    let compatible = profiles.iter().all(|profile| profile.compatible);
+    let stop_class = if compatible {
+        None
+    } else if worst == CompatStatus::Unverified {
+        Some(STATE_COMPAT_UNVERIFIED_STOP.to_owned())
+    } else {
+        Some(REFUSAL_REASON.to_owned())
+    };
+    let reason = if compatible {
+        format!("{} reads every saved-state feature in use", target.version)
+    } else {
+        profiles
+            .iter()
+            .find(|profile| !profile.compatible)
+            .map(|profile| profile.reason.clone())
+            .unwrap_or_else(|| "saved state is incompatible".into())
+    };
+    StateCompatReport {
+        schema: 1,
+        compatible,
+        status: worst,
+        stop_class,
+        target: serde_json::json!({
+            "state": "ok",
+            "version": target.version,
+            "schema_version": target.schema_version,
+            "features": target.features,
+            "error": serde_json::Value::Null,
+        }),
+        profiles,
+        reason,
+    }
+}
+
+/// Return the refusal when the report blocks the move, else None.
+pub fn state_compat_refusal(
+    report: &StateCompatReport,
+    target_label: &str,
+) -> Option<StateCompatRefusal> {
+    if report.compatible {
+        return None;
+    }
+    let stop_class = report.stop_class.clone()?;
+    let mut lines = vec![format!(
+        "✗ Refusing to move this install to {target_label}: {}.",
+        report.reason
+    )];
+    for profile in &report.profiles {
+        if profile.compatible {
+            continue;
+        }
+        let features = if profile.blocking_features.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " (blocking features: {})",
+                profile.blocking_features.join(", ")
+            )
+        };
+        let location = profile
+            .db_path
+            .clone()
+            .unwrap_or_else(|| profile.home.clone());
+        lines.push(format!(
+            "  profile {} ({location}): {} — {}{features}",
+            profile.profile,
+            profile.status.as_str(),
+            profile.reason
+        ));
+    }
+    lines.push("  No change was made; the install is untouched.".into());
+    Some(StateCompatRefusal {
+        stop_class,
+        error: lines.join("\n"),
+        exit_code: STATE_COMPAT_BLOCKED_EXIT,
+    })
+}
+
+/// `bundle_migration.state_compat_migration_refusal`: refused result for a migration blocked by
+/// saved state. The caller maps `exit_code` 4 on the refusal.
+pub fn state_compat_migration_refusal(
+    hermes_home: &Path,
+    source_root: Option<&str>,
+    target_label: &str,
+    warnings: &[String],
+) -> Option<serde_json::Value> {
+    let report = check_state_compat_for_running_build(hermes_home);
+    let refusal = state_compat_refusal(&report, target_label)?;
+    Some(serde_json::json!({
+        "ok": false,
+        "status": "refused",
+        "source_root": source_root,
+        "deleted_checkout": false,
+        "warnings": warnings,
+        "error": refusal.error,
+        "stop_class": refusal.stop_class,
+        "exit_code": refusal.exit_code,
+    }))
 }
 
 #[cfg(test)]

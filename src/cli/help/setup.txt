@@ -21,7 +21,7 @@ options:
   --quick               On existing installs: only prompt for items that are
                         missing or unset, instead of running the full
                         reconfigure wizard.
-  --portal              One-shot Nous Portal setup: log in via OAuth, pick a
-                        Nous model, set Nous as the inference provider, and
-                        opt into the Tool Gateway. Skips the rest of the
-                        wizard.
+  --portal              Hermex Router (coming soon): prints the placeholder
+                        notice; local Nous Portal setup has been removed, use a
+                        remote Hermex instance for Nous Portal. Skips the rest
+                        of the wizard.

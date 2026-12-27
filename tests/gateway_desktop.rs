@@ -1598,7 +1598,7 @@ async fn desktop_compat_methods_dispatch_without_unknown_method_errors() {
         json!({"key": "model", "value": "anthropic/claude"}),
     )
     .await;
-    assert_eq!(model_error["code"], 4001);
+    assert_eq!(model_error["code"], 4002);
     let unknown = call_error(
         &mut socket,
         11,

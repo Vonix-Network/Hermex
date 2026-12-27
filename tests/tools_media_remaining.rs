@@ -110,9 +110,7 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
-        error_text(&body).contains(
-            "image_gen is configured to use nous (set via hermes tools), but the Nous Tool Gateway is not available (not entitled or unreachable). Run 'hermes tools' to change it."
-        ),
+        error_text(&body).contains("Local Nous Portal support has been removed"),
         "{body}"
     );
 
@@ -130,9 +128,7 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
-        error_text(&body).contains(
-            "image_gen.model='acme/portal-image' is a Nous Portal model but the Portal image backend is not available. Pick another model via `hermes tools` → Image Generation."
-        ),
+        error_text(&body).contains("Local Nous Portal support has been removed"),
         "{body}"
     );
 

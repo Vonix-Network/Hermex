@@ -76,7 +76,6 @@ const TERMINAL_AUTH_REASONS: &[&str] = &[
 const PERSISTABLE_PROVIDER_SOURCES: &[(&str, &str)] = &[
     ("anthropic", "hermes_pkce"),
     ("minimax-oauth", "oauth"),
-    ("nous", "device_code"),
     ("openai-codex", "device_code"),
     ("xai-oauth", "device_code"),
 ];
@@ -680,26 +679,10 @@ impl PooledCredential {
     }
 
     pub fn runtime_api_key(&self) -> String {
-        if self.provider == "nous" {
-            if let Some(key) = self
-                .agent_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return key.to_string();
-            }
-        }
         self.access_token.clone()
     }
 
     pub fn runtime_base_url(&self) -> Option<String> {
-        if self.provider == "nous" {
-            return self
-                .inference_base_url
-                .clone()
-                .or_else(|| self.base_url.clone());
-        }
         if self.provider == "openai-codex" {
             if let Ok(override_url) = std::env::var("HERMES_CODEX_BASE_URL") {
                 let trimmed = override_url.trim().trim_end_matches('/');
@@ -2698,7 +2681,7 @@ fn seed_singleton_rows(
     };
     let source = match provider {
         "anthropic" => "hermes_pkce",
-        "openai-codex" | "xai-oauth" | "nous" => "device_code",
+        "openai-codex" | "xai-oauth" => "device_code",
         "minimax-oauth" | "qwen-oauth" => "oauth",
         _ => return false,
     };

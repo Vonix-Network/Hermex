@@ -6,7 +6,7 @@ use hermes_agent_rs::provider::catalog;
 use std::fs;
 use std::path::PathBuf;
 
-const VERSION: &str = "1.1.0";
+const VERSION: &str = "1.1.1";
 
 fn read_repo_file(relative: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);
@@ -21,7 +21,7 @@ fn crate_and_packaging_version_is_1_1_0() {
     assert_eq!(read_repo_file("packaging/VERSION"), format!("{VERSION}\n"));
     let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
     assert!(
-        manifest.contains("Version=\"1.1.0.0\""),
+        manifest.contains(&format!("Version=\"{VERSION}.0\"")),
         "AppxManifest.xml must declare Version={VERSION}.0"
     );
 }

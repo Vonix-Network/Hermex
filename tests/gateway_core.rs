@@ -2128,7 +2128,7 @@ async fn slash_exec_context_reports_live_conversation_counts_and_model() {
     .await;
     assert_eq!(
         populated["output"].as_str().unwrap(),
-        "Conversation: 2 messages\n  user: 1, assistant: 1, tool: 0, system: 0\nModel: gateway-core-fixture\nProvider: auto"
+        "Conversation: 2 messages\n  user: 1, assistant: 1, tool: 0, system: 0\nModel: gateway-core-fixture\nProvider: auto\nCache misses: unknown (this provider does not report cache reads)."
     );
 
     fixture.wait_for_requests(1);
@@ -2198,6 +2198,7 @@ async fn slash_exec_usage_reports_live_token_totals_and_message_count() {
         "API calls:                    1",
         "Messages:                     2",
         "Compressions:                 0",
+        "No cache miss yet. Misses: 0 expected, 0 unexpected (0 tokens written, as reported; ~0 estimated re-cached).",
     ]
     .join("\n");
     assert_eq!(usage["output"].as_str().unwrap(), expected);

@@ -58,7 +58,7 @@ pub fn version_text() -> String {
         "~/.hermex"
     };
     format!(
-        "Hermex v1.1.0 (2026.9.24) · stable · upstream Hermes Agent 064c0c9df2d1\nInstall method: standalone\nProfile home: {profile_home}\n"
+        "Hermex v1.1.1 (2026.9.24) · stable · upstream Hermes Agent 064c0c9df2d1\nInstall method: standalone\nProfile home: {profile_home}\n"
     )
 }
 

@@ -279,14 +279,7 @@ fn mp4_bytes() -> Vec<u8> {
 #[test]
 fn catalog_covers_oracle_providers_with_citations_and_sizes() {
     let ids: Vec<&str> = image_providers().iter().map(|row| row.id).collect();
-    for expected in [
-        "fal",
-        "xai",
-        "openai",
-        "openrouter",
-        "nous-fal",
-        "nous-portal",
-    ] {
+    for expected in ["fal", "xai", "openai", "openrouter"] {
         assert!(
             ids.contains(&expected),
             "missing provider {expected}: {ids:?}"
@@ -299,12 +292,6 @@ fn catalog_covers_oracle_providers_with_citations_and_sizes() {
     assert_eq!(
         image_provider("fal").expect("fal row").auth,
         AuthScheme::FalKey
-    );
-    assert_eq!(
-        image_provider("nous-fal")
-            .expect("managed fal row")
-            .key_mode,
-        KeyMode::Managed
     );
     assert_eq!(
         image_provider("xai").expect("xai row").key_mode,
@@ -377,7 +364,10 @@ fn catalog_covers_oracle_providers_with_citations_and_sizes() {
     );
 
     let video_ids: Vec<&str> = video_providers().iter().map(|row| row.id).collect();
-    assert_eq!(video_ids, vec!["fal-video", "nous-fal-video"]);
+    assert_eq!(video_ids, vec!["fal-video"]);
+    assert!(image_provider("nous-fal").is_none());
+    assert!(image_provider("nous-portal").is_none());
+    assert!(video_provider("nous-fal-video").is_none());
     let fal_video = video_provider("fal-video").expect("fal video row");
     assert_eq!(fal_video.schema, SchemaFamily::FalQueue);
     assert!(fal_video.model("pixverse-v6").is_some());
@@ -387,12 +377,6 @@ fn catalog_covers_oracle_providers_with_citations_and_sizes() {
         Some((4, 8))
     );
     assert!(fal_video.model("fal-ai/flux-2/klein/9b").is_none());
-    assert_eq!(
-        video_provider("nous-fal-video")
-            .expect("managed video row")
-            .key_mode,
-        KeyMode::Managed
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -958,23 +942,9 @@ fn managed_and_byok_keys_resolve_without_leaking_secrets() {
     assert!(debug.contains("Secret(<redacted>)"), "{debug}");
     assert!(!debug.contains("xai-test-key"), "{debug}");
 
-    let managed_provider = image_provider("nous-fal").expect("managed fal row");
-    let credential =
-        resolve_image_credential(managed_provider, &empty, Some(&managed)).expect("managed key");
-    let debug = format!("{credential:?}");
-    assert!(debug.contains("managed.example"), "{debug}");
-    assert!(!debug.contains("managed-secret"), "{debug}");
-
-    let error = resolve_image_credential(managed_provider, &empty, None)
-        .expect_err("no managed gateway and no FAL_KEY");
-    let message = error.to_string();
-    assert!(message.contains("managed gateway"), "{message}");
-    assert!(message.contains("FAL_KEY"), "{message}");
-
-    let credential =
-        resolve_image_credential(managed_provider, &env("FAL_KEY", "fal-direct-key"), None)
-            .expect("managed row falls back to FAL_KEY");
-    assert!(!format!("{credential:?}").contains("fal-direct-key"));
+    // Local Nous Portal media providers were removed; managed rows are no longer offered.
+    assert!(image_provider("nous-fal").is_none());
+    assert!(image_provider("nous-portal").is_none());
 }
 
 #[test]
@@ -1004,20 +974,10 @@ fn provider_error_bodies_are_scrubbed_of_the_key() {
 }
 
 #[test]
-fn portal_chat_schema_is_catalogued_but_refused() {
-    let provider = image_provider("nous-portal").expect("portal row");
-    assert_eq!(provider.schema, SchemaFamily::PortalChatCompletions);
-    let managed = ManagedCredential::new(Secret::new("portal-secret"), "https://portal.example");
-    let credential =
-        resolve_image_credential(provider, &MapEnvironment::new(), Some(&managed)).expect("key");
-    let error = MediaClient::for_fixtures()
-        .generate_image(provider, &credential, &ImageRequest::new("x"))
-        .expect_err("portal chat schema is not implemented");
-    assert!(
-        matches!(error, MediaError::UnsupportedSchema { .. }),
-        "{error:?}"
-    );
-    assert!(error.to_string().contains("chat-completions"), "{error}");
+fn local_nous_media_providers_are_not_offered() {
+    assert!(image_provider("nous-fal").is_none());
+    assert!(image_provider("nous-portal").is_none());
+    assert!(video_provider("nous-fal-video").is_none());
 }
 
 // ---------------------------------------------------------------------------

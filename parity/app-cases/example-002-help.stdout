@@ -46,8 +46,7 @@ positional arguments:
     cron                Cron job management
     webhook             Manage dynamic webhook subscriptions
     peer                Bot-to-bot DMs across machines (peer Hermes gateways)
-    portal              Set up Nous Portal (login, model pick, Tool Gateway);
-                        see also `portal info`
+    portal              Hermex Router (coming soon); see `portal info`
     kanban              Multi-profile collaboration board (tasks, links,
                         comments)
     project             Manage projects (named, multi-folder workspaces)

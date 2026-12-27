@@ -40,6 +40,20 @@ pub fn update_command(
     if args.install_id {
         return Ok(format!("{}\n", install_id()?));
     }
+    if args.check_state_compat {
+        let report = crate::bundle_migration::check_state_compat_for_running_build(&home.root);
+        let text = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&report.to_dict()).unwrap_or_else(|_| "{}".into())
+        );
+        if report.compatible {
+            return Ok(text);
+        }
+        return Err(AppError::Exit {
+            code: crate::bundle_migration::STATE_COMPAT_BLOCKED_EXIT,
+            message: text,
+        });
+    }
     if let Some(channel) = args.set_channel.as_deref() {
         return set_channel(home, channel);
     }
@@ -71,6 +85,15 @@ pub fn update_command(
     // parity preflight/apply behavior below.
     if let Some(exe) = installed_windows_exe() {
         if args.yes || !apply_requested {
+            let report = crate::bundle_migration::check_state_compat_for_running_build(&home.root);
+            if let Some(refusal) =
+                crate::bundle_migration::state_compat_refusal(&report, "this release")
+            {
+                return Err(AppError::Exit {
+                    code: refusal.exit_code,
+                    message: format!("{}\n", refusal.error),
+                });
+            }
             return windows_self_update(home, &exe, args.no_gateway_restart);
         }
     }

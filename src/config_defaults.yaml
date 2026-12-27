@@ -723,6 +723,8 @@ delegation:
   child_timeout_seconds: 0
   reasoning_effort: ''
   max_concurrent_children: 10
+  max_tasks_per_call: 0
+  max_cost_usd_per_call: 0
   prefix_stagger_seconds: 0
   independent_completions: false
   gateway_mode: auto
@@ -921,7 +923,7 @@ cron:
   model_provider: ''
   provider: ''
   chronos:
-    portal_url: https://portal.nousresearch.com
+    portal_url: ''
     callback_url: ''
     expected_audience: ''
     nas_jwks_url: ''
@@ -999,9 +1001,17 @@ logging:
   backup_count: 3
 model_catalog:
   enabled: true
-  url: https://hermes-assets.nousresearch.com/api/model-catalog.json
+  # Hermex: official Hermes model catalog pulls are disabled until a Hermex backend catalog exists.
+  url: ''
   ttl_minutes: 20
   providers: {}
+# Hermex backend: separate base URL + Hermex auth for notices/updates/announcements.
+# Empty base_url disables remote pulls (never falls back to official Hermes/Nous endpoints).
+hermex:
+  backend:
+    base_url: ''
+    notices_path: /v1/notices
+    announcements_path: /v1/announcements
 model_overrides: {}
 models_dev:
   url: ''
@@ -1210,10 +1220,6 @@ desktop:
     enabled: true
     freshness_minutes: 15
     max_attempts: 2
-nous:
-  keepalive_interval_seconds: 900
-  anthropic_wire: chat
-  guest: true
 vertex:
   project_id: ''
   region: global

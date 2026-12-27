@@ -78,6 +78,9 @@ pub struct Capabilities {
     /// v1.0.4 audio-input capability (`architecture.input_modalities` contains `audio`).
     #[serde(default)]
     pub audio: Option<bool>,
+    /// v1.1.1 video-input capability (`architecture.input_modalities` contains `video`).
+    #[serde(default)]
+    pub video: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -287,6 +290,7 @@ pub struct ModelCapabilities {
     pub mandatory: bool,
     pub supports_vision: Option<bool>,
     pub supports_audio: Option<bool>,
+    pub supports_video: Option<bool>,
     pub supports_tools: Option<bool>,
 }
 
@@ -471,6 +475,11 @@ pub fn model_capabilities(provider: &str, model: &str) -> Option<ModelCapabiliti
         } else {
             None
         }),
+        supports_video: live_caps.supports_video.or(if is_default {
+            entry.capabilities.video
+        } else {
+            None
+        }),
         supports_tools: live_caps.supports_tools.or(if is_default {
             Some(entry.capabilities.tools)
         } else {
@@ -628,6 +637,7 @@ fn parse_model_capabilities(item: &Value) -> ModelCapabilities {
         let names: Vec<&str> = modalities.iter().filter_map(Value::as_str).collect();
         caps.supports_vision = Some(names.contains(&"image"));
         caps.supports_audio = Some(names.contains(&"audio"));
+        caps.supports_video = Some(names.contains(&"video"));
     }
     // models.dev style: modalities {input: ["text","image","audio"]}
     if let Some(modalities) = item
@@ -638,6 +648,7 @@ fn parse_model_capabilities(item: &Value) -> ModelCapabilities {
         let names: Vec<&str> = modalities.iter().filter_map(Value::as_str).collect();
         caps.supports_vision = Some(names.contains(&"image"));
         caps.supports_audio = Some(names.contains(&"audio"));
+        caps.supports_video = Some(names.contains(&"video"));
     }
     caps
 }

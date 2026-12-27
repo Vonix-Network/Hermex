@@ -1282,6 +1282,8 @@ pub struct SessionStatsResult {
     pub plan_gauge: Option<Value>,
     #[serde(default)]
     pub prompt_cache_warm_until: Option<f64>,
+    #[serde(default)]
+    pub prompt_cache_miss: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2813,6 +2815,7 @@ struct SessionRecord {
     /// Provider API calls this session's turns have made (one per response read).
     api_calls: u64,
     model: Option<String>,
+    provider: Option<String>,
     replay_epoch: String,
     messages: Vec<TranscriptMessage>,
     /// Staged image paths for the next provider turn, in attach order.
@@ -2836,6 +2839,8 @@ struct SessionRecord {
     /// turn(s) when this turn ends rather than dropped; a redirect also claims the running
     /// admission terminal first.
     pending_corrections: Vec<TurnCorrection>,
+    /// Local prompt-cache miss ledger from the latest provider turn (content-free).
+    cache_miss: Option<Value>,
     /// The creator's self-declared client label. Attribution only: it grants nothing and no
     /// authorization path reads it.
     client: Option<CanonicalClientIdentity>,
@@ -2952,6 +2957,8 @@ enum GatewayTurnFinish {
         /// Final provider call's usage, when the worker reached a response. Tool-round usage is
         /// already in the ledger; this record is committed with the deferred assistant row.
         usage: Option<UsageRecord>,
+        /// Local prompt-cache miss ledger payload after the turn, when observed.
+        cache_miss: Option<Value>,
     },
     Failed {
         reason: String,
@@ -7384,16 +7391,8 @@ impl GatewayState {
         self.next_session += 1;
         let durable_session_id = format!("gateway-{}-{}", self.replay_epoch, session_id);
         let title = params.title.clone().unwrap_or_default();
-        let model = params.model.clone().or_else(|| {
-            (!toolsets.is_empty())
-                .then(|| {
-                    self.config
-                        .provider
-                        .as_ref()
-                        .map(|provider| provider.model.clone())
-                })
-                .flatten()
-        });
+        let model = params.model.clone().or_else(|| self.default_model_for_profile());
+        let provider = params.provider.clone().or_else(|| self.provider_slug_for_profile());
         let started_at = unix_timestamp();
         let profile_id = self.config.profile_id.clone();
         let stored_title = (!title.trim().is_empty()).then(|| title.clone());
@@ -7416,6 +7415,7 @@ impl GatewayState {
                 last_active_at: started_at,
                 api_calls: 0,
                 model,
+                provider: provider.map(|slug| crate::provider::runtime::canonical_provider(&slug)),
                 replay_epoch: random_epoch(),
                 messages: Vec::new(),
                 attached_images: Vec::new(),
@@ -7430,6 +7430,7 @@ impl GatewayState {
                 durable_session_id,
                 active_turn: None,
                 pending_corrections: Vec::new(),
+                cache_miss: None,
                 client,
             },
         );
@@ -7596,6 +7597,7 @@ impl GatewayState {
             last_active_at: resume.session.last_active_at as f64,
             api_calls: 0,
             model: (!resume.session.model.is_empty()).then(|| resume.session.model.clone()),
+            provider: None,
             replay_epoch: random_epoch(),
             messages: resume
                 .messages
@@ -7614,6 +7616,7 @@ impl GatewayState {
             durable_session_id: stored_session_id,
             active_turn: None,
             pending_corrections: Vec::new(),
+            cache_miss: None,
             client: None,
         };
         self.sessions.insert(session_id.to_owned(), record);
@@ -8387,11 +8390,51 @@ impl GatewayState {
         }
     }
 
+    fn default_model_for_profile(&self) -> Option<String> {
+        self.config
+            .provider
+            .as_ref()
+            .map(|provider| provider.model.clone())
+            .or_else(|| {
+                crate::web_server::configured_provider_route(&self.profile_home())
+                    .map(|route| route.model)
+            })
+    }
+
+    fn provider_slug_for_profile(&self) -> Option<String> {
+        self.config
+            .provider
+            .as_ref()
+            .and_then(|provider| provider.provider.clone())
+            .or_else(|| {
+                crate::web_server::configured_provider_route(&self.profile_home())
+                    .map(|route| route.provider)
+            })
+    }
+
+    fn session_provider(&self, session: &SessionRecord) -> Option<String> {
+        session
+            .provider
+            .clone()
+            .or_else(|| self.provider_slug_for_profile())
+    }
+
+    fn session_model(&self, session: &SessionRecord) -> Option<String> {
+        session
+            .model
+            .clone()
+            .or_else(|| self.default_model_for_profile())
+    }
+
     fn session_info_result(&self, session: &SessionRecord) -> CanonicalSessionInfoResult {
         let running = session.active_turn.is_some();
+        let mut extra = BTreeMap::new();
+        if let Some(provider) = self.session_provider(session) {
+            extra.insert("provider".to_owned(), json!(provider));
+        }
         CanonicalSessionInfoResult {
             source: session.source.clone(),
-            model: session.model.clone(),
+            model: self.session_model(session),
             lazy: false,
             profile_id: self.config.profile_id.clone(),
             desktop_protocol: GATEWAY_WS_PROTOCOL.to_owned(),
@@ -8415,7 +8458,7 @@ impl GatewayState {
             revision: session.revision,
             replay_epoch: session.replay_epoch.clone(),
             usage: self.canonical_usage_for(session),
-            extra: BTreeMap::new(),
+            extra,
         }
     }
 
@@ -9080,6 +9123,10 @@ impl GatewayState {
             lines.push(format!("Model: {model}"));
         }
         lines.push("Provider: auto".to_owned());
+        if let Some(line) = crate::prompt_cache_miss::render_miss_line(session.cache_miss.as_ref())
+        {
+            lines.push(line);
+        }
         lines.join("\n")
     }
 
@@ -9164,6 +9211,10 @@ impl GatewayState {
             rows.into_iter()
                 .map(|(label, value)| format!("{label:<30}{value}")),
         );
+        if let Some(line) = crate::prompt_cache_miss::render_miss_line(session.cache_miss.as_ref())
+        {
+            lines.push(line);
+        }
         lines.join("\n")
     }
 
@@ -9286,6 +9337,7 @@ impl GatewayState {
                     fallback_model: None,
                     plan_gauge: None,
                     prompt_cache_warm_until: None,
+                    prompt_cache_miss: session.cache_miss.clone(),
                 },
             ),
             Vec::new(),
@@ -10066,7 +10118,35 @@ impl GatewayState {
         }
         let gateway_capability = !session.toolsets.is_empty()
             || matches!(session.source.as_str(), "desktop" | "webapp" | "gui");
-        if let Some(provider) = self.config.provider.clone().filter(|_| gateway_capability) {
+        if let Some(mut provider) = self.config.provider.clone().filter(|_| gateway_capability) {
+            let session_provider = session.provider.clone();
+            let session_model = self.session_model(session);
+            if let Some(slug) = session_provider.as_deref() {
+                let current_slug = provider.provider.as_deref();
+                if current_slug != Some(slug)
+                    && !current_slug.is_some_and(|current| {
+                        crate::provider::runtime::canonical_provider(current)
+                            == crate::provider::runtime::canonical_provider(slug)
+                    })
+                {
+                    if let Some(resolved) = gateway_provider_config_for_route(
+                        &self.profile_home(),
+                        slug,
+                        session_model.as_deref().unwrap_or(provider.model.as_str()),
+                    ) {
+                        provider = resolved;
+                    }
+                }
+            }
+            if let Some(model) = session_model {
+                if !model.trim().is_empty() {
+                    provider.model = model;
+                }
+            }
+            let session_provider = session_provider.or(provider.provider.clone());
+            if session_provider.is_some() {
+                provider.provider = session_provider;
+            }
             return self.prompt_submit_gateway_turn(
                 id,
                 params,
@@ -10443,14 +10523,17 @@ impl GatewayState {
             info: CanonicalSnapshotInfo {
                 desktop_protocol: GATEWAY_WS_PROTOCOL.to_owned(),
                 source: Some(session.source.clone()),
-                model: session.model.clone(),
+                model: self.session_model(session),
                 lazy: Some(false),
                 profile_id: Some(self.config.profile_id.clone()),
                 profile_name: Some(self.config.profile_id.clone()),
                 cwd: session.cwd.clone(),
                 title: (!session.title.is_empty()).then_some(session.title.clone()),
                 archived: Some(session.archived),
-                extra: BTreeMap::new(),
+                extra: self
+                    .session_provider(session)
+                    .map(|provider| BTreeMap::from([("provider".to_owned(), json!(provider))]))
+                    .unwrap_or_default(),
             },
             pending_connection: None,
             todo_state: None,
@@ -10919,7 +11002,12 @@ impl GatewayState {
         };
 
         if !claimed_terminal {
-            if let GatewayTurnFinish::Completed { text, usage } = finish.clone() {
+            if let GatewayTurnFinish::Completed {
+                text,
+                usage,
+                cache_miss: _,
+            } = finish.clone()
+            {
                 if !text.is_empty() {
                     let quota_ok = self.sessions.get(session_id).is_some_and(|session| {
                         let current_bytes = session
@@ -10984,6 +11072,9 @@ impl GatewayState {
                 session.revision += 1;
             }
             session.last_active_at = unix_timestamp();
+            if let GatewayTurnFinish::Completed { cache_miss, .. } = &finish {
+                session.cache_miss = cache_miss.clone();
+            }
             if !claimed_terminal {
                 let outcome = match &finish {
                     GatewayTurnFinish::Completed { .. } => "complete",
@@ -11090,11 +11181,17 @@ impl GatewayState {
         state: &Arc<Mutex<GatewayState>>,
         session_id: &str,
     ) -> Option<GatewayTurnJob> {
-        let provider = self.config.provider.clone()?;
+        let mut provider = self.config.provider.clone()?;
         let admission_id = format!("admission-{}", self.next_admission);
         self.next_admission += 1;
         let job = {
             let session = self.sessions.get_mut(session_id)?;
+            if let Some(model) = session.model.clone().filter(|model| !model.trim().is_empty()) {
+                provider.model = model;
+            }
+            if session.provider.is_some() {
+                provider.provider = session.provider.clone();
+            }
             if session.pending_corrections.is_empty() {
                 return None;
             }
@@ -11360,9 +11457,10 @@ fn execute_gateway_turn(job: &GatewayTurnJob) -> GatewayTurnFinish {
     // `run_tool_turn` observes the token at its first round boundary, so no provider call or
     // tool side effect follows a stop.
     match execute_gateway_turn_inner(job) {
-        Ok((text, usage)) => GatewayTurnFinish::Completed {
+        Ok((text, usage, cache_miss)) => GatewayTurnFinish::Completed {
             text,
             usage: Some(usage),
+            cache_miss,
         },
         Err(_error) if job.cancel.is_cancelled() => GatewayTurnFinish::Cancelled {
             reason: "cancelled".to_owned(),
@@ -11403,7 +11501,9 @@ fn execute_gateway_turn(job: &GatewayTurnJob) -> GatewayTurnFinish {
     }
 }
 
-fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageRecord), AppError> {
+fn execute_gateway_turn_inner(
+    job: &GatewayTurnJob,
+) -> Result<(String, UsageRecord, Option<Value>), AppError> {
     let home = ProfileHome {
         root: job.profile_home.clone(),
         home: job.profile_home.clone(),
@@ -11473,7 +11573,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
         defer_final_assistant_commit: true,
         tool_round_fence: Some(tool_round_fence),
     };
-    if job.stream_deltas {
+    let result = if job.stream_deltas {
         agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage_streaming(
             &job.durable_session_id,
             &job.text,
@@ -11488,7 +11588,9 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
             provider.as_ref(),
             &options,
         )
-    }
+    };
+    let (text, usage) = result?;
+    Ok((text, usage, agent.prompt_cache_miss()))
 }
 
 /// Forward one provider text delta to attached desktop viewers as `message.delta`.
@@ -11773,6 +11875,51 @@ fn check_grant_profile(
     } else {
         Ok(())
     }
+}
+
+fn gateway_provider_config_for_home(home: &ProfileHome) -> Option<GatewayProviderConfig> {
+    let route = crate::web_server::configured_provider_route(home)?;
+    let base_url = route.base_url.clone();
+    gateway_provider_config_for_route_with_base(home, &route.provider, route.model, base_url)
+}
+
+fn gateway_provider_config_for_route(
+    home: &ProfileHome,
+    provider: &str,
+    model: &str,
+) -> Option<GatewayProviderConfig> {
+    gateway_provider_config_for_route_with_base(home, provider, model.to_owned(), None)
+}
+
+fn gateway_provider_config_for_route_with_base(
+    home: &ProfileHome,
+    provider: &str,
+    model: String,
+    base_url: Option<String>,
+) -> Option<GatewayProviderConfig> {
+    let base_url = base_url
+        .or_else(|| crate::provider::runtime::default_base_url(provider))
+        .unwrap_or_default();
+    if base_url.trim().is_empty() || model.trim().is_empty() {
+        return None;
+    }
+    let resolved = crate::provider::runtime::resolve_auth(home, provider, &base_url);
+    let keyless = matches!(
+        crate::provider::runtime::canonical_provider(provider).as_str(),
+        "custom" | "ollama" | "ollama-cloud" | "lmstudio" | "vertex" | "bedrock"
+    );
+    let api_key = match resolved {
+        Ok((key, _)) if key.is_some() || keyless => key,
+        Ok(_) => None,
+        Err(_) if keyless => None,
+        Err(_) => return None,
+    };
+    Some(
+        GatewayProviderConfig::new(base_url, model)
+            .with_provider(provider)
+            .with_profile_home(home.clone())
+            .with_api_key(api_key),
+    )
 }
 
 fn profile_home_from_config(config: &GatewayConfig) -> ProfileHome {

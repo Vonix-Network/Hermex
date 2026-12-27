@@ -3379,11 +3379,11 @@ pub fn proxy_command(home: &ProfileHome, args: ProxyArgs) -> Result<String, AppE
     match args.command {
         None => Ok("hermex proxy — local OpenAI-compatible proxy that attaches your\nOAuth-authenticated provider credentials to outbound requests.\n\nSubcommands:\n  hermex proxy start [--provider nous|xai] [--host 127.0.0.1] [--port 8645]\n      Run the proxy in the foreground.\n  hermex proxy status\n      Show which upstream adapters are ready.\n  hermex proxy providers\n      List available upstream providers.\n".into()),
         Some(ProxyCommand::Providers) => {
-            Ok("Available proxy upstream providers:\n  nous  — Nous Portal\n  xai  — xAI Grok OAuth\n".into())
+            Ok("Available proxy upstream providers:\n  xai  — xAI Grok OAuth\n".into())
         }
         Some(ProxyCommand::Status) => {
             let mut out = String::from("Hermex proxy upstream adapters\n\n");
-            for name in ["nous", "xai"] {
+            for name in ["xai"] {
                 match proxy_adapter(home, name) {
                     Ok(adapter) => out.push_str(&format!(
                         "  [{name:8}] {} — ready ({})\n",

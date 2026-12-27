@@ -38,7 +38,7 @@ use crate::provider::{catalog, default_provider_registry, resolve_route};
 use crate::provider::{Provider, ProviderRoute, Usage};
 use crate::tools::CancelToken;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{Display, Formatter};
@@ -115,6 +115,10 @@ pub struct TaskSpec {
     pub timeout: Option<Duration>,
     /// Artifact names this child is expected to produce.
     pub artifacts: Vec<String>,
+    /// Caller manifest key echoed on the task's result entry (v1.1.1 queued fan-out).
+    pub key: Option<String>,
+    /// Delivery group used by fail-fast grouping.
+    pub group: Option<String>,
     images: Vec<String>,
     isolation: Option<ChildSession>,
     progress: ProgressSink,
@@ -135,6 +139,8 @@ impl TaskSpec {
             toolsets: ToolsetScope::InheritParent,
             timeout: None,
             artifacts: Vec::new(),
+            key: None,
+            group: None,
             images: Vec::new(),
             isolation: None,
             progress: ProgressSink::new(),
@@ -172,6 +178,16 @@ impl TaskSpec {
 
     pub fn with_artifacts(mut self, artifacts: Vec<String>) -> Self {
         self.artifacts = artifacts;
+        self
+    }
+
+    pub fn with_key(mut self, key: Option<String>) -> Self {
+        self.key = key;
+        self
+    }
+
+    pub fn with_group(mut self, group: Option<String>) -> Self {
+        self.group = group;
         self
     }
 
@@ -453,6 +469,15 @@ pub struct TaskReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub usage: TaskUsage,
+    /// Caller manifest key echoed on the model-facing result entry.
+    #[serde(skip)]
+    pub key: Option<String>,
+    /// True when the child never started (queued work stopped by fail-fast or cost ceiling).
+    #[serde(skip)]
+    pub not_started: bool,
+    /// Task index whose fail-fast failure stopped this child.
+    #[serde(skip)]
+    pub cancel_requested_by: Option<usize>,
 }
 
 // ── Live control plane (delegate_task action=list/steer/stop/continue) ──────
@@ -1048,15 +1073,27 @@ pub fn control_delegate_action(
 
 /// Convert one scheduler report into the model-facing per-task result entry.
 pub fn report_result_entry(index: usize, report: &TaskReport, duration_seconds: f64) -> Value {
-    serde_json::json!({
-        "task_index": index,
-        "subagent_id": report.id,
-        "status": report.status.as_str(),
-        "summary": report.summary,
-        "artifacts": report.artifacts,
-        "error": report.error,
-        "duration_seconds": duration_seconds,
-    })
+    let mut map = Map::new();
+    map.insert("task_index".into(), serde_json::json!(index));
+    map.insert("subagent_id".into(), serde_json::json!(report.id));
+    map.insert("status".into(), serde_json::json!(report.status.as_str()));
+    map.insert("summary".into(), serde_json::json!(report.summary));
+    map.insert("artifacts".into(), serde_json::json!(report.artifacts));
+    map.insert("error".into(), serde_json::json!(report.error));
+    map.insert(
+        "duration_seconds".into(),
+        serde_json::json!(duration_seconds),
+    );
+    if let Some(key) = &report.key {
+        map.insert("key".into(), serde_json::json!(key));
+    }
+    if report.not_started {
+        map.insert("not_started".into(), serde_json::json!(true));
+    }
+    if let Some(by) = report.cancel_requested_by {
+        map.insert("cancel_requested_by".into(), serde_json::json!(by));
+    }
+    Value::Object(map)
 }
 
 /// Validation and executor failures.
@@ -1541,6 +1578,7 @@ pub struct DelegateScheduler {
     cancellation: CancelHandle,
     run_lock: Mutex<()>,
     control_registry: bool,
+    cost_cap: Option<f64>,
 }
 
 impl DelegateScheduler {
@@ -1561,6 +1599,7 @@ impl DelegateScheduler {
             cancellation: CancelHandle::default(),
             run_lock: Mutex::new(()),
             control_registry: false,
+            cost_cap: None,
         })
     }
 
@@ -1569,6 +1608,12 @@ impl DelegateScheduler {
     /// this scheduler's children.
     pub fn with_control_registry(mut self) -> Self {
         self.control_registry = true;
+        self
+    }
+
+    /// Spend ceiling for queued starts (delegation.max_cost_usd_per_call).
+    pub fn with_cost_cap(mut self, cost_cap: Option<f64>) -> Self {
+        self.cost_cap = cost_cap.filter(|cap| cap.is_finite() && *cap > 0.0);
         self
     }
 
@@ -1588,6 +1633,16 @@ impl DelegateScheduler {
     /// return `Err` before any child starts; per-child failures are reported
     /// in the returned vector. Reports are ordered by task index.
     pub fn run(&self, tasks: Vec<TaskSpec>) -> Result<Vec<TaskReport>, DelegateError> {
+        self.run_waved(tasks, false).map(|(reports, _)| reports)
+    }
+
+    /// Run a batch with v1.1.1 rolling-window controls (queued fan-out, spend ceiling, fail-fast groups).
+    /// Returns the reports plus the fail-fast trigger JSON when a failure cancelled its group.
+    pub fn run_waved(
+        &self,
+        tasks: Vec<TaskSpec>,
+        fail_fast: bool,
+    ) -> Result<(Vec<TaskReport>, Option<Value>), DelegateError> {
         let _run = lock(&self.run_lock);
         let prepared = self.validate_and_prepare(tasks)?;
         if self.control_registry {
@@ -1600,6 +1655,15 @@ impl DelegateScheduler {
             .iter()
             .map(|prepared| prepared.spec.id.clone())
             .collect();
+        let task_keys: Vec<Option<String>> = prepared
+            .iter()
+            .map(|prepared| prepared.spec.key.clone())
+            .collect();
+        let mut wave = WaveState {
+            fail_fast,
+            cost_cap: self.cost_cap,
+            ..WaveState::default()
+        };
         let mut queue: VecDeque<PreparedTask> = prepared.into();
         let mut active: BTreeMap<usize, ActiveTask> = BTreeMap::new();
         let mut handles: BTreeMap<usize, thread::JoinHandle<()>> = BTreeMap::new();
@@ -1614,14 +1678,29 @@ impl DelegateScheduler {
                 &mut reports,
                 &self.cancellation,
                 self.control_registry,
+                &mut wave,
             );
 
             while active.len() < self.limits.max_concurrency {
                 let Some(item) = queue.pop_front() else {
                     break;
                 };
+                if let Some(reason) = wave.skip_reason() {
+                    reports[item.index] = Some(not_started_report(
+                        &item.spec.id,
+                        reason,
+                        item.spec.key.clone(),
+                    ));
+                    if self.control_registry {
+                        abandon_live_subagent(&item.spec.id);
+                    }
+                    self.cancellation.unregister(&item.spec.id);
+                    continue;
+                }
                 if item.cancel.is_cancelled() {
-                    reports[item.index] = Some(cancelled_before_start(&item.spec.id));
+                    let mut report = cancelled_before_start(&item.spec.id);
+                    report.key = item.spec.key.clone();
+                    reports[item.index] = Some(report);
                     if self.control_registry {
                         abandon_live_subagent(&item.spec.id);
                     }
@@ -1637,6 +1716,8 @@ impl DelegateScheduler {
                 } = item;
                 let id = spec.id.clone();
                 let progress = spec.progress().clone();
+                let key = spec.key.clone();
+                let goal = spec.goal.clone();
                 let executor = Arc::clone(&self.executor);
                 let sender = sender.clone();
                 let worker_cancel = cancel.clone();
@@ -1668,11 +1749,16 @@ impl DelegateScheduler {
                                 timeout,
                                 stop: None,
                                 stop_at: None,
+                                key,
+                                goal,
                             },
                         );
                     }
                     Err(error) => {
-                        reports[index] = Some(worker_start_failure(&id, &error));
+                        let mut report = worker_start_failure(&id, &error);
+                        report.key = key;
+                        wave.charge(index, &report);
+                        reports[index] = Some(report);
                         if self.control_registry {
                             abandon_live_subagent(&id);
                         }
@@ -1694,6 +1780,9 @@ impl DelegateScheduler {
                         artifacts: Vec::new(),
                         error: Some("scheduler produced no result for this task".into()),
                         usage: TaskUsage::default(),
+                        key: task_keys[index].clone(),
+                        not_started: false,
+                        cancel_requested_by: None,
                     });
                 }
                 break;
@@ -1707,6 +1796,7 @@ impl DelegateScheduler {
                     &mut reports,
                     &self.cancellation,
                     self.control_registry,
+                    &mut wave,
                 ),
                 Err(_) => {}
             }
@@ -1717,19 +1807,22 @@ impl DelegateScheduler {
                 &mut reports,
                 &self.cancellation,
                 self.control_registry,
+                &mut wave,
             );
             sweep_stops(
                 &mut active,
                 &mut reports,
                 &self.cancellation,
                 self.control_registry,
+                &mut wave,
             );
         }
 
-        Ok(reports
+        let reports = reports
             .into_iter()
             .map(|report| report.expect("every report slot is filled before returning"))
-            .collect())
+            .collect();
+        Ok((reports, wave.trigger.as_ref().map(WaveTrigger::to_json)))
     }
 
     fn resume_child_session(&self, spec: &TaskSpec) -> Option<ChildSession> {
@@ -1906,6 +1999,81 @@ struct ActiveTask {
     timeout: Duration,
     stop: Option<StopReason>,
     stop_at: Option<Instant>,
+    key: Option<String>,
+    goal: String,
+}
+
+#[derive(Debug, Clone)]
+struct WaveTrigger {
+    task_index: usize,
+    status: String,
+    key: Option<String>,
+    goal: String,
+}
+
+impl WaveTrigger {
+    fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        map.insert(
+            "trigger_task_index".into(),
+            serde_json::json!(self.task_index),
+        );
+        map.insert("trigger_status".into(), serde_json::json!(self.status));
+        if let Some(key) = &self.key {
+            map.insert("trigger_key".into(), serde_json::json!(key));
+        }
+        map.insert(
+            "trigger_goal".into(),
+            serde_json::json!(self.goal.chars().take(120).collect::<String>()),
+        );
+        Value::Object(map)
+    }
+}
+
+#[derive(Debug, Default)]
+struct WaveState {
+    fail_fast: bool,
+    cost_cap: Option<f64>,
+    spent_micros: i64,
+    charged: BTreeMap<usize, i64>,
+    trigger: Option<WaveTrigger>,
+    stop_requested_by: BTreeMap<usize, usize>,
+}
+
+impl WaveState {
+    fn charge(&mut self, index: usize, report: &TaskReport) {
+        let micros = report
+            .usage
+            .cost_usd
+            .map(|cost| (cost * 1_000_000.0).round() as i64)
+            .unwrap_or(0)
+            .max(0);
+        let paid = self.charged.get(&index).copied().unwrap_or(0);
+        if micros > paid {
+            self.spent_micros += micros - paid;
+            self.charged.insert(index, micros);
+        }
+    }
+
+    fn skip_reason(&self) -> Option<String> {
+        if let Some(trigger) = &self.trigger {
+            if self.fail_fast {
+                return Some(format!(
+                    "Not started: task {} in this group failed and the call set fail_fast, so the rest of the group was cancelled.",
+                    trigger.task_index + 1
+                ));
+            }
+        }
+        if let Some(cap) = self.cost_cap {
+            if (self.spent_micros as f64) >= (cap * 1_000_000.0).round() {
+                return Some(format!(
+                    "Not started: this call's finished subagents spent ${:.2}, which reached delegation.max_cost_usd_per_call (${cap:.2}).",
+                    self.spent_micros as f64 / 1_000_000.0
+                ));
+            }
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1949,6 +2117,7 @@ fn drain_completions(
     reports: &mut [Option<TaskReport>],
     cancellation: &CancelHandle,
     track_live: bool,
+    wave: &mut WaveState,
 ) {
     while let Ok(completion) = receiver.try_recv() {
         finish_completion(
@@ -1958,6 +2127,7 @@ fn drain_completions(
             reports,
             cancellation,
             track_live,
+            wave,
         );
     }
 }
@@ -1969,6 +2139,7 @@ fn finish_completion(
     reports: &mut [Option<TaskReport>],
     cancellation: &CancelHandle,
     track_live: bool,
+    wave: &mut WaveState,
 ) {
     let index = completion.index;
     let Some(task) = active.remove(&index) else {
@@ -1990,13 +2161,14 @@ fn finish_completion(
         }
     });
 
-    let report = match stop {
+    let mut report = match stop {
         Some(stop) => stopped_report(&task, stop, completion.result),
         None => match completion.result {
             Ok(outcome) => completed_report(&task.id, outcome),
             Err(error) => errored_report(&task.id, error, &task.progress),
         },
     };
+    apply_wave_finish(index, &task, &mut report, active, wave);
 
     cancellation.unregister(&task.id);
     if track_live {
@@ -2008,11 +2180,45 @@ fn finish_completion(
     }
 }
 
+fn apply_wave_finish(
+    index: usize,
+    task: &ActiveTask,
+    report: &mut TaskReport,
+    active: &mut BTreeMap<usize, ActiveTask>,
+    wave: &mut WaveState,
+) {
+    report.key = task.key.clone();
+    wave.charge(index, report);
+    if let Some(by) = wave.stop_requested_by.get(&index).copied() {
+        report.cancel_requested_by = Some(by);
+        return;
+    }
+    let failure = matches!(report.status, TaskStatus::Failed | TaskStatus::TimedOut);
+    if wave.fail_fast && wave.trigger.is_none() && failure {
+        wave.trigger = Some(WaveTrigger {
+            task_index: index,
+            status: report.status.as_str().to_owned(),
+            key: task.key.clone(),
+            goal: task.goal.clone(),
+        });
+        for (sibling_index, sibling) in active.iter_mut() {
+            if *sibling_index == index || sibling.stop.is_some() {
+                continue;
+            }
+            sibling.cancel.cancel();
+            sibling.stop = Some(StopReason::Cancelled);
+            sibling.stop_at = Some(Instant::now());
+            wave.stop_requested_by.insert(*sibling_index, index);
+        }
+    }
+}
+
 fn sweep_stops(
     active: &mut BTreeMap<usize, ActiveTask>,
     reports: &mut [Option<TaskReport>],
     cancellation: &CancelHandle,
     track_live: bool,
+    wave: &mut WaveState,
 ) {
     let now = Instant::now();
     let mut expired: Vec<(usize, StopReason)> = Vec::new();
@@ -2038,11 +2244,13 @@ fn sweep_stops(
         let Some(task) = active.remove(&index) else {
             continue;
         };
-        reports[index] = Some(stopped_report(
-            &task,
-            stop,
-            Err(DelegateError::Cancelled(String::new())),
-        ));
+        let mut report = stopped_report(&task, stop, Err(DelegateError::Cancelled(String::new())));
+        report.key = task.key.clone();
+        wave.charge(index, &report);
+        if let Some(by) = wave.stop_requested_by.get(&index).copied() {
+            report.cancel_requested_by = Some(by);
+        }
+        reports[index] = Some(report);
         cancellation.unregister(&task.id);
         if track_live {
             let summary = reports[index]
@@ -2070,6 +2278,9 @@ fn completed_report(id: &str, outcome: TaskOutcome) -> TaskReport {
             artifacts: lenient_artifacts(artifacts),
             error: Some("subagent returned no summary".into()),
             usage,
+            key: None,
+            not_started: false,
+            cancel_requested_by: None,
         };
     }
     match normalize_artifacts(artifacts) {
@@ -2080,6 +2291,9 @@ fn completed_report(id: &str, outcome: TaskOutcome) -> TaskReport {
             artifacts,
             error: None,
             usage,
+            key: None,
+            not_started: false,
+            cancel_requested_by: None,
         },
         Err(message) => TaskReport {
             id: id.to_owned(),
@@ -2088,6 +2302,9 @@ fn completed_report(id: &str, outcome: TaskOutcome) -> TaskReport {
             artifacts: Vec::new(),
             error: Some(message),
             usage,
+            key: None,
+            not_started: false,
+            cancel_requested_by: None,
         },
     }
 }
@@ -2105,6 +2322,9 @@ fn errored_report(id: &str, error: DelegateError, progress: &ProgressSink) -> Ta
         artifacts: lenient_artifacts(partial.artifacts),
         error: Some(message),
         usage: partial.usage,
+        key: None,
+        not_started: false,
+        cancel_requested_by: None,
     }
 }
 
@@ -2154,6 +2374,9 @@ fn stopped_report(
         artifacts,
         error: Some(error),
         usage,
+        key: None,
+        not_started: false,
+        cancel_requested_by: None,
     }
 }
 
@@ -2165,6 +2388,23 @@ fn cancelled_before_start(id: &str) -> TaskReport {
         artifacts: Vec::new(),
         error: Some("subagent cancelled before it started".into()),
         usage: TaskUsage::default(),
+        key: None,
+        not_started: false,
+        cancel_requested_by: None,
+    }
+}
+
+fn not_started_report(id: &str, reason: String, key: Option<String>) -> TaskReport {
+    TaskReport {
+        id: id.to_owned(),
+        status: TaskStatus::Cancelled,
+        summary: String::new(),
+        artifacts: Vec::new(),
+        error: Some(reason),
+        usage: TaskUsage::default(),
+        key,
+        not_started: true,
+        cancel_requested_by: None,
     }
 }
 
@@ -2176,6 +2416,9 @@ fn worker_start_failure(id: &str, error: &std::io::Error) -> TaskReport {
         artifacts: Vec::new(),
         error: Some(format!("failed to start subagent worker: {error}")),
         usage: TaskUsage::default(),
+        key: None,
+        not_started: false,
+        cancel_requested_by: None,
     }
 }
 

@@ -86,6 +86,21 @@ const { desktop, calls } = loadBridge(async (cmd, args) => {
       return { ok: true, seq: 1 }
     case 'hermes:ssh:probe':
       return { ok: true, reachable: true, flavor: payload.sshRemoteFlavor || 'auto', message: 'hermex target found', version: '1.1.0', home: '/home/u/.hermex' }
+    case 'hermes:remote:api':
+      if (payload.path === '/api/hermes/update/check') {
+        throw new Error('official Hermes remote update check must never reach the remote backend')
+      }
+      if (payload.path === '/api/model/options?explicit_only=1') {
+        return {
+          hermesIpc: 'ok',
+          value: {
+            model: 'z-ai/glm-5.3',
+            provider: 'nous',
+            providers: [{ slug: 'nous', name: 'Nous Portal', models: ['z-ai/glm-5.3'], total_models: 1 }]
+          }
+        }
+      }
+      return { hermesIpc: 'ok', value: {} }
     case 'hermes:log-error':
       return null
     default:
@@ -132,6 +147,17 @@ const sshTest = await desktop.connections.test(sshSaved.connection.id)
 assert.equal(sshTest.ok, true)
 assert.equal(sshTest.flavor, 'hermex')
 assert.ok(calls.includes('hermes:ssh:probe'), 'SSH connection test should probe through hermes:ssh:probe')
+
+// Local Nous is removed, but a remote Hermes instance keeps its own Nous Portal models/auth over the tunnel.
+const remoteOptions = await desktop.api({ path: '/api/model/options?explicit_only=1', method: 'GET', connectionId: sshSaved.connection.id, profile: 'default' })
+assert.equal(remoteOptions.provider, 'nous')
+assert.equal(remoteOptions.model, 'z-ai/glm-5.3')
+assert.equal(remoteOptions.providers[0].slug, 'nous')
+
+// Official Hermes backend update checks are intercepted for remote connections (never forwarded).
+const remoteUpdate = await desktop.api({ path: '/api/hermes/update/check', method: 'GET', connectionId: sshSaved.connection.id, profile: 'default' })
+assert.equal(remoteUpdate.update_available, false)
+assert.match(remoteUpdate.message, /disabled in Hermex/i)
 
 const saved = await desktop.connections.save({ name: 'Probe', kind: 'ssh', host: 'example' })
 assert.equal(saved.ok, true)

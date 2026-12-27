@@ -1075,7 +1075,7 @@ fn operational_preflights_are_local_deterministic_and_profile_scoped() {
     assert_eq!(report["checks"]["config"]["status"], "missing");
     assert_eq!(report["checks"]["redaction"]["credentials_read"], false);
     assert_eq!(report["checks"]["packaging"]["status"], "ready");
-    assert_eq!(report["release"]["version"], "1.1.0");
+    assert_eq!(report["release"]["version"], "1.1.1");
     assert_eq!(report["release"]["date"], "2026.9.24");
     assert_eq!(
         report["release"]["upstream_commit"],

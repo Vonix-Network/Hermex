@@ -3239,40 +3239,10 @@ pub enum PortalCommand {
     Tools,
 }
 
+#[allow(dead_code)]
 fn portal_auth_state(home: &ProfileHome) -> (bool, bool, String, String) {
-    let auth =
-        crate::web_common::read_json_file(&home.home.join("auth.json")).unwrap_or(Value::Null);
-    let providers = auth.get("providers").and_then(Value::as_object);
-    let nous = providers.and_then(|map| map.get("nous"));
-    let pool_has_nous = auth
-        .get("credential_pool")
-        .and_then(Value::as_object)
-        .and_then(|pool| pool.get("nous"))
-        .and_then(Value::as_array)
-        .is_some_and(|entries| !entries.is_empty());
-    let logged_in = nous.is_some_and(|value| {
-        value.is_object()
-            && (value.get("access_token").is_some()
-                || value.get("api_key").is_some()
-                || value.get("refresh_token").is_some()
-                || value.get("token").is_some()
-                || value.get("email").is_some())
-    }) || pool_has_nous;
-    let free_tier = nous
-        .and_then(|value| value.get("free_tier"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let portal_base = nous
-        .and_then(|value| value.get("portal_base_url"))
-        .and_then(Value::as_str)
-        .unwrap_or("https://portal.nousresearch.com")
-        .to_owned();
-    let inference_base = nous
-        .and_then(|value| value.get("inference_base_url"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    (logged_in, free_tier, portal_base, inference_base)
+    let _ = home;
+    (false, false, String::new(), String::new())
 }
 
 pub fn portal_command(
@@ -3280,139 +3250,8 @@ pub fn portal_command(
     ignore_user_config: bool,
     args: PortalArgs,
 ) -> Result<String, AppError> {
-    const SUBSCRIPTION_URL: &str = "https://portal.nousresearch.com/manage-subscription";
-    const DOCS_URL: &str =
-        "https://hermes-agent.nousresearch.com/docs/user-guide/features/tool-gateway";
-    let catalog = [
-        ("web", "Web search & extract", "Nous-managed"),
-        ("image_gen", "Image generation", "FAL"),
-        ("tts", "Text-to-speech", "OpenAI TTS"),
-        ("browser", "Browser automation", "Browser Use"),
-        ("modal", "Cloud terminal", "Modal"),
-    ];
-    match args.command.unwrap_or(PortalCommand::Login) {
-        PortalCommand::Login => {
-            let login = super::auth::auth_command(
-                home,
-                super::auth::AuthArgs {
-                    command: super::auth::AuthCommand::Add {
-                        provider: "nous".to_owned(),
-                        auth_type: Some("oauth".to_owned()),
-                        label: None,
-                        priority: None,
-                        api_key: None,
-                        portal_url: None,
-                        inference_url: None,
-                        client_id: None,
-                        scope: None,
-                        no_browser: false,
-                        browser: false,
-                        force_consent: false,
-                        timeout: None,
-                        insecure: false,
-                        ca_bundle: None,
-                    },
-                },
-            )?;
-            Ok(format!(
-                "{login}\nNous Portal is ready. Select a model with `hermex model set <provider>/<model>` or `hermex model`.\n"
-            ))
-        }
-        PortalCommand::Info => {
-            let (logged_in, free_tier, portal_base, inference_base) = portal_auth_state(home);
-            let config_value =
-                config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
-            let provider = config::get(&config_value, "model.provider")
-                .and_then(serde_yaml::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            let mut output = String::new();
-            output.push_str("\n  Nous Portal\n  ───────────\n");
-            if free_tier {
-                output.push_str("  Auth:    free tier guest\n");
-                if !inference_base.is_empty() {
-                    output.push_str(&format!("  API:     {inference_base}\n"));
-                }
-            } else if logged_in {
-                output.push_str("  Auth:    ✓ logged in\n");
-                output.push_str(&format!("  Portal:  {portal_base}\n"));
-                if !inference_base.is_empty() {
-                    output.push_str(&format!("  API:     {inference_base}\n"));
-                }
-            } else {
-                output.push_str("  Auth:    not logged in\n");
-                output.push_str(&format!("  Sign up: {SUBSCRIPTION_URL}\n"));
-                output.push_str("  Login:   hermex portal\n");
-            }
-            if provider == "nous" {
-                output.push_str("  Model:   ✓ using Nous as inference provider\n");
-            } else if !provider.is_empty() {
-                output.push_str(&format!(
-                    "  Model:   currently {provider} (switch with `hermex model`)\n"
-                ));
-            }
-            output.push_str("\n  Tool Gateway\n  ────────────\n");
-            for (_, label, _) in catalog {
-                let state = if logged_in {
-                    "via Nous Portal"
-                } else {
-                    "not configured"
-                };
-                output.push_str(&format!("  {label:<22} {state}\n"));
-            }
-            if !logged_in {
-                output.push_str(&format!("\n  Docs: {DOCS_URL}\n"));
-            }
-            Ok(output)
-        }
-        PortalCommand::Open => {
-            println!("Opening {SUBSCRIPTION_URL}");
-            let opened = if cfg!(windows) {
-                std::process::Command::new("cmd")
-                    .args(["/C", "start", "", SUBSCRIPTION_URL])
-                    .status()
-                    .is_ok()
-            } else if cfg!(target_os = "macos") {
-                std::process::Command::new("open")
-                    .arg(SUBSCRIPTION_URL)
-                    .status()
-                    .is_ok()
-            } else {
-                std::process::Command::new("xdg-open")
-                    .arg(SUBSCRIPTION_URL)
-                    .status()
-                    .is_ok()
-            };
-            if opened {
-                Ok(String::new())
-            } else {
-                Err(AppError::InvalidInput(
-                    "Could not launch a browser. Visit the URL above manually.".into(),
-                ))
-            }
-        }
-        PortalCommand::Tools => {
-            let (logged_in, _, _, _) = portal_auth_state(home);
-            let mut output = String::from("\n  Tool Gateway catalog\n  ────────────────────\n");
-            if !logged_in {
-                output
-                    .push_str("  Not logged into Nous Portal — sign in with `hermex portal`.\n\n");
-            }
-            for (_, label, partner) in catalog {
-                let state = if logged_in {
-                    "✓ via Nous Portal"
-                } else {
-                    "not configured"
-                };
-                output.push_str(&format!("  {label:<22} partner: {partner:<14} {state}\n"));
-            }
-            output.push_str(&format!(
-                "\n  Manage your subscription: {SUBSCRIPTION_URL}\n  Docs: {DOCS_URL}\n"
-            ));
-            Ok(output)
-        }
-    }
+    let _ = (home, ignore_user_config, args);
+    Ok("Hermex Router is coming soon and is not available yet.\nLocal Nous Portal support has been removed; connect to a remote Hermes instance that owns Nous Portal auth and models.\n".to_owned())
 }
 
 // ── Slack manifest ────────────────────────────────────────────────────────────

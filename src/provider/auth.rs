@@ -1107,9 +1107,6 @@ fn response_json(response: &HttpResponse) -> Result<serde_json::Value, OAuthErro
 
 // ── Device flow ───────────────────────────────────────────────────────────────
 
-pub const DEFAULT_NOUS_PORTAL_URL: &str = "https://portal.nousresearch.com";
-pub const NOUS_CLIENT_ID: &str = "hermes-cli";
-pub const NOUS_SCOPE: &str = "inference:invoke";
 pub const XAI_OAUTH_DEVICE_CODE_URL: &str = "https://auth.x.ai/oauth2/device/code";
 pub const XAI_OAUTH_TOKEN_URL: &str = "https://auth.x.ai/oauth2/token";
 pub const XAI_OAUTH_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
@@ -1149,17 +1146,6 @@ impl DeviceFlowConfig {
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
         self.request_timeout = timeout;
         self
-    }
-
-    /// Nous Portal device endpoints under `portal_base_url` (`auth_nous.py`).
-    pub fn nous(portal_base_url: impl Into<String>) -> Self {
-        let portal = portal_base_url.into().trim_end_matches('/').to_owned();
-        Self::new(
-            format!("{portal}/api/oauth/device/code"),
-            format!("{portal}/api/oauth/token"),
-            NOUS_CLIENT_ID,
-        )
-        .with_scope(NOUS_SCOPE)
     }
 
     /// xAI's RFC 8628 device endpoint pair (`auth_xai.py`).
@@ -2040,7 +2026,6 @@ pub fn ensure_fresh_tokens(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderFamily {
     Codex,
-    Nous,
     Xai,
     Qwen,
     Minimax,
@@ -2051,9 +2036,8 @@ pub enum ProviderFamily {
 }
 
 impl ProviderFamily {
-    pub const ALL: [ProviderFamily; 9] = [
+    pub const ALL: [ProviderFamily; 8] = [
         ProviderFamily::Codex,
-        ProviderFamily::Nous,
         ProviderFamily::Xai,
         ProviderFamily::Qwen,
         ProviderFamily::Minimax,
@@ -2070,7 +2054,6 @@ impl ProviderFamily {
     pub fn from_id(provider: &str) -> Option<Self> {
         match provider.trim().to_ascii_lowercase().as_str() {
             "openai-codex" | "codex" => Some(Self::Codex),
-            "nous" | "nous-portal" => Some(Self::Nous),
             "xai-oauth" | "xai" => Some(Self::Xai),
             "qwen-oauth" | "qwen" => Some(Self::Qwen),
             "minimax-oauth" | "minimax" => Some(Self::Minimax),
@@ -2085,7 +2068,6 @@ impl ProviderFamily {
     pub fn id(self) -> &'static str {
         match self {
             Self::Codex => "openai-codex",
-            Self::Nous => "nous",
             Self::Xai => "xai-oauth",
             Self::Qwen => "qwen-oauth",
             Self::Minimax => "minimax-oauth",
@@ -2099,7 +2081,6 @@ impl ProviderFamily {
     pub fn label(self) -> &'static str {
         match self {
             Self::Codex => "OpenAI Codex",
-            Self::Nous => "Nous Portal",
             Self::Xai => "xAI Grok OAuth",
             Self::Qwen => "Qwen OAuth",
             Self::Minimax => "MiniMax OAuth",
@@ -2113,7 +2094,7 @@ impl ProviderFamily {
     /// Credential env vars in declared priority order.
     pub fn env_vars(self) -> &'static [&'static str] {
         match self {
-            Self::Codex | Self::Nous | Self::Qwen => &[],
+            Self::Codex | Self::Qwen => &[],
             Self::Xai => &["XAI_API_KEY"],
             Self::Minimax => &["MINIMAX_API_KEY"],
             Self::Zai => &["GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"],
@@ -2127,7 +2108,6 @@ impl ProviderFamily {
     pub fn auth_store_keys(self) -> &'static [&'static str] {
         match self {
             Self::Codex => &["openai-codex"],
-            Self::Nous => &["nous"],
             Self::Xai => &["xai-oauth", "xai"],
             Self::Qwen => &["qwen-oauth", "qwen"],
             Self::Minimax => &["minimax-oauth", "minimax"],
@@ -2149,7 +2129,6 @@ impl ProviderFamily {
         matches!(
             self,
             Self::Codex
-                | Self::Nous
                 | Self::Xai
                 | Self::Qwen
                 | Self::Minimax
@@ -2162,7 +2141,6 @@ impl ProviderFamily {
     pub fn login_command(self) -> &'static str {
         match self {
             Self::Codex => "hermes auth add openai-codex --type oauth",
-            Self::Nous => "hermes portal",
             Self::Xai => "hermes auth add xai-oauth --type oauth",
             Self::Qwen => "hermes model",
             Self::Minimax => "hermes auth add minimax-oauth --type oauth",
@@ -2189,6 +2167,9 @@ pub struct ProviderCredentialRequest<'a> {
 pub fn resolve_provider_credential(
     request: &ProviderCredentialRequest<'_>,
 ) -> Result<ResolvedCredential, AuthError> {
+    if let Some(message) = crate::provider::runtime::removed_provider_message(request.provider) {
+        return Err(AuthError::new(message));
+    }
     let family = ProviderFamily::from_id(request.provider).ok_or_else(|| {
         AuthError::new(format!(
             "unsupported provider '{}'; expected one of: {}",
@@ -2309,9 +2290,6 @@ fn provider_missing_error(family: ProviderFamily, provider: &str) -> AuthError {
     match family {
         ProviderFamily::Codex => AuthError::new(format!(
             "No Codex credentials stored. Run `{login}` to authenticate."
-        )),
-        ProviderFamily::Nous => AuthError::new(format!(
-            "Hermes is not logged into Nous Portal. Run `{login}` to authenticate."
         )),
         ProviderFamily::Xai => AuthError::new(format!(
             "No xAI OAuth credentials stored. Run `{login}`, or set `XAI_API_KEY` and select the `xai` provider."

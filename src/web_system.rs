@@ -2,6 +2,7 @@
 //! gateway-connections registry and delegation routing.
 
 use crate::home::ProfileHome;
+use crate::machines::probe_ssh_machine;
 use crate::plugins::{discover_plugins, PluginDiscoveryRoot, PluginLifecycle, PluginScope};
 use crate::web_common::{
     config_file, config_set, detail, json_body, profile_for, random_hex, read_json_file,
@@ -11,7 +12,7 @@ use crate::web_server::{Request, Response};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::Duration;
 
 pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     let path = request.path.as_str();
@@ -921,39 +922,206 @@ fn gateway_connections(request: &Request, home: &ProfileHome, rest: &str) -> Res
                 Some("oauth") => {
                     gateway_connection_oauth(request, home, &id, parts.get(2).copied())
                 }
-                Some("test") => {
-                    if let Err(response) = require_method(request, &["POST"]) {
-                        return response;
-                    }
-                    let registry = read_registry(home);
-                    let entry = registry
-                        .get("connections")
-                        .and_then(Value::as_array)
-                        .and_then(|entries| {
-                            entries
-                                .iter()
-                                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
-                        });
-                    let Some(entry) = entry else {
-                        return detail(404, format!("No connection with id \"{id}\"."));
-                    };
-                    let kind = entry
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .unwrap_or("remote");
-                    if kind == "local" {
-                        return Response::json(
-                            200,
-                            &json!({"ok": true, "reachable": true, "detail": "Local gateway"}),
-                        );
-                    }
-                    detail(
-                        502,
-                        "Connection probe failed: this connection could not be reached.",
-                    )
-                }
+                Some("test") => gateway_connection_test(request, home, &id),
                 Some(_) => detail(404, "not found"),
             }
+        }
+    }
+}
+
+fn plain_connection_token(entry: &Value) -> String {
+    match entry.get("token") {
+        Some(Value::String(value)) => value.clone(),
+        Some(Value::Object(map)) => map
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn gateway_connection_test(request: &Request, home: &ProfileHome, id: &str) -> Response {
+    if let Err(response) = require_method(request, &["POST"]) {
+        return response;
+    }
+    let registry = read_registry(home);
+    let entry = registry
+        .get("connections")
+        .and_then(Value::as_array)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+        })
+        .cloned();
+    let Some(entry) = entry else {
+        return detail(404, format!("No connection with id \"{id}\"."));
+    };
+    let kind = entry
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("remote");
+    match kind {
+        "local" => Response::json(
+            200,
+            &json!({
+                "ok": true,
+                "reachable": true,
+                "baseUrl": Value::Null,
+                "version": env!("CARGO_PKG_VERSION"),
+            }),
+        ),
+        "ssh" => {
+            let probe = probe_ssh_machine(&entry, 8);
+            let value = probe.value;
+            if value.get("ok").and_then(Value::as_bool) != Some(true) {
+                let message = value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("SSH probe failed")
+                    .to_owned();
+                let error_kind = value
+                    .get("error_kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned();
+                return Response::json(
+                    502,
+                    &json!({"detail": {"message": message, "kind": error_kind}}),
+                );
+            }
+            if value.get("gateway_online").and_then(Value::as_bool) != Some(true) {
+                let state = value
+                    .get("gateway_state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned();
+                return Response::json(
+                    502,
+                    &json!({
+                        "detail": {
+                            "message": format!(
+                                "SSH host is reachable, but the Hermes gateway is offline (state: {state})."
+                            ),
+                            "kind": "gateway-offline",
+                        }
+                    }),
+                );
+            }
+            Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "reachable": true,
+                    "baseUrl": value["target"].as_str().unwrap_or(""),
+                    "version": Value::Null,
+                    "hostname": value.get("hostname").cloned().unwrap_or(Value::Null),
+                    "gatewayOnline": true,
+                    "gatewayState": value.get("gateway_state").cloned().unwrap_or(Value::Null),
+                    "gatewayHealthUrl": value.get("gateway_health_url").cloned().unwrap_or(Value::Null),
+                }),
+            )
+        }
+        _ => {
+            let base_url = entry
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches('/')
+                .to_owned();
+            if base_url.is_empty() {
+                return detail(400, "This connection has no gateway address.");
+            }
+            let auth_mode = entry
+                .get("authMode")
+                .and_then(Value::as_str)
+                .unwrap_or("token");
+            let mut headers: Vec<(String, String)> = Vec::new();
+            if let Some(extra) = entry.get("headers").and_then(Value::as_object) {
+                for (name, value) in extra {
+                    if let Some(value) = value.as_str() {
+                        headers.push((name.clone(), value.to_owned()));
+                    }
+                }
+            }
+            if auth_mode == "oauth" {
+                let token = entry
+                    .get("accessToken")
+                    .or_else(|| entry.get("oauthAccessToken"))
+                    .or_else(|| entry.pointer("/tokens/accessToken"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if token.is_empty() {
+                    return detail(
+                        400,
+                        "This connection is not signed in. Sign in to it first.",
+                    );
+                }
+                headers.push(("Authorization".into(), format!("Bearer {token}")));
+            } else {
+                let token = plain_connection_token(&entry);
+                if token.trim().is_empty() {
+                    return detail(
+                        400,
+                        "This connection has no saved session token. Edit the connection and paste one.",
+                    );
+                }
+                headers.push(("X-Hermes-Session-Token".into(), token));
+            }
+            let header_refs: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            let url = format!("{base_url}/api/status");
+            let response = match crate::web_http::request_json(
+                "GET",
+                &url,
+                &header_refs,
+                None,
+                Duration::from_secs(8),
+                1_048_576,
+            ) {
+                Ok(response) => response,
+                Err(error) => {
+                    return detail(502, format!("Could not reach the gateway: {error}"));
+                }
+            };
+            if response.status == 401 || response.status == 403 {
+                return detail(
+                    502,
+                    format!(
+                        "The gateway refused the saved credential (HTTP {}).",
+                        response.status
+                    ),
+                );
+            }
+            if response.status >= 400 {
+                return detail(
+                    502,
+                    format!("The gateway answered HTTP {}.", response.status),
+                );
+            }
+            let body = response.json().unwrap_or_else(|_| json!({}));
+            let version = body
+                .get("version")
+                .or_else(|| body.get("displayVersion"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "reachable": true,
+                    "baseUrl": base_url,
+                    "version": version,
+                    "gatewayRunning": body.get("gateway_running").cloned().unwrap_or(Value::Null),
+                    "gatewayState": body.get("gateway_state").cloned().unwrap_or(Value::Null),
+                }),
+            )
         }
     }
 }

@@ -1,18 +1,23 @@
 //! SSH remote connection transport for Hermex Desktop.
 //!
-//! A saved SSH connection starts `hermex serve --port 0 --json` on the remote host over
-//! OpenSSH, reads the ephemeral web/gateway ports and access token from the readiness line,
-//! then opens `ssh -N -L` port forwards to the remote loopback ports. Every remote REST
-//! request and WebSocket dial goes through those loopback tunnels; local profiles and
-//! sessions are never returned for a remote-scoped request.
+//! A saved SSH connection starts a headless backend on the remote host over OpenSSH:
+//! - Hermex remotes run `hermex serve --port 0 --json` and print one JSON readiness line;
+//! - upstream Hermes removals (v1.1.1+) run `hermes serve --isolated --port 0` with a
+//!   private `--ssh-session-token-file` and announce `HERMES_BACKEND_READY port=N`.
+//!
+//! The transport then opens `ssh -N -L` port forwards to the remote loopback port(s).
+//! Every remote REST request and WebSocket dial goes through those tunnels; local profiles
+//! and sessions are never returned for a remote-scoped request.
 
 use crate::util::hidden_command;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
-use std::sync::{mpsc, Arc, LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 fn shell_quote(value: &str) -> String {
@@ -39,9 +44,205 @@ fn valid_user(user: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '\\' | '@')))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Protocol {
+    Hermex,
+    Hermes,
+}
+
+impl Protocol {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Hermex => "hermex",
+            Self::Hermes => "hermes",
+        }
+    }
+}
+
+/// Raw TCP WebSocket relay for upstream Hermes serve. The embedded WebView2 page has
+/// origin `http://tauri.localhost`; Hermes' loopback WS gate rejects that non-loopback
+/// web origin even with a valid token. This relay strips the browser Origin header
+/// (no-Origin loopback clients are trusted by Hermes) and forwards the rest verbatim.
+struct WsProxy {
+    port: u16,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl Drop for WsProxy {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+fn start_ws_proxy(upstream_port: u16) -> Result<WsProxy, String> {
+    let listener =
+        TcpListener::bind("127.0.0.1:0").map_err(|error| format!("bind WS proxy: {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("WS proxy address: {error}"))?
+        .port();
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("WS proxy nonblocking: {error}"))?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&shutdown);
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((client, _)) => {
+                    std::thread::spawn(move || proxy_ws_client(client, upstream_port));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(WsProxy { port, shutdown })
+}
+
+fn proxy_ws_client(mut client: TcpStream, upstream_port: u16) {
+    // Accepted sockets inherit the listener's non-blocking flag on Windows.
+    let _ = client.set_nonblocking(false);
+    let _ = client.set_nodelay(true);
+    let _ = client.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = client.set_write_timeout(Some(Duration::from_secs(15)));
+    let mut request = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let read = match client.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(read) => read,
+        };
+        request.extend_from_slice(&buf[..read]);
+        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+            break;
+        }
+        if request.len() > 64 * 1024 {
+            return;
+        }
+    }
+    let header_end = match request
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+    {
+        Some(index) => index + 4,
+        None => return,
+    };
+    let head = String::from_utf8_lossy(&request[..header_end]);
+    let mut lines = head.split("\r\n");
+    let Some(request_line) = lines.next() else {
+        return;
+    };
+    let mut rewritten = String::with_capacity(head.len());
+    rewritten.push_str(request_line);
+    rewritten.push_str("\r\n");
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, _)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("origin") {
+                continue;
+            }
+        }
+        rewritten.push_str(line);
+        rewritten.push_str("\r\n");
+    }
+    rewritten.push_str("\r\n");
+    let mut upstream = match TcpStream::connect(("127.0.0.1", upstream_port)) {
+        Ok(stream) => stream,
+        Err(_) => return,
+    };
+    let _ = upstream.set_nodelay(true);
+    if upstream.write_all(rewritten.as_bytes()).is_err() {
+        return;
+    }
+    if header_end < request.len() && upstream.write_all(&request[header_end..]).is_err() {
+        return;
+    }
+    let _ = client.set_read_timeout(None);
+    let _ = client.set_write_timeout(None);
+    let _ = upstream.set_read_timeout(None);
+    let _ = upstream.set_write_timeout(None);
+    let Ok(mut client_read) = client.try_clone() else {
+        return;
+    };
+    let Ok(mut upstream_write) = upstream.try_clone() else {
+        return;
+    };
+    let reader = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut client_read, &mut upstream_write);
+        let _ = upstream_write.shutdown(Shutdown::Both);
+    });
+    let _ = std::io::copy(&mut upstream, &mut client);
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = upstream.shutdown(Shutdown::Both);
+    let _ = reader.join();
+}
+
+struct TunnelCleanup {
+    destination: String,
+    port: Option<u64>,
+    key_path: String,
+    nonce: String,
+}
+
+impl TunnelCleanup {
+    fn run(self) {
+        let mut command = hidden_command("ssh");
+        command
+            .arg("-T")
+            .arg("-o").arg("BatchMode=yes")
+            .arg("-o").arg("ConnectTimeout=4")
+            .arg("-o").arg("StrictHostKeyChecking=accept-new")
+            .arg("-o").arg("LogLevel=ERROR");
+        if let Some(port) = self.port {
+            if port > 0 && port <= 65535 {
+                command.arg("-p").arg(port.to_string());
+            }
+        }
+        if !self.key_path.is_empty() {
+            command.arg("-i").arg(&self.key_path);
+        }
+        let mut script = String::from("python3 -c 'import glob,os\nnonce=\"");
+        script.push_str(&self.nonce);
+        script.push_str(
+            "\"\nskip={os.getpid(), os.getppid()}\nfor path in glob.glob(\"/proc/[0-9]*/cmdline\"):\n    try:\n        pid=int(path.split(\"/\")[2])\n        if pid in skip: continue\n        raw=open(path,\"rb\").read().replace(b\"\\0\",b\" \")\n        text=raw.decode(\"utf-8\",\"replace\")\n        if nonce in text and \"desktop-ssh\" in text:\n            os.kill(pid, 15)\n    except Exception:\n        pass\n'",
+        );
+        command
+            .arg(self.destination)
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Ok(mut child) = command.spawn() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct Tunnel {
     serve: Child,
     forward: Child,
+    ws_proxy: Option<WsProxy>,
+    cleanup: Option<TunnelCleanup>,
+    protocol: Protocol,
     local_web: u16,
     local_gateway: u16,
     token: String,
@@ -56,11 +257,17 @@ impl Drop for Tunnel {
         let _ = self.forward.wait();
         let _ = self.serve.kill();
         let _ = self.serve.wait();
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup.run();
+        }
     }
 }
 
 static TUNNELS: LazyLock<Mutex<HashMap<String, Tunnel>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+// One tunnel bootstrap at a time: the renderer often issues roster/API calls in
+// parallel, and without single-flight each would spawn a duplicate remote serve.
+static TUNNELS_INIT: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn free_port() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind local port: {e}"))?;
@@ -104,7 +311,7 @@ impl Target {
         };
         let connection_id = get_str(&["connectionId", "id"]);
         let raw_host = get_str(&["host", "sshHost"]);
-        // Saved SSH rows store the composite `user@host:port` string in `host`.
+        // Saved SSH rows may store the composite `user@host:port` string in `host`.
         let mut host = raw_host.as_str();
         let mut user_from_host = String::new();
         if let Some((prefix, rest)) = host.rsplit_once('@') {
@@ -146,7 +353,17 @@ impl Target {
             return Err("invalid SSH key path".into());
         }
         let remote_path = get_str(&["remoteHermesPath", "sshRemoteHermesPath"]);
-        let profile = payload
+        let flavor = get_str(&["remoteFlavor", "sshRemoteFlavor"])
+            .to_ascii_lowercase();
+        let flavor = match flavor.as_str() {
+            "hermes" | "hermex" => flavor,
+            _ => "auto".to_owned(),
+        };
+        // An upstream Hermes headless backend rooted at the account home serves every
+        // profile through API query parameters; its `--profile` only preselects the
+        // launch profile. Ignore renderer-local profile names (e.g. a stale "hermex"
+        // route) for the tunnel unless the saved connection pinned remoteProfile.
+        let requested_profile = payload
             .get("profile")
             .or_else(|| connection.get("remoteProfile"))
             .and_then(Value::as_str)
@@ -154,18 +371,23 @@ impl Target {
             .filter(|value| !value.is_empty())
             .unwrap_or("default")
             .to_owned();
+        let profile = if flavor == "hermes" {
+            connection
+                .get("remoteProfile")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("default")
+                .to_owned()
+        } else {
+            requested_profile
+        };
         if !profile
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         {
             return Err("invalid remote profile name".into());
         }
-        let flavor = get_str(&["remoteFlavor", "sshRemoteFlavor"])
-            .to_ascii_lowercase();
-        let flavor = match flavor.as_str() {
-            "hermes" | "hermex" => flavor,
-            _ => "auto".to_owned(),
-        };
         Ok(Self {
             connection_id: if connection_id.is_empty() {
                 format!("ssh-{}", host)
@@ -224,17 +446,84 @@ impl Target {
         )
     }
 
-    fn remote_serve_command(&self) -> String {
+    /// The remote command started over SSH. It writes `HERMEX_PROTOCOL=<flavor>` first
+    /// so the readiness parser knows whether to expect our JSON line or upstream
+    /// Hermes' `HERMES_BACKEND_READY port=N` sentinel.
+    fn remote_serve_command(&self, token: &str, nonce: &str, owner: &str) -> String {
         let flavor = shell_quote(&self.flavor);
         let explicit = shell_quote(self.remote_path.trim());
         let profile = shell_quote(&self.profile);
         format!(
-            r#"flavor={flavor}; explicit={explicit}; home=""; if [ -n "$explicit" ]; then home="$explicit"; else case "$flavor" in hermex) home="$HOME/.hermex" ;; hermes) home="$HOME/.hermes" ;; *) if [ -d "$HOME/.hermex" ]; then home="$HOME/.hermex"; flavor=hermex; elif [ -d "$HOME/.hermes" ]; then home="$HOME/.hermes"; flavor=hermes; fi ;; esac; fi; if [ -z "$home" ] || [ ! -d "$home" ]; then echo '{{"error":"No Hermex or Hermes home found on the remote host"}}'; exit 3; fi; bin=""; for candidate in hermex "$HOME/.local/bin/hermex" "$HOME/.hermex/bin/hermex"; do if command -v "$candidate" >/dev/null 2>&1; then bin=$(command -v "$candidate"); break; fi; done; if [ -z "$bin" ]; then echo '{{"error":"Hermex CLI is not installed on the remote host"}}'; exit 4; fi; HERMEX_HOME="$home" exec "$bin" --profile {profile} serve --port 0 --json"#
+            r#"flavor={flavor}; explicit={explicit}; profile={profile}; owner={owner}; nonce={nonce}; token={token}; home=""
+if [ -n "$explicit" ]; then home="$explicit"; else
+  case "$flavor" in
+    hermex) home="$HOME/.hermex" ;;
+    hermes) home="$HOME/.hermes" ;;
+    *) if [ -d "$HOME/.hermex" ]; then home="$HOME/.hermex"; flavor=hermex; elif [ -d "$HOME/.hermes" ]; then home="$HOME/.hermes"; flavor=hermes; fi ;;
+  esac
+fi
+if [ -z "$home" ] || [ ! -d "$home" ]; then echo 'HERMEX_ERROR=No Hermex or Hermes home found on the remote host'; exit 3; fi
+if [ "$flavor" = "auto" ]; then
+  case "$home" in */.hermex|*/.hermex/*) flavor=hermex ;; */.hermes|*/.hermes/*) flavor=hermes ;; esac
+fi
+if [ "$flavor" = "auto" ]; then
+  if [ -x "$HOME/.local/bin/hermex" ] || [ -x "$home/bin/hermex" ] || command -v hermex >/dev/null 2>&1; then flavor=hermex; else flavor=hermes; fi
+fi
+printf 'HERMEX_PROTOCOL=%s\n' "$flavor"
+if [ "$flavor" = "hermes" ]; then
+  bin=""
+  for candidate in "$HOME/.local/bin/hermes" "$home/bin/hermes" "$home/hermes-agent/.hermes/bin/hermes" "$home/hermes-agent/venv/bin/hermes" hermes; do
+    if [ -x "$candidate" ] || command -v "$candidate" >/dev/null 2>&1; then bin="$candidate"; break; fi
+  done
+  if [ -z "$bin" ]; then echo 'HERMEX_ERROR=Hermes CLI is not installed on the remote host'; exit 4; fi
+  token_path="$HOME/.hermes/desktop-ssh/$owner/$nonce.token"
+  umask 077
+  mkdir -p "$HOME/.hermes/desktop-ssh/$owner" || {{ echo 'HERMEX_ERROR=Could not create remote desktop-ssh directory'; exit 5; }}
+  chmod 700 "$HOME/.hermes/desktop-ssh" "$HOME/.hermes/desktop-ssh/$owner" 2>/dev/null || true
+  printf '%s' "$token" > "$token_path" || {{ echo 'HERMEX_ERROR=Could not write remote SSH session token'; exit 5; }}
+  chmod 600 "$token_path"
+  env HERMES_HOME="$home" "$bin" --profile "$profile" serve --isolated --host 127.0.0.1 --port 0 --ssh-session-token-file "$token_path" --ssh-owner-nonce "$nonce" &
+  serve_pid=$!
+  cleanup() {{ kill "$serve_pid" 2>/dev/null || true; wait "$serve_pid" 2>/dev/null || true; }}
+  trap cleanup HUP INT TERM EXIT
+  wait "$serve_pid"
+  exit $?
+else
+  bin=""
+  for candidate in "$HOME/.local/bin/hermex" "$home/bin/hermex" "$HOME/.hermex/bin/hermex" hermex; do
+    if [ -x "$candidate" ] || command -v "$candidate" >/dev/null 2>&1; then bin="$candidate"; break; fi
+  done
+  if [ -z "$bin" ]; then echo 'HERMEX_ERROR=Hermex CLI is not installed on the remote host'; exit 4; fi
+  exec env HERMEX_HOME="$home" "$bin" --profile "$profile" serve --port 0 --json
+fi"#
         )
     }
 }
 
-fn read_first_line(child: &mut Child, timeout: Duration) -> Result<String, String> {
+struct Readiness {
+    protocol: Protocol,
+    web_port: u16,
+    gateway_port: u16,
+    token: String,
+    profile: String,
+}
+
+fn parse_hermes_ready_port(line: &str) -> Option<u16> {
+    if !line.contains("HERMES_BACKEND_READY") && !line.contains("HERMES_DASHBOARD_READY") {
+        return None;
+    }
+    line.split_whitespace()
+        .find_map(|part| part.strip_prefix("port="))
+        .and_then(|port| port.parse::<u16>().ok())
+        .filter(|port| *port > 0)
+}
+
+fn read_readiness(
+    child: &mut Child,
+    timeout: Duration,
+    fallback_token: &str,
+    fallback_profile: &str,
+) -> Result<Readiness, String> {
     let stdout = child
         .stdout
         .take()
@@ -259,25 +548,106 @@ fn read_first_line(child: &mut Child, timeout: Duration) -> Result<String, Strin
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
-        let read = reader.read_line(&mut line).unwrap_or(0);
-        let trimmed = if read > 0 { line.trim().to_owned() } else { String::new() };
-        let _ = tx.send(trimmed);
-        // Drain remaining stdout so the remote serve never blocks on a full pipe.
-        let mut sink = std::io::sink();
-        let _ = std::io::copy(&mut reader, &mut sink);
-    });
-    match rx.recv_timeout(timeout) {
-        Ok(line) if !line.is_empty() => Ok(line),
-        Ok(_) => {
-            let detail = stderr_log.lock().map(|s| s.trim().to_owned()).unwrap_or_default();
-            Err(if detail.is_empty() {
-                "remote serve exited without a readiness line".to_owned()
-            } else {
-                detail
-            })
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = tx.send(String::new());
+                    break;
+                }
+                Ok(_) => {
+                    if tx.send(line.trim().to_owned()).is_err() {
+                        // The receiver returned; drain so the remote process never blocks
+                        // on a full stdout pipe while its tunnel stays alive.
+                        let mut sink = std::io::sink();
+                        let _ = std::io::copy(&mut reader, &mut sink);
+                        break;
+                    }
+                }
+                Err(_) => {
+                    let _ = tx.send(String::new());
+                    break;
+                }
+            }
         }
-        Err(_) => Err("timed out waiting for remote `hermex serve` readiness".to_owned()),
+    });
+    let deadline = Instant::now() + timeout;
+    let mut protocol: Option<Protocol> = None;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            let detail = stderr_log.lock().map(|s| s.trim().to_owned()).unwrap_or_default();
+            return Err(if detail.is_empty() {
+                "timed out waiting for remote backend readiness".to_owned()
+            } else {
+                format!("timed out waiting for remote backend readiness: {detail}")
+            });
+        }
+        match rx.recv_timeout(deadline - now) {
+            Ok(line) if line.is_empty() => break,
+            Ok(line) => {
+                if let Some(value) = line.strip_prefix("HERMEX_PROTOCOL=") {
+                    protocol = Some(if value.trim() == "hermes" {
+                        Protocol::Hermes
+                    } else {
+                        Protocol::Hermex
+                    });
+                    continue;
+                }
+                if let Some(error) = line.strip_prefix("HERMEX_ERROR=") {
+                    return Err(error.trim().to_owned());
+                }
+                if let Some(port) = parse_hermes_ready_port(&line) {
+                    return Ok(Readiness {
+                        protocol: Protocol::Hermes,
+                        web_port: port,
+                        gateway_port: port,
+                        token: fallback_token.to_owned(),
+                        profile: fallback_profile.to_owned(),
+                    });
+                }
+                if line.starts_with('{') {
+                    if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        if let Some(error) = value.get("error").and_then(Value::as_str) {
+                            return Err(error.to_owned());
+                        }
+                        if let Some(web_port) = value.get("web_port").and_then(Value::as_u64) {
+                            let gateway_port = value
+                                .get("gateway_port")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(web_port);
+                            let token = value
+                                .get("token")
+                                .and_then(Value::as_str)
+                                .filter(|value| !value.is_empty())
+                                .unwrap_or(fallback_token)
+                                .to_owned();
+                            let profile = value
+                                .get("profile")
+                                .and_then(Value::as_str)
+                                .unwrap_or(fallback_profile)
+                                .to_owned();
+                            return Ok(Readiness {
+                                protocol: protocol.unwrap_or(Protocol::Hermex),
+                                web_port: web_port as u16,
+                                gateway_port: gateway_port as u16,
+                                token,
+                                profile,
+                            });
+                        }
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
     }
+    let detail = stderr_log.lock().map(|s| s.trim().to_owned()).unwrap_or_default();
+    Err(if detail.is_empty() {
+        "remote serve exited without a readiness line".to_owned()
+    } else {
+        detail
+    })
 }
 
 fn wait_health(local_web: u16, token: &str, timeout: Duration) -> Result<(), String> {
@@ -291,12 +661,15 @@ fn wait_health(local_web: u16, token: &str, timeout: Duration) -> Result<(), Str
         }
         std::thread::sleep(Duration::from_millis(150));
     }
-    Err(format!("remote Hermex server did not become ready: {last}"))
+    Err(format!("remote backend did not become ready: {last}"))
 }
 
 fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
     let target = Target::from_payload(payload)?;
     let key = target.key();
+    let _init_guard = TUNNELS_INIT
+        .lock()
+        .map_err(|_| "remote tunnel initializer lock poisoned".to_owned())?;
     if let Ok(mut map) = TUNNELS.lock() {
         if let Some(existing) = map.get(&target.connection_id) {
             if existing.key == key {
@@ -312,69 +685,83 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
         }
     }
 
+    let token = hermes_agent_rs::web_common::random_secret_hex(32);
+    let nonce = hermes_agent_rs::web_common::random_secret_hex(8);
+    let owner = hermes_agent_rs::web_common::random_secret_hex(16);
+    let remote_command = target.remote_serve_command(&token, &nonce, &owner);
+
+    let started = Instant::now();
+    crate::health::append_log(
+        "remote",
+        &format!(
+            "connecting {} ({} -> {}) flavor={}",
+            target.connection_id, target.host, target.profile, target.flavor
+        ),
+    );
     let mut serve = target.ssh_base();
     serve
         .arg(target.destination())
-        .arg(target.remote_serve_command())
+        .arg(remote_command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut serve_child = serve
         .spawn()
         .map_err(|error| format!("could not start ssh: {error}"))?;
-    let line = match read_first_line(&mut serve_child, Duration::from_secs(35)) {
-        Ok(line) => line,
+    let readiness = match read_readiness(
+        &mut serve_child,
+        Duration::from_secs(60),
+        &token,
+        &target.profile,
+    ) {
+        Ok(readiness) => readiness,
         Err(error) => {
             let _ = serve_child.kill();
             let _ = serve_child.wait();
+            crate::health::append_log(
+                "remote",
+                &format!(
+                    "readiness failed for {} after {}ms: {error}",
+                    target.connection_id,
+                    started.elapsed().as_millis()
+                ),
+            );
             return Err(error);
         }
     };
-    let readiness: Value = match serde_json::from_str(&line) {
-        Ok(value) => value,
-        Err(_) => {
-            let _ = serve_child.kill();
-            let _ = serve_child.wait();
-            return Err(format!("remote serve returned an unexpected readiness line: {line}"));
-        }
-    };
-    if let Some(error) = readiness.get("error").and_then(Value::as_str) {
-        let _ = serve_child.kill();
-        let _ = serve_child.wait();
-        return Err(error.to_owned());
-    }
-    let remote_web = readiness
-        .get("web_port")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "remote readiness has no web_port".to_owned())? as u16;
-    let remote_gateway = readiness
-        .get("gateway_port")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "remote readiness has no gateway_port".to_owned())? as u16;
-    let token = readiness
-        .get("token")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "remote readiness has no access token".to_owned())?
-        .to_owned();
-    let profile = readiness
-        .get("profile")
-        .and_then(Value::as_str)
-        .unwrap_or(&target.profile)
-        .to_owned();
+    crate::health::append_log(
+        "remote",
+        &format!(
+            "ready {} protocol={} web={} gateway={} ({}ms)",
+            target.connection_id,
+            readiness.protocol.as_str(),
+            readiness.web_port,
+            readiness.gateway_port,
+            started.elapsed().as_millis()
+        ),
+    );
+    let remote_web = readiness.web_port;
+    let remote_gateway = readiness.gateway_port;
+    let protocol = readiness.protocol;
 
     let local_web = free_port()?;
-    let local_gateway = free_port()?;
+    let local_gateway = if protocol == Protocol::Hermex {
+        free_port()?
+    } else {
+        local_web
+    };
     let mut forward = target.ssh_base();
     forward
         .arg("-N")
         .arg("-o").arg("ExitOnForwardFailure=yes")
         .arg("-L")
-        .arg(format!("127.0.0.1:{local_web}:127.0.0.1:{remote_web}"))
-        .arg("-L")
-        .arg(format!(
+        .arg(format!("127.0.0.1:{local_web}:127.0.0.1:{remote_web}"));
+    if protocol == Protocol::Hermex {
+        forward.arg("-L").arg(format!(
             "127.0.0.1:{local_gateway}:127.0.0.1:{remote_gateway}"
-        ))
+        ));
+    }
+    forward
         .arg(target.destination())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -387,21 +774,67 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
             return Err(format!("could not start ssh port forward: {error}"));
         }
     };
-    if let Err(error) = wait_health(local_web, &token, Duration::from_secs(12)) {
+    if let Err(error) = wait_health(local_web, &readiness.token, Duration::from_secs(12)) {
         let mut forward_child = forward_child;
         let _ = forward_child.kill();
         let _ = forward_child.wait();
         let _ = serve_child.kill();
         let _ = serve_child.wait();
+        crate::health::append_log(
+            "remote",
+            &format!(
+                "health failed for {} after {}ms: {error}",
+                target.connection_id,
+                started.elapsed().as_millis()
+            ),
+        );
         return Err(error);
     }
+    crate::health::append_log(
+        "remote",
+        &format!(
+            "tunnel ready {} local_web={} local_gateway={} ({}ms)",
+            target.connection_id,
+            local_web,
+            local_gateway,
+            started.elapsed().as_millis()
+        ),
+    );
+    let ws_proxy = if protocol == Protocol::Hermes {
+        match start_ws_proxy(local_web) {
+            Ok(proxy) => Some(proxy),
+            Err(error) => {
+                let mut forward_child = forward_child;
+                let _ = forward_child.kill();
+                let _ = forward_child.wait();
+                let _ = serve_child.kill();
+                let _ = serve_child.wait();
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let cleanup = if protocol == Protocol::Hermes {
+        Some(TunnelCleanup {
+            destination: target.destination(),
+            port: target.port,
+            key_path: target.key_path.clone(),
+            nonce: nonce.clone(),
+        })
+    } else {
+        None
+    };
     let tunnel = Tunnel {
         serve: serve_child,
         forward: forward_child,
+        ws_proxy,
+        cleanup,
+        protocol,
         local_web,
         local_gateway,
-        token,
-        profile,
+        token: readiness.token,
+        profile: readiness.profile,
         remote_host: target.host.clone(),
         key,
     };
@@ -416,6 +849,7 @@ fn info_json(tunnel: &Tunnel) -> Value {
     json!({
         "ok": true,
         "connectionId": tunnel.connection_id(),
+        "protocol": tunnel.protocol.as_str(),
         "baseUrl": format!("http://127.0.0.1:{}", tunnel.local_web),
         "token": tunnel.token,
         "profile": tunnel.profile,
@@ -423,6 +857,7 @@ fn info_json(tunnel: &Tunnel) -> Value {
         "remoteKind": "ssh",
         "localWebPort": tunnel.local_web,
         "localGatewayPort": tunnel.local_gateway,
+        "wsProxyPort": tunnel.ws_proxy.as_ref().map(|proxy| proxy.port),
     })
 }
 
@@ -434,6 +869,10 @@ impl Tunnel {
 
 fn ws_url_for(payload: &Value) -> Result<Value, String> {
     let info = ensure_tunnel(payload)?;
+    let protocol = info
+        .get("protocol")
+        .and_then(Value::as_str)
+        .unwrap_or("hermex");
     let local_web = info
         .get("localWebPort")
         .and_then(Value::as_u64)
@@ -447,6 +886,20 @@ fn ws_url_for(payload: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
+    if protocol == "hermes" {
+        // Upstream Hermes token-mode sockets authenticate with ?token= on the same
+        // port as the headless backend (no separate one-use remote ticket route).
+        // Dial through the local origin-stripping relay when present so WebView2's
+        // `http://tauri.localhost` Origin does not trip Hermes' loopback WS gate.
+        let dial_port = info
+            .get("wsProxyPort")
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::from(local_web)) as u16;
+        return Ok(json!({
+            "ok": true,
+            "wsUrl": format!("ws://127.0.0.1:{dial_port}/api/ws?token={token}"),
+        }));
+    }
     let (status, value) =
         http_request(local_web, &token, "POST", "/api/remote/ticket", Some(&json!({})))?;
     if !(200..300).contains(&status) {
@@ -504,7 +957,7 @@ fn http_request(
         .set_write_timeout(Some(Duration::from_secs(15)))
         .map_err(|error| error.to_string())?;
     let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nConnection: close\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nX-Hermes-Session-Token: {token}\r\nAccept: application/json\r\nConnection: close\r\n"
     );
     if !body_bytes.is_empty() {
         request.push_str("Content-Type: application/json\r\n");
@@ -621,9 +1074,15 @@ pub fn roster(payload: &Value) -> Result<Value, String> {
                     if name.is_empty() {
                         return None;
                     }
+                    let display_name = row
+                        .get("display_name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or(name);
                     Some(json!({
                         "name": name,
-                        "display_name": row.get("display_name").and_then(Value::as_str).unwrap_or(name),
+                        "display_name": display_name,
                         "bot_title": row.get("bot_title").and_then(Value::as_str),
                     }))
                 })
@@ -633,9 +1092,25 @@ pub fn roster(payload: &Value) -> Result<Value, String> {
     Ok(json!({
         "ok": true,
         "connectionId": info.get("connectionId"),
+        "protocol": info.get("protocol"),
         "profile": info.get("profile"),
         "profiles": profiles,
     }))
+}
+
+/// Drop every live SSH tunnel. Called when the desktop window closes so owned remote
+/// serves receive SIGHUP/EXIT cleanup instead of lingering.
+pub fn disconnect_all() -> usize {
+    let drained: Vec<Tunnel> = {
+        let mut map = match TUNNELS.lock() {
+            Ok(map) => map,
+            Err(poison) => poison.into_inner(),
+        };
+        map.drain().map(|(_, tunnel)| tunnel).collect()
+    };
+    let count = drained.len();
+    drop(drained);
+    count
 }
 
 pub fn disconnect(payload: &Value) -> Result<Value, String> {
@@ -651,4 +1126,61 @@ pub fn disconnect(payload: &Value) -> Result<Value, String> {
         }
     }
     Ok(json!({"ok": true, "disconnected": false}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hermes_backend_ready_lines() {
+        assert_eq!(
+            parse_hermes_ready_port("HERMES_BACKEND_READY port=41667"),
+            Some(41667)
+        );
+        assert_eq!(
+            parse_hermes_ready_port("  HERMES_DASHBOARD_READY port=9122"),
+            Some(9122)
+        );
+        assert_eq!(parse_hermes_ready_port("HERMES_DASHBOARD_READY"), None);
+        assert_eq!(parse_hermes_ready_port("HERMES_BACKEND_READY port=0"), None);
+    }
+
+    #[test]
+    fn payload_parses_composite_ssh_host_and_flavor() {
+        let target = Target::from_payload(&json!({
+            "connection": {
+                "id": "conn-2",
+                "kind": "ssh",
+                "host": "vibegonex@192.168.0.78",
+                "remoteHermesPath": "/home/vibegonex/.hermes",
+                "remoteFlavor": "hermes"
+            }
+        }))
+        .unwrap();
+        assert_eq!(target.host, "192.168.0.78");
+        assert_eq!(target.user, "vibegonex");
+        assert_eq!(target.flavor, "hermes");
+        assert_eq!(target.remote_path, "/home/vibegonex/.hermes");
+    }
+
+    #[test]
+    fn hermes_remote_command_uses_isolated_serve_and_private_token() {
+        let target = Target {
+            connection_id: "conn-2".into(),
+            host: "192.168.0.78".into(),
+            user: "vibegonex".into(),
+            port: None,
+            key_path: String::new(),
+            remote_path: "/home/vibegonex/.hermes".into(),
+            profile: "default".into(),
+            flavor: "hermes".into(),
+        };
+        let script = target.remote_serve_command(&"ab".repeat(32), &"cd".repeat(8), &"ef".repeat(16));
+        assert!(script.contains("hermes serve") || script.contains("serve --isolated"));
+        assert!(script.contains("--ssh-session-token-file"));
+        assert!(script.contains("--ssh-owner-nonce"));
+        assert!(script.contains("HERMEX_PROTOCOL"));
+        assert!(script.contains(".hermes/desktop-ssh"));
+    }
 }

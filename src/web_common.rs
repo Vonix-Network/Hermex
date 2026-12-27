@@ -78,6 +78,15 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Cryptographically random lowercase hex (OS CSPRNG) for secrets such as SSH
+/// serve session tokens. Never use this for deterministic test ids.
+pub fn random_secret_hex(bytes: usize) -> String {
+    use rand::{rngs::OsRng, RngCore};
+    let mut buf = vec![0u8; bytes];
+    OsRng.fill_bytes(&mut buf);
+    buf.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 pub(crate) fn random_hex(bytes: usize) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     let mut hasher = Sha256::new();

@@ -291,6 +291,14 @@ fn mint_ws_url(info: &BackendInfo) -> Result<String, String> {
     ))
 }
 
+async fn blocking_bridge(
+    run: impl FnOnce() -> Result<Value, String> + Send + 'static,
+) -> Result<Value, String> {
+    tokio::task::spawn_blocking(run)
+        .await
+        .map_err(|error| format!("bridge task failed: {error}"))?
+}
+
 fn requested_remote(payload: &Value) -> bool {
     payload
         .get("connectionId")
@@ -400,12 +408,18 @@ async fn hermes_bridge(
             }))
         }
         "hermes:events:drain" => Ok(json!(events::drain())),
-        "hermes:ssh:probe" => Ok(ssh::probe(&payload)),
-        "hermes:remote:connection" => remote::connection(&payload),
-        "hermes:remote:ws-url" => remote::ws_url(&payload),
-        "hermes:remote:api" => remote::api(&payload),
-        "hermes:remote:roster" => remote::roster(&payload),
-        "hermes:remote:disconnect" => remote::disconnect(&payload),
+        "hermes:ssh:probe" => {
+            blocking_bridge(move || Ok(json!(ssh::probe(&payload)))).await
+        }
+        "hermes:remote:connection" => {
+            blocking_bridge(move || remote::connection(&payload)).await
+        }
+        "hermes:remote:ws-url" => blocking_bridge(move || remote::ws_url(&payload)).await,
+        "hermes:remote:api" => blocking_bridge(move || remote::api(&payload)).await,
+        "hermes:remote:roster" => blocking_bridge(move || remote::roster(&payload)).await,
+        "hermes:remote:disconnect" => {
+            blocking_bridge(move || remote::disconnect(&payload)).await
+        }
         "hermes:open-external" => shell::open_external(&payload),
         "hermes:notify" => Ok(json!(shell::notify(&payload))),
         "hermes:notify:supported" => Ok(json!(shell::notify_supported())),
@@ -631,6 +645,7 @@ pub fn run() {
                     }
                     tauri::WindowEvent::CloseRequested { .. } => {
                         terminal::dispose_all();
+                        remote::disconnect_all();
                     }
                     _ => {}
                 });

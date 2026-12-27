@@ -1427,7 +1427,6 @@ fn new_oauth_session_id() -> String {
 
 /// `GET /api/providers/oauth` (L16-12): the provider card catalog with the `cli_login`/`cli_missing`
 /// extras derived from registered external-process profiles.
-
 fn profile_env_path(home: &std::path::Path) -> std::path::PathBuf {
     home.join(".env")
 }

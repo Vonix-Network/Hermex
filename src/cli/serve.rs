@@ -233,11 +233,8 @@ pub fn serve_command(home: &ProfileHome, args: ServeArgs) -> Result<String, AppE
         if args.json {
             web_config.quiet_startup = true;
         }
-        if args.insecure {
-            web_config.remote_tickets = Some(tickets);
-        } else {
-            web_config.remote_tickets = Some(tickets);
-        }
+        let _ = args.insecure;
+        web_config.remote_tickets = Some(tickets);
         let web = WebServer::new(web_config);
         let web_runtime = web
             .bind()
@@ -257,7 +254,7 @@ pub fn serve_command(home: &ProfileHome, args: ServeArgs) -> Result<String, AppE
         if let Some(object) = persisted.as_object_mut() {
             object.remove("token");
         }
-        let _ = crate::cli::atomic_text_write(&serve_state_path(&home), &persisted.to_string());
+        let _ = crate::cli::atomic_text_write(&serve_state_path(home), &persisted.to_string());
         if args.json {
             println!("{}", readiness);
         } else {
@@ -270,15 +267,15 @@ pub fn serve_command(home: &ProfileHome, args: ServeArgs) -> Result<String, AppE
         let _ = std::io::stdout().flush();
         tokio::select! {
             outcome = web_runtime.run() => {
-                let _ = std::fs::remove_file(serve_state_path(&home));
+                let _ = std::fs::remove_file(serve_state_path(home));
                 outcome.map_err(|error| AppError::Gateway(error.to_string()))?;
             }
             outcome = gateway.run_until_loopback(std::future::pending::<()>()) => {
-                let _ = std::fs::remove_file(serve_state_path(&home));
+                let _ = std::fs::remove_file(serve_state_path(home));
                 outcome.map_err(|error| AppError::Gateway(error.to_string()))?;
             }
             _ = tokio::signal::ctrl_c() => {
-                let _ = std::fs::remove_file(serve_state_path(&home));
+                let _ = std::fs::remove_file(serve_state_path(home));
             }
         }
         Ok::<(), AppError>(())

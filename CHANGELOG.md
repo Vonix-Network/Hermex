@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Standing release approval recorded**: Pargon approved publishing Hermex releases on its own
+  (26 Dec 2026 18:55 EST); recorded in `docs/RELEASE-READINESS.md` §C and `PORT_STATUS.md`.
+- **CI gate fixes before `v1.1.0-p5-rs`**: Linux test homes now chmod 0700 so `ProfileHome::ensure`
+  accepts them (`tests/new_commands.rs`, `provider_hosted.rs`, `cli_backup_estop.rs`); updated
+  stale webhook/brand assertions (`tests/platforms_more.rs`, `cli_families2.rs`,
+  `gateway_vault.rs`); branded gateway config-ignored and pm repair strings; removed ~60 clippy
+  warnings in the new command/provider/serve/auth/backup code (Windows clippy 557 → 497; Linux
+  baseline 414 target).
 - **Fresh-profile and self-update proof on this Windows host**: fresh `HERMEX_HOME` profile on the
   installed `%LOCALAPPDATA%\Programs\Hermex\hermex.exe` imported Codex CLI credentials and returned
   `FRESHOK` in ~3.1s. Live `hermex update --yes` against GitHub downloaded and SHA-256-verified

@@ -1383,19 +1383,17 @@ fn webhook_cli_parses_batch_actions_and_preserves_existing_refusals() {
     assert!(cli::parse(["hermes", "webhook", "pending"]).is_err());
     assert!(cli::parse(["hermes", "webhook", "pending", "alerts", "--bogus"]).is_err());
 
-    // The rest of the dynamic subscription store stays fail-closed.
+    // Dynamic subscription actions are wired (P6/P8); bare `webhook` still needs a subcommand.
     for args in [
-        vec!["hermes", "webhook"],
         vec!["hermes", "webhook", "subscribe", "alerts"],
         vec!["hermes", "webhook", "list"],
     ] {
-        let refused = cli::parse(args).expect_err("non-batch webhook actions remain refused");
-        let text = refused.to_string();
         assert!(
-            text.contains("is not available in this port"),
-            "refusal text changed: {text}"
+            cli::parse(args.clone()).is_ok(),
+            "webhook action should parse: {args:?}"
         );
     }
+    assert!(cli::parse(["hermes", "webhook"]).is_err());
 }
 
 #[test]
@@ -1508,7 +1506,7 @@ fn webhook_cli_batch_refuses_when_platform_is_not_enabled() {
         "stderr: {diagnostic}"
     );
     assert!(
-        diagnostic.contains("hermes gateway setup"),
+        diagnostic.contains("hermex gateway setup"),
         "stderr: {diagnostic}"
     );
     assert!(diagnostic.contains("config.yaml"), "stderr: {diagnostic}");

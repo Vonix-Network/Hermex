@@ -62,6 +62,7 @@ const fn wired(module: &'static str, command: &'static str) -> Family {
     }
 }
 
+#[allow(dead_code)]
 const fn refused(
     module: &'static str,
     command: &'static str,
@@ -550,7 +551,7 @@ pub fn edit_config(home: &ProfileHome, ignore_user_config: bool) -> Result<Strin
             path.display()
         ));
     };
-    print!("Opening {} in {editor}...\n", path.display());
+    println!("Opening {} in {editor}...", path.display());
     let _ = std::io::stdout().flush();
     Command::new(&editor).arg(&path).status().map_err(|error| {
         AppError::InvalidInput(format!("could not launch editor {editor}: {error}"))
@@ -575,18 +576,14 @@ fn command_on_path(name: &str) -> bool {
         let Ok(metadata) = fs::metadata(&candidate) else {
             return false;
         };
-        if !metadata.is_file() {
-            return false;
-        }
         #[cfg(unix)]
-        {
+        let executable = {
             use std::os::unix::fs::PermissionsExt;
             metadata.permissions().mode() & 0o111 != 0
-        }
+        };
         #[cfg(not(unix))]
-        {
-            true
-        }
+        let executable = true;
+        metadata.is_file() && executable
     })
 }
 
@@ -1506,9 +1503,9 @@ fn checkpoints_status(home: &ProfileHome, limit: usize) -> Result<String, AppErr
             }
         }
     }
-    projects.sort_by(|left, right| right.last_touch.cmp(&left.last_touch));
+    projects.sort_by_key(|project| std::cmp::Reverse(project.last_touch));
     let total_size = directory_size(&base);
-    legacy_archives.sort_by(|left, right| right.1.cmp(&left.1));
+    legacy_archives.sort_by_key(|archive| std::cmp::Reverse(archive.1));
     let mut output = format!(
         "Checkpoint base: {}\nTotal size:      {}\n  store/         {}\n  legacy-*       {}\nProjects:        {}\n",
         base.display(),
@@ -3049,12 +3046,16 @@ fn tail_chars(text: &str, limit: usize) -> String {
 fn configured_model(config_value: &serde_yaml::Value) -> String {
     match config_value.get("model") {
         Some(serde_yaml::Value::String(model)) => model.clone(),
-        Some(serde_yaml::Value::Mapping(mapping)) => mapping
-            .get(&serde_yaml::Value::String("default".into()))
-            .or_else(|| mapping.get(&serde_yaml::Value::String("model".into())))
-            .and_then(serde_yaml::Value::as_str)
-            .unwrap_or("")
-            .to_owned(),
+        Some(serde_yaml::Value::Mapping(mapping)) => {
+            let default_key = serde_yaml::Value::String("default".into());
+            let model_key = serde_yaml::Value::String("model".into());
+            mapping
+                .get(&default_key)
+                .or_else(|| mapping.get(&model_key))
+                .and_then(serde_yaml::Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        }
         _ => String::new(),
     }
 }

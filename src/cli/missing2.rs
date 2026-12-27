@@ -5,7 +5,6 @@ use crate::error::AppError;
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -373,7 +372,7 @@ pub fn egress_command(home: &ProfileHome, args: EgressArgs) -> Result<String, Ap
                     let shown = if show_tokens {
                         token.to_owned()
                     } else {
-                        format!("{}…", &token.chars().take(8).collect::<String>())
+                        format!("{}…", token.chars().take(8).collect::<String>())
                     };
                     out.push_str(&format!(
                         "  - {}: {shown} ({})\n",
@@ -705,7 +704,6 @@ fn migrate_relay(home: &ProfileHome, no_validate: bool) -> Result<String, AppErr
     let text = fs::read_to_string(&env_path).unwrap_or_default();
     let mut exported = Vec::new();
     let mut kept = Vec::new();
-    let mut changed = false;
     for line in text.lines() {
         let trimmed = line.trim();
         let body = trimmed.strip_prefix("export ").unwrap_or(trimmed);
@@ -715,7 +713,6 @@ fn migrate_relay(home: &ProfileHome, no_validate: bool) -> Result<String, AppErr
             {
                 exported.push((name.to_owned(), value.trim_matches('"').to_owned()));
                 kept.push(format!("# {line}"));
-                changed = true;
                 continue;
             }
         }
@@ -2411,9 +2408,7 @@ pub fn whatsapp_command(home: &ProfileHome, args: WhatsappArgs) -> Result<String
         ));
     }
     set_env_value(home, "WHATSAPP_ENABLED", "true")?;
-    Ok(format!(
-        "✓ WhatsApp paired successfully!\n  Next steps:\n    1. Start the gateway:  hermex gateway\n    2. Send a message to the bot's WhatsApp number\n    3. The agent will reply automatically\n"
-    ))
+    Ok("✓ WhatsApp paired successfully!\n  Next steps:\n    1. Start the gateway:  hermex gateway\n    2. Send a message to the bot's WhatsApp number\n    3. The agent will reply automatically\n".to_owned())
 }
 
 #[derive(Debug, Args)]
@@ -3045,6 +3040,7 @@ const PROXY_TOKEN_FILE: &str = "proxy_token";
 const PROXY_DEFAULT_HOST: &str = "127.0.0.1";
 const PROXY_DEFAULT_PORT: u16 = 8645;
 
+#[allow(dead_code)]
 struct ProxyAdapter {
     name: &'static str,
     display: &'static str,
@@ -3179,9 +3175,9 @@ fn proxy_adapter(home: &ProfileHome, provider: &str) -> Result<ProxyAdapter, App
     }
 }
 
-fn proxy_read_http_request(
-    stream: &mut TcpStream,
-) -> Result<(String, String, Vec<(String, String)>, Vec<u8>), String> {
+type ProxyRequest = (String, String, Vec<(String, String)>, Vec<u8>);
+
+fn proxy_read_http_request(stream: &mut TcpStream) -> Result<ProxyRequest, String> {
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut request_line = String::new();
     reader
@@ -3295,12 +3291,11 @@ fn proxy_local_policy(headers: &[(String, String)], bound_host: &str) -> bool {
             .or_else(|| origin.strip_prefix("https://"))
             .unwrap_or("");
         if wildcard
-            || origin_rest
+            || !origin_rest
                 .split('/')
                 .next()
                 .unwrap_or("")
-                .to_ascii_lowercase()
-                != host.to_ascii_lowercase()
+                .eq_ignore_ascii_case(host)
         {
             return false;
         }
@@ -3446,7 +3441,6 @@ pub fn proxy_command(home: &ProfileHome, args: ProxyArgs) -> Result<String, AppE
                 }
                 let (path, query) = full_path
                     .split_once('?')
-                    .map(|(path, query)| (path, query))
                     .unwrap_or((full_path.as_str(), ""));
                 if path == "/health" {
                     let body = json!({"status": "ok", "upstream": adapter.display, "authenticated": true});
@@ -3817,5 +3811,5 @@ pub fn send_command(home: &ProfileHome, args: SendArgs) -> Result<String, AppErr
     if args.quiet {
         return Ok(String::new());
     }
-    Ok(format!("sent\n"))
+    Ok("sent\n".to_owned())
 }

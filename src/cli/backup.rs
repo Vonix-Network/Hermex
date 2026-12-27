@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const ZIP_LOCAL_SIG: u32 = 0x0403_4b50;
 const ZIP_CENTRAL_SIG: u32 = 0x0201_4b50;
@@ -121,13 +120,6 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>, AppError> {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::new(6));
     encoder.write_all(data)?;
     encoder.finish().map_err(AppError::Io)
-}
-
-struct ZipEntry {
-    name: String,
-    data: Vec<u8>,
-    compressed: Vec<u8>,
-    crc: u32,
 }
 
 fn write_zip(path: &Path, entries: &BTreeMap<String, Vec<u8>>) -> Result<(), AppError> {
@@ -571,7 +563,7 @@ pub fn backup_command(home: &ProfileHome, args: BackupArgs) -> Result<String, Ap
     );
     let keep = args.keep.unwrap_or(3);
     if keep > 0 {
-        let pruned = prune_backups(&out_path.parent().unwrap_or(Path::new(".")), keep);
+        let pruned = prune_backups(out_path.parent().unwrap_or(Path::new(".")), keep);
         if pruned > 0 {
             output.push_str(&format!(
                 "  Pruned {pruned} older {RUN_BACKUP_PREFIX}*.zip (keeping {keep}).\n"

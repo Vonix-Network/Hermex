@@ -2761,7 +2761,7 @@ fn external_display_name(name: &str) -> &str {
 }
 
 const CONFIG_IGNORED_ERROR: &str =
-    "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): start Hermes without it to change settings";
+    "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): start Hermex without it to change settings";
 
 fn vault_sources(config: &GatewayConfig, id: &JsonRpcId) -> GapResult {
     let _ = id;

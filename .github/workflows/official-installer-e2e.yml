@@ -1,0 +1,107 @@
+name: official-installer-e2e
+
+on:
+  workflow_dispatch:
+    inputs:
+      windows_installer_url:
+        description: "Windows bootstrap URL to exercise (defaults to the official live route)"
+        required: false
+        default: "https://hermex.vonix.network/installer"
+      linux_installer_url:
+        description: "Linux bootstrap URL to exercise (defaults to the official live route)"
+        required: false
+        default: "https://hermex.vonix.network/installer"
+  pull_request:
+    paths:
+      - packaging/bootstrap/**
+      - packaging/windows/install.ps1
+      - packaging/linux/install.sh
+      - .github/workflows/official-installer-e2e.yml
+  push:
+    branches:
+      - main
+    paths:
+      - packaging/bootstrap/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: official-installer-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows PowerShell 5.1 one-liner
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      HERMEX_INSTALLER_URL: ${{ inputs.windows_installer_url || 'https://hermex.vonix.network/installer' }}
+    steps:
+      - name: Install with the official one-liner (irm ... | iex)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "PowerShell: $($PSVersionTable.PSVersion)"
+          Write-Host "Running: irm $env:HERMEX_INSTALLER_URL | iex"
+          if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.hermes')) { throw 'unexpected .hermes before install' }
+          irm $env:HERMEX_INSTALLER_URL | iex
+
+      - name: Verify installed Hermex
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Hermex\hermex.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "hermex.exe not installed at $exe" }
+          $ver = & $exe --version 2>&1 | Out-String
+          Write-Host "hermex --version: $($ver.Trim())"
+          if ($LASTEXITCODE -ne 0) { throw "hermex --version exited $LASTEXITCODE" }
+          $profileHome = Join-Path $env:USERPROFILE '.hermex'
+          if (-not (Test-Path -LiteralPath $profileHome)) {
+            # the profile dir is created on first run; tolerate absence, but .hermes must not exist
+            Write-Host "note: $profileHome not yet created by install"
+          }
+          if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.hermes')) { throw '.hermes must never be created by Hermex' }
+          $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Hermex'
+          if (-not (Test-Path -LiteralPath $startMenu)) { throw "Start Menu folder missing: $startMenu" }
+          Get-ChildItem -LiteralPath $startMenu | Select-Object -ExpandProperty Name
+          $installed = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs\Hermex') | Select-Object -ExpandProperty Name
+          Write-Host "installed files: $($installed -join ', ')"
+          $env:PATH = "$(Join-Path $env:LOCALAPPDATA 'Programs\Hermex');$env:PATH"
+          Get-Command hermex.exe | Select-Object -ExpandProperty Source
+
+      - name: Uninstall cleanly
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $uninstall = Join-Path $env:LOCALAPPDATA 'Programs\Hermex\uninstall.ps1'
+          if (-not (Test-Path -LiteralPath $uninstall)) { throw "uninstall.ps1 missing at $uninstall" }
+          & $uninstall
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Hermex\hermex.exe'
+          if (Test-Path -LiteralPath $exe) { throw 'hermex.exe still present after uninstall' }
+          Write-Host 'uninstall removed hermex.exe'
+
+  linux:
+    name: Linux sh one-liner
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HERMEX_INSTALLER_URL: ${{ inputs.linux_installer_url || 'https://hermex.vonix.network/installer' }}
+    steps:
+      - name: Install with the official one-liner (curl ... | sh)
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/hermex-home"
+          mkdir -p "$HOME"
+          echo "Running: curl -fsSL $HERMEX_INSTALLER_URL | sh"
+          curl -fsSL "$HERMEX_INSTALLER_URL" | sh
+
+      - name: Verify installed Hermex
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/hermex-home"
+          test -x "$HOME/.local/lib/hermex/hermex"
+          test -x "$HOME/.local/bin/hermex"
+          "$HOME/.local/bin/hermex" --version
+          if [ -d "$HOME/.hermes" ]; then echo '.hermes must never be created by Hermex' >&2; exit 1; fi
+          ls -la "$HOME/.local/bin" "$HOME/.local/lib/hermex"

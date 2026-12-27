@@ -62,10 +62,10 @@ const { desktop, calls } = loadBridge(async (cmd, args) => {
   switch (channel) {
     case 'hermes:app:version':
       return {
-        version: '1.1.0-p2-rs',
-        appVersion: '1.1.0-p2-rs',
-        clientVersion: '1.1.0-p2-rs',
-        backendVersion: '1.1.0-p2-rs',
+        version: '1.1.1-rs',
+        appVersion: '1.1.1-rs',
+        clientVersion: '1.1.1-rs',
+        backendVersion: '1.1.1-rs',
         branding: 'Hermex by Zeryn Agents',
         platform: 'windows',
         channel: 'stable'
@@ -79,13 +79,13 @@ const { desktop, calls } = loadBridge(async (cmd, args) => {
       }
       return { hermesIpc: 'ok', value: {} }
     case 'hermes:updates:check':
-      return { supported: true, updateAvailable: false, currentVersion: '1.1.0-p2-rs' }
+      return { supported: true, updateAvailable: false, currentVersion: '1.1.1-rs' }
     case 'hermes:events:drain':
       return []
     case 'hermes:health:heartbeat':
       return { ok: true, seq: 1 }
     case 'hermes:ssh:probe':
-      return { ok: true, reachable: true, flavor: payload.sshRemoteFlavor || 'auto', message: 'hermex target found', version: '1.1.0', home: '/home/u/.hermex' }
+      return { ok: true, reachable: true, flavor: payload.sshRemoteFlavor || 'auto', message: 'hermex target found', version: '1.1.1', home: '/home/u/.hermex' }
     case 'hermes:remote:api':
       if (payload.path === '/api/hermes/update/check') {
         throw new Error('official Hermes remote update check must never reach the remote backend')
@@ -117,8 +117,8 @@ assert.equal(typeof deviceState.descriptor.os, 'string')
 assert.equal(typeof deviceState.agents, 'object')
 
 const version = await desktop.getVersion()
-assert.equal(version.appVersion, '1.1.0-p2-rs')
-assert.equal(version.clientVersion, '1.1.0-p2-rs')
+assert.equal(version.appVersion, '1.1.1-rs')
+assert.equal(version.clientVersion, '1.1.1-rs')
 
 const roster = await desktop.getAgentRoster()
 assert.equal(roster.primaryConnectionId, 'local')

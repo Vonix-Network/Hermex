@@ -99,8 +99,16 @@ jobs:
       HERMEX_BUILD_TAG: ${{ github.ref_name }}
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
+      ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+      ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+      ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ARTIFACT_SIGNING_ENABLED: ${{ vars.ARTIFACT_SIGNING_ENDPOINT != '' && vars.ARTIFACT_SIGNING_ACCOUNT != '' && vars.ARTIFACT_SIGNING_PROFILE != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
     permissions:
       contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -147,6 +155,61 @@ jobs:
           Compress-Archive -Path "dist/hermex-desktop/*" -DestinationPath "dist/hermex-desktop-windows.zip" -Force
           $hash = (Get-FileHash "dist/hermex-desktop-windows.zip" -Algorithm SHA256).Hash.ToLower()
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist").Path "hermex-desktop-windows.zip.sha256"), "$hash  hermex-desktop-windows.zip`n")
+
+      - name: Report Windows signing prerequisites
+        shell: pwsh
+        run: |
+          $required = [ordered]@{
+            'vars.ARTIFACT_SIGNING_ENDPOINT' = $env:ARTIFACT_SIGNING_ENDPOINT
+            'vars.ARTIFACT_SIGNING_ACCOUNT' = $env:ARTIFACT_SIGNING_ACCOUNT
+            'vars.ARTIFACT_SIGNING_PROFILE' = $env:ARTIFACT_SIGNING_PROFILE
+            'secrets.AZURE_CLIENT_ID' = $env:AZURE_CLIENT_ID
+            'secrets.AZURE_TENANT_ID' = $env:AZURE_TENANT_ID
+            'secrets.AZURE_SUBSCRIPTION_ID' = $env:AZURE_SUBSCRIPTION_ID
+          }
+          $missing = @($required.GetEnumerator() | Where-Object { [string]::IsNullOrWhiteSpace($_.Value) } | ForEach-Object { $_.Key })
+          if ($missing.Count -gt 0) {
+            Write-Host "::warning title=Unsigned Windows desktop build::Missing Artifact Signing configuration: $($missing -join ', '). See docs/CODE-SIGNING.md."
+          } else {
+            Write-Host "Artifact Signing configuration is complete."
+          }
+
+      - name: Azure login for Artifact Signing (OIDC)
+        if: env.ARTIFACT_SIGNING_ENABLED == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign unified hermex.exe (Artifact Signing, RFC 3161 timestamped)
+        if: env.ARTIFACT_SIGNING_ENABLED == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: dist
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Check Windows Authenticode signature (unified hermex.exe)
+        shell: pwsh
+        run: |
+          $exe = "dist/hermex.exe"
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe
+          $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { $null }
+          Write-Host "Authenticode: $($sig.Status) signer=$signer"
+          if ($env:ARTIFACT_SIGNING_ENABLED -eq 'true') {
+            if ($sig.Status -ne 'Valid') { throw "hermex.exe must be validly signed after the signing step, got $($sig.Status)" }
+            if (-not $sig.TimeStamperCertificate) { throw "hermex.exe signature is missing an RFC 3161 timestamp" }
+            Write-Host "::notice title=Windows signature::Valid - $signer (timestamped)"
+          } else {
+            Write-Host "::warning title=Unsigned Windows desktop build::hermex.exe is unsigned; Windows 11 Smart App Control blocks unsigned apps on stock machines. Configure Artifact Signing per docs/CODE-SIGNING.md."
+          }
 
       - name: Upload desktop exe and zip
         uses: actions/upload-artifact@v4

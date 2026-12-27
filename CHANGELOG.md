@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- **Final local sweep gaps closed (billing/cloud/Hermex Router placeholders, secrets surfaces,
+  1.1.0 leftovers, desktop signing wiring)**: local Account & Plan (`billing.state`/
+  `subscription.state` and every billing/subscription mutation) and Hermex Cloud
+  (`/api/cloud/machines|agents`, Add machine → Hermex Cloud, Settings → Machines cloud section)
+  now return/display a **Hermex Router coming soon** state with no Sign in button, no
+  payment/credits controls, no portal hop, and no official Nous URLs; remote Hermes billing and
+  cloud behavior is unchanged. Removed the official Nous Portal fallback URLs from the renderer
+  (billing, cloud agents, boot/diagnostics links, terms/privacy, docs/error links, mobile/desktop
+  download links) and left only a DESIGN.md documentation mention in the bundle. Remaining
+  product-visible `1.1.0` version hardcodes fixed: provider OAuth User-Agent now uses
+  `CARGO_PKG_VERSION`, REPL launch banner uses the crate version, CLI front door reports
+  `upstream Hermes Agent 4f19896848cf` + `hermes-agent-upstream-v1.1.1` install path,
+  `UPSTREAM_COMMIT` matches the v1.1.1 pin, `Cargo.toml` description says v1.1.1. CLI `secrets`
+  help/completion no longer advertises the removed `secrets list` command (v1.1.1 surface) and
+  links to the Hermex repo; `secrets list` still fails closed. Desktop Windows signing now also
+  runs in `.github/workflows/desktop.yml` on the **shipped unified `hermex.exe`** (before
+  `hermex-desktop-release` upload, so `attach-release` carries the signed binary); both Windows
+  jobs require the complete six-entry variables/secrets set and report the exact missing names
+  (currently all six are unset in the repo — owner Azure values remain). `user-device` cancelled
+  commands now report a non-zero exit (124 when no numeric code) instead of 0.
+- **Extended Windows remote-execution proof (final local build)**: Homelab `murphy` (`conn-2`)
+  via `device="user"` with Deploy OpenAI `deepseek-ai/deepseek-v4.1-flash-1214`:
+  first-use consent card Allow → `printf 'LINE1\nLINE2\n'; echo ERR_REMOTE >&2; exit 3` ran on
+  this PC and returned `LINE1`, `LINE2`, `ERR_REMOTE`, exit 3; persisted On ran
+  `cmd.exe //c ver && echo WINDOWS_REMOTE_OK && printf 'PATH_OK\n'` with
+  `Microsoft Windows [Version 10.0.26300.10251]`; second command ran with no card; Don't allow
+  saved Off, denied the marker-file command (`marker exists false`) and persisted
+  `["conn-2","murphy"]:"off"`; direct bridge tests covered stdin (`STDIN_OK`), stderr/exit 5,
+  timeout 1s → exit 124 with no output, cancel (`cancelled:true`, non-zero), grant release
+  refusal, mode off/unset behavior, and descriptor (`windows`, Git Bash `bash.exe`).
 - **`v1.1.1-rs` published and installed on this Windows host**: `build-release` (Windows gate/
   Linux/Windows) and `desktop` workflows green; draft release
   `https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.1-rs` published

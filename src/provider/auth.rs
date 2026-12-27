@@ -724,9 +724,10 @@ impl HttpOAuthTransport {
     ) -> Result<HttpResponse, OAuthError> {
         let parsed = parse_http_url(url)?;
         let request = format!(
-            "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs/1.1.0\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs/{}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             parsed.request_target,
             parsed.authority,
+            env!("CARGO_PKG_VERSION"),
             json_body.len()
         );
         let addresses = (parsed.host.as_str(), parsed.port)
@@ -826,8 +827,8 @@ impl HttpOAuthTransport {
             .map(|value| format!("Authorization: Bearer {value}\r\n"))
             .unwrap_or_default();
         let request = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs/1.1.0\r\nAccept: application/json\r\n{}Connection: close\r\n\r\n",
-            parsed.request_target, parsed.authority, auth
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs/{}\r\nAccept: application/json\r\n{}Connection: close\r\n\r\n",
+            parsed.request_target, parsed.authority, env!("CARGO_PKG_VERSION"), auth
         );
         let addresses = (parsed.host.as_str(), parsed.port)
             .to_socket_addrs()

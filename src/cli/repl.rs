@@ -111,7 +111,11 @@ fn play_launch_animation() {
             }
         }
         out.push_str(&format!(
-            "\x1b[2m  starting Hermex {}  (Hermes Agent v1.1.0 parity)\x1b[0m\n",
+            concat!(
+                "\x1b[2m  starting Hermex {}  (Hermes Agent v",
+                env!("CARGO_PKG_VERSION"),
+                " parity)\x1b[0m\n"
+            ),
             spinner[frame % spinner.len()]
         ));
         let _ = write!(stdout, "{out}");

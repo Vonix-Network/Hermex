@@ -1541,6 +1541,53 @@ async fn session_create_desktop_payload_tolerates_canonical_additive_fields() {
 }
 
 #[tokio::test]
+async fn local_billing_is_a_hermex_router_coming_soon_placeholder() {
+    let harness = Harness::start().await;
+    let mut socket = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut socket).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+
+    let billing = call_ok(&mut socket, 1, "billing.state", json!({})).await;
+    assert_eq!(billing["coming_soon"], true);
+    assert_eq!(billing["router_name"], "Hermex Router");
+    assert_eq!(billing["logged_in"], false);
+    assert_eq!(billing["portal_url"], Value::Null);
+    assert_eq!(billing["keep_going_on_credits"], Value::Null);
+    assert!(!billing.to_string().contains("portal.nousresearch.com"));
+
+    let subscription = call_ok(&mut socket, 2, "subscription.state", json!({})).await;
+    assert_eq!(subscription["coming_soon"], true);
+    assert_eq!(subscription["router_name"], "Hermex Router");
+    assert_eq!(subscription["portal_url"], Value::Null);
+    assert!(!subscription.to_string().contains("portal.nousresearch.com"));
+
+    for (id, method) in [
+        (3, "subscription.preview"),
+        (4, "subscription.change"),
+        (5, "subscription.resume"),
+        (6, "subscription.upgrade"),
+        (7, "billing.charge"),
+        (8, "billing.charge_status"),
+        (9, "billing.step_up"),
+        (10, "billing.auto_reload"),
+        (11, "billing.keep_going_on_credits"),
+    ] {
+        let response = call_ok(&mut socket, id, method, json!({})).await;
+        assert_eq!(response["ok"], false, "{method}: {response}");
+        assert_eq!(response["code"], "hermex_router_coming_soon", "{method}");
+        assert!(
+            response["error"]
+                .as_str()
+                .is_some_and(|text| text.contains("Hermex Router is coming soon")),
+            "{method}: {response}"
+        );
+    }
+
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test]
 async fn desktop_compat_methods_dispatch_without_unknown_method_errors() {
     let harness = Harness::start().await;
     let mut socket = connect(harness.address, &harness.ticket()).await;

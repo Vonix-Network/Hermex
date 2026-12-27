@@ -1,6 +1,6 @@
 # CLI family matrix
 
-Pinned oracle: Hermes Agent v1.1.0 (`064c0c9df2d1df27a813b5978bcd11fd757dcb2d`),
+Pinned oracle: Hermes Agent v1.1.1 (`4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`),
 `hermes_cli/subcommands/*.py` plus the parser-registered top-level commands in
 `hermes_cli/main.py` / `hermes_cli/_parser.py`.
 

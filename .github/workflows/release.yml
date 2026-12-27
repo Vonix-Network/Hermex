@@ -32,7 +32,13 @@ jobs:
       # AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_SUBSCRIPTION_ID secrets with a
       # federated GitHub OIDC credential — see docs/CODE-SIGNING.md. Until then the
       # Windows build is unsigned and the workflow prints a warning.
-      ARTIFACT_SIGNING_ENABLED: ${{ vars.ARTIFACT_SIGNING_ACCOUNT != '' && secrets.AZURE_CLIENT_ID != '' }}
+      ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+      ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+      ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ARTIFACT_SIGNING_ENABLED: ${{ vars.ARTIFACT_SIGNING_ENDPOINT != '' && vars.ARTIFACT_SIGNING_ACCOUNT != '' && vars.ARTIFACT_SIGNING_PROFILE != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -92,6 +98,25 @@ jobs:
           Copy-Item packaging/windows/* "$dir/" -Recurse -Force
           Copy-Item skills "$dir/skills" -Recurse -Force
           Copy-Item PORTING.md, CHANGELOG.md, Dockerfile, .dockerignore "$dir/" -ErrorAction SilentlyContinue
+
+      - name: Report Windows signing prerequisites
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $required = [ordered]@{
+            'vars.ARTIFACT_SIGNING_ENDPOINT' = $env:ARTIFACT_SIGNING_ENDPOINT
+            'vars.ARTIFACT_SIGNING_ACCOUNT' = $env:ARTIFACT_SIGNING_ACCOUNT
+            'vars.ARTIFACT_SIGNING_PROFILE' = $env:ARTIFACT_SIGNING_PROFILE
+            'secrets.AZURE_CLIENT_ID' = $env:AZURE_CLIENT_ID
+            'secrets.AZURE_TENANT_ID' = $env:AZURE_TENANT_ID
+            'secrets.AZURE_SUBSCRIPTION_ID' = $env:AZURE_SUBSCRIPTION_ID
+          }
+          $missing = @($required.GetEnumerator() | Where-Object { [string]::IsNullOrWhiteSpace($_.Value) } | ForEach-Object { $_.Key })
+          if ($missing.Count -gt 0) {
+            Write-Host "::warning title=Unsigned Windows build::Missing Artifact Signing configuration: $($missing -join ', '). See docs/CODE-SIGNING.md."
+          } else {
+            Write-Host "Artifact Signing configuration is complete."
+          }
 
       - name: Azure login for Artifact Signing (OIDC)
         if: runner.os == 'Windows' && env.ARTIFACT_SIGNING_ENABLED == 'true'

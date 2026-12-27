@@ -267,7 +267,14 @@ function CloudEditorNotice({ load, onCancel }: { load: CloudMachinesLoad; onCanc
 
   return (
     <>
-      <ListRow description={signedIn ? copy.editorSignedIn : copy.page.signInDesc} title={copy.title} />
+      <ListRow
+        description={
+          signedIn
+            ? copy.editorSignedIn
+            : 'Hermex Router is coming soon. Local Hermex Cloud machines and Nous Portal sign-in are not available yet; connect to a remote Hermes instance for Nous Portal and cloud machines.'
+        }
+        title={copy.title}
+      />
       <div className="flex justify-end gap-2">
         <Button onClick={onCancel} size="sm" variant="ghost">
           {t.settings.connections.cancel}

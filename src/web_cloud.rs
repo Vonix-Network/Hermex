@@ -41,7 +41,16 @@ fn route(request: &Request, path: &str) -> Response {
             );
         }
         if path == "/api/cloud/agents" {
-            return Response::json(200, &json!({"agents": [], "orgs": []}));
+            return Response::json(
+                200,
+                &json!({
+                    "agents": [],
+                    "orgs": [],
+                    "comingSoon": true,
+                    "routerName": "Hermex Router",
+                    "note": "Hermex Router is coming soon. Local Nous Portal support has been removed; connect to a remote Hermes instance for Nous Portal and cloud machines.",
+                }),
+            );
         }
         return Response::json(
             401,

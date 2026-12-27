@@ -478,6 +478,10 @@ async fn local_models_audio_files_and_cloud_shapes() {
     assert_ne!(machines["hermesIpc"], "not-found");
     assert_eq!(machines["value"]["accounts"], json!([]));
     assert_eq!(machines["value"]["comingSoon"], true);
+    let cloud_agents = api.request("GET", "/api/cloud/agents", None).await.unwrap();
+    assert_eq!(cloud_agents["value"]["agents"], json!([]));
+    assert_eq!(cloud_agents["value"]["comingSoon"], true);
+    assert_eq!(cloud_agents["value"]["routerName"], "Hermex Router");
 
     drop(runtime);
     let _ = fs::remove_dir_all(root);

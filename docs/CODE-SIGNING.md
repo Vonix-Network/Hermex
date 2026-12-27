@@ -68,14 +68,17 @@ so signatures stay valid after the short-lived certificate expires.
   (the PowerShell helpers are scripts and are not policy-gated when run in memory by
   the one-liner). If any future kit adds `.exe`/`.dll` payloads, sign those too
   (`files-folder-filter: exe,dll`).
-- Tauri desktop builds from `.github/workflows/desktop.yml` are not published in the
-  p9 release asset; when they are, they need the same signing step.
+- Tauri desktop builds from `.github/workflows/desktop.yml` are the shipped unified
+  `hermex.exe`; that job now runs the same signing and verification step before uploading
+  the release artifact.
 - No user action, no admin rights, no execution-policy change: a signed `hermex.exe`
   runs under SAC, and the one-liner is unchanged.
 
 ### Pipeline support (already wired, credential-gated)
 
-`.github/workflows/release.yml` (Windows matrix job) now:
+`.github/workflows/release.yml` (Windows matrix job) **and** `.github/workflows/desktop.yml`
+(`desktop-windows`, the job whose unified `hermex.exe` replaces the release zip in
+`attach-release`) now:
 
 1. stages `dist/hermex-windows-x64/` (build + copy `hermex.exe`, packaging, skills),
 2. logs in to Azure with **OIDC** (`azure/login@v3`) and signs the staged `.exe` with
@@ -85,8 +88,14 @@ so signatures stay valid after the short-lived certificate expires.
    build if signing is enabled and the signature is not valid),
 4. only then zips + writes the `.sha256` (so the hash covers the signed binary).
 
-Signing activates when all of these exist in the `Vonix-Network/Hermex` repo
-settings (nothing else is needed):
+`desktop.yml` signs `dist/hermex.exe` after the unified binary is copied out of the Tauri build
+and before the `hermex-desktop-release` artifact is uploaded; `attach-release` puts that signed
+exe into `hermex-windows-x64.zip`. Both Windows jobs print a preflight listing the exact missing
+repo variables/secrets (and stay green with an `::warning` while signing is unconfigured).
+
+Signing activates when all six of these exist in the `Vonix-Network/Hermex` repo settings
+(nothing else is needed; the workflow requires the complete set so a partial config cannot
+produce a half-signed build):
 
 | Kind | Name | Value |
 | --- | --- | --- |
@@ -101,10 +110,13 @@ The app registration needs a **federated credential** for this repo (GitHub OIDC
 the `Artifact Signing Certificate Profile Signer` role on the signing account. The
 workflow grants `id-token: write` and uses OIDC — no client secret is stored.
 
-Until the variables/secrets exist, the release job stays green and prints an
-`::warning` "Unsigned Windows build"; `official-installer-e2e` prints the installed
-binary's signature status and (once signing is configured) fails if it is not
-`Valid`.
+Current repository state (checked 2026-12-27 via `gh variable list` / `gh secret list`):
+**none of the six are set** (`ARTIFACT_SIGNING_ENDPOINT`, `ARTIFACT_SIGNING_ACCOUNT`,
+`ARTIFACT_SIGNING_PROFILE`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`).
+The wiring and fixtures are complete and tested (`tests/windows_packaging.rs`); only the
+owner-provided Azure values remain. Until they are set, both Windows jobs stay green and print
+an `::warning` naming the missing entries; the installed release is unsigned and subject to
+Smart App Control on stock Windows 11.
 
 ## Signing options (verified Dec 2026) — what Pargon must choose
 

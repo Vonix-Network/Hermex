@@ -585,8 +585,12 @@ pub fn exec(payload: &Value) -> Value {
         output.truncate(MAX_OUTPUT_BYTES);
     }
     let text = String::from_utf8_lossy(&output).into_owned();
-    let exit_code = status.and_then(|status| status.code()).unwrap_or(if status.is_some() { 0 } else { 124 });
-    let exit_code = if status.is_none() { 124 } else { exit_code };
+    // Cancelled/killed processes have no numeric code; report the same non-success
+    // 124 the timeout path uses instead of pretending the command succeeded.
+    let exit_code = match status {
+        Some(status) => status.code().unwrap_or(124),
+        None => 124,
+    };
     json!({
         "ok": true,
         "result": {

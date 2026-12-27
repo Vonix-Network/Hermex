@@ -73,6 +73,9 @@ def run(binary: list[str], args: list[str], home: Path) -> tuple[int, str, str]:
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home),
         "HERMES_HOME": str(home / ".hermes"),
+        # Hermex reads HERMEX_HOME first; setting both keeps the sandbox path identical for the
+        # oracle and the port and avoids the one-time legacy HERMES_HOME deprecation notice.
+        "HERMEX_HOME": str(home / ".hermes"),
         "TERM": "dumb",
         "NO_COLOR": "1",
         "LANG": "C.UTF-8",
@@ -146,9 +149,52 @@ def remove_tree(path: Path, attempts: int = 8) -> None:
 
 
 def normalize(text: str) -> str:
+    text = text.replace("\r\n", "\n")
     text = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<uuid>", text)
     text = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?\b", "<ts>", text)
     return text
+
+
+_BRAND_REPLACEMENTS = (
+    ("HERMEX_", "HERMES_"),
+    ("Hermex", "Hermes"),
+    ("hermex", "hermes"),
+    ("~/.hermex", "~/.hermes"),
+    ("/etc/hermex", "/etc/hermes"),
+    (".hermex", ".hermes"),
+)
+
+
+def normalize_brand(text: str) -> str:
+    """Canonicalize the product brand before oracle comparison (RB-02 ADR).
+
+    This is intentionally narrow: only Hermex/Hermes product tokens, env prefix,
+    home path, and `*.service`/`.hermex` path spelling are folded to the upstream
+    spelling for comparison. Option names, flags, counts and wording are never
+    rewritten.
+    """
+    for product, upstream in _BRAND_REPLACEMENTS:
+        text = text.replace(product, upstream)
+    return text
+
+
+_VERSION_HEADER_RE = re.compile(
+    r"^(?:Hermes|Hermex)(?: Agent)? (v\d+\.\d+\.\d+ \([^)]*\) · \S+ · )", re.M
+)
+
+
+def normalize_version(text: str) -> str:
+    """Compare only the stable release header of `--version`.
+
+    Upstream prints Python/SDK/install-method lines that describe the Python
+    packaging; Hermex reports its own Rust install identity. The brand-neutral
+    version header (`v1.1.0 (2026.9.24) · stable · ...`) is the parity contract;
+    see parity/BRAND-NORMALIZATION.md.
+    """
+    match = _VERSION_HEADER_RE.search(text)
+    if match:
+        return match.group(1).rstrip(" ·")
+    return strip_update_status(text)
 
 
 _SANDBOX_PATH_RE = re.compile(
@@ -256,8 +302,10 @@ def main() -> int:
         else:
             o_out, r_out = normalize(o_out), normalize(r_out)
             o_err, r_err = normalize(o_err), normalize(r_err)
+        o_out, r_out = normalize_brand(o_out), normalize_brand(r_out)
+        o_err, r_err = normalize_brand(o_err), normalize_brand(r_err)
         if "--version" in argv:
-            o_out, r_out = strip_update_status(o_out), strip_update_status(r_out)
+            o_out, r_out = normalize_version(o_out), normalize_version(r_out)
         problems = []
         if o_rc != r_rc:
             problems.append(f"exit {o_rc} != {r_rc}")

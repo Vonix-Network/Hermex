@@ -2528,3 +2528,96 @@ async fn interactive_secret_round_trip_saves_privately_and_returns_reference() {
     assert!(missing.is_empty());
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_http_failure_names_route_and_logs_context() {
+    let body = r#"{"error":{"message":"fixture remote unavailable"}}"#;
+    let response = format!(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let server = fixture_server(vec![fixture_response(response)]);
+    let profile_root = std::env::temp_dir().join(format!(
+        "hermes-rs-gateway-provider-profile-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&profile_root).unwrap();
+    fs::write(
+        profile_root.join("custom-endpoints.json"),
+        serde_json::to_string(&json!([{
+            "id": "deploy",
+            "name": "Deploy",
+            "base_url": server.base_url,
+            "api_mode": "chat_completions",
+            "discover_models": false,
+            "model": "zai-org/glm-5.3-flash",
+            "models": ["zai-org/glm-5.3-flash"]
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let profile = ProfileHome {
+        root: profile_root.clone(),
+        home: profile_root.clone(),
+        name: "default".to_owned(),
+    };
+    let provider = GatewayProviderConfig::new(server.base_url.clone(), "zai-org/glm-5.3-flash")
+        .with_provider("deploy")
+        .with_profile_home(profile);
+    let harness = Harness::start(Some(provider)).await;
+    let (mut viewer, session_id, _created) =
+        connect_session(&harness, Some(json!(["clarify"]))).await;
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "hello", "input_id": "provider-503"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started");
+    let start = next_event(&mut viewer).await;
+    assert_eq!(start["params"]["type"], "message.start");
+    let error = next_event(&mut viewer).await;
+    assert_eq!(error["params"]["type"], "error");
+    let message = error["params"]["payload"]["message"].as_str().unwrap();
+    assert!(message.contains("provider \"deploy\""), "{message}");
+    assert!(message.contains(&server.base_url), "{message}");
+    assert!(message.contains("503"), "{message}");
+    assert!(!message.contains("local provider returned"), "{message}");
+    assert!(
+        !message.contains("fixture remote unavailable"),
+        "provider body must not leak: {message}"
+    );
+    let complete = next_event(&mut viewer).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["payload"]["status"], "error");
+    assert_eq!(
+        complete["params"]["payload"]["failure_reason"],
+        "provider_error"
+    );
+
+    let log = fs::read_to_string(harness.root.join("desktop-bridge.log"))
+        .expect("provider failure is logged locally");
+    let entry: Value = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["kind"] == "provider-error")
+        .expect("provider-error log line");
+    assert_eq!(entry["provider"], "deploy");
+    assert_eq!(entry["model"], "zai-org/glm-5.3-flash");
+    assert_eq!(entry["base_url"], server.base_url);
+    assert_eq!(entry["provider_scope"], "local");
+    assert_eq!(entry["status"], 503);
+    assert_eq!(entry["reason"], "provider_error");
+    assert_eq!(entry["profile"], "default");
+    assert!(entry["session_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
+    assert!(server.finish().len() == 1);
+    let _ = fs::remove_dir_all(&profile_root);
+    harness.shutdown().await;
+}

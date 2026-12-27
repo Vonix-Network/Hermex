@@ -25,6 +25,26 @@ used the fixture gateway suites; remote checks used the saved Homelab SSH connec
 | No repeated reloads | PASS | Tauri watchdog diagnostics-only; heartbeat file shows `reloads:0, stalls:0` across idle + remote-use checks |
 | Official-fetch audit | PASS | `docs/HERMEX-OFFICIAL-FETCH-AUDIT.md`; live `/api/hermex/backend/status` reports `official_hermes_pulls:"disabled"`, notices disabled; remote `/api/hermes/update/check` returns neutral disabled response |
 
+### Provider error classification / logging live proof (Windows, rebuilt desktop binary)
+
+- Isolated dead local endpoint profile: chat surfaced `local provider "deadlocal"
+  (http://127.0.0.1:1/v1) connection failed: ...`; `desktop-bridge.log` recorded `kind:
+  "provider-error"`, `provider_scope:"local"`, `provider:"deadlocal"`, `base_url:
+  "http://127.0.0.1:1/v1"`, `model:"dead-model"`, `reason:"provider_error"`, session/profile ids.
+- Read-only copy of Pargon's real profile (legacy `Deploy` sidecar, config `openai-codex`):
+  `/api/providers/custom-endpoints` and `/api/model/options` reported `Deploy` with
+  `is_remote:true`, `endpoint_scope:"remote"`, `has_api_key:true`; Settings → Providers →
+  Advanced → Custom Endpoints rendered **Deploy / Remote**; model picker listed Deploy +
+  DeepSeek V4.1 Flash 1017/1214 and GLM 5.3. Selecting GLM 5.3 and sending a chat turn used
+  Deploy and surfaced `remote provider "deploy" (https://api.deploy.com/api/v1) returned HTTP
+  status 400`; log line: `provider_scope:"remote"`, `provider:"deploy"`, `status:400`,
+  `base_url:"https://api.deploy.com/api/v1"`, `model:"zai-org/glm-5.3-flash"`.
+- Clicking **Use** wrote canonical `providers.deploy`, `model.provider: deploy`, `base_url` and
+  `key_env` into `config.yaml`, removed `custom-endpoints.json`, and reported `is_current:true`,
+  `source:"providers"`. After desktop restart on the same profile, options/UI still showed
+  `deploy` current/authenticated/remote/selectable; a new chat again used Deploy with the same
+  remote-labelled error; `unsupported_host` count in `desktop-bridge.log` was 0.
+
 ## CLI inventory and fixture execution
 
 `hermex --version` → `Hermex v1.1.1 (2026.9.24) · stable · upstream Hermes Agent 4f19896848cf`

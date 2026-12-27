@@ -46,6 +46,7 @@ pub mod plugins;
 pub mod profile_lifecycle;
 pub mod prompt_cache_miss;
 pub mod provider;
+pub mod provider_log;
 pub mod redial_backoff;
 pub mod remote_power;
 pub mod report_export;

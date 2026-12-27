@@ -767,7 +767,7 @@ function NoProviderKeys() {
   )
 }
 
-// Surfaces the "Local / custom endpoint" entry point directly in the API-keys
+// Surfaces the "Remote / custom endpoint" entry point directly in the API-keys
 // tab so users can add any OpenAI-compatible endpoint (Zyphra, vLLM, Ollama…)
 // from the GUI. The composer pill and the providers "have an API key" affordance
 // both dead-end on the env-var-driven key catalog, which never lists a custom
@@ -778,9 +778,7 @@ function NoProviderKeys() {
 // verbatim as a banner (see ReasonNotice in onboarding/index.tsx), and we don't
 // want a raw identifier like "providers-keys-tab" showing as literal text.
 function LocalEndpointRow({ onOpen }: { onOpen: (reason: null | string) => void }) {
-  const { t } = useI18n()
   const redesign = usePortalShell()
-  const copy = t.settings.providers.localEndpoint
 
   return (
     <RowButton
@@ -793,9 +791,9 @@ function LocalEndpointRow({ onOpen }: { onOpen: (reason: null | string) => void 
       onClick={() => onOpen(null)}
     >
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="truncate text-[length:var(--conversation-text-font-size)] font-semibold">{copy.title}</span>
+        <span className="truncate text-[length:var(--conversation-text-font-size)] font-semibold">Remote / custom endpoint</span>
         <span className="truncate text-[length:var(--conversation-caption-font-size)] leading-5 text-muted-foreground">
-          {copy.description}
+          Connect a remote or local OpenAI-compatible endpoint (Deploy, Zyphra, vLLM, Ollama, etc).
         </span>
       </div>
       <ChevronRight className="size-4 text-muted-foreground transition group-hover:text-foreground" />

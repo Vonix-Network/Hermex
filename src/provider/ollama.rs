@@ -879,7 +879,7 @@ fn local_request(
         .collect::<Vec<_>>();
     if addresses.is_empty() {
         return Err(ProviderError::connection(
-            "local server resolved no loopback address",
+            "provider resolved no loopback address",
         ));
     }
     if addresses.iter().any(|address| !address.ip().is_loopback()) {
@@ -926,23 +926,23 @@ fn local_request(
     head.push_str("Connection: close\r\n\r\n");
     stream
         .write_all(head.as_bytes())
-        .map_err(|error| ProviderError::from_io("local request write", error))?;
+        .map_err(|error| ProviderError::from_io("request write", error))?;
     if let Some(body) = body {
         stream
             .write_all(body)
-            .map_err(|error| ProviderError::from_io("local request body write", error))?;
+            .map_err(|error| ProviderError::from_io("request body write", error))?;
     }
     stream
         .shutdown(std::net::Shutdown::Write)
-        .map_err(|error| ProviderError::from_io("local request shutdown", error))?;
+        .map_err(|error| ProviderError::from_io("request shutdown", error))?;
     let mut response = Vec::new();
     stream
         .take((super::MAX_HTTP_RESPONSE_BYTES + 1) as u64)
         .read_to_end(&mut response)
-        .map_err(|error| ProviderError::from_io("local response read", error))?;
+        .map_err(|error| ProviderError::from_io("response read", error))?;
     if response.len() > super::MAX_HTTP_RESPONSE_BYTES {
         return Err(ProviderError::malformed_response(
-            "local server response exceeds the bounded response size",
+            "provider response exceeds the bounded response size",
         ));
     }
     let (status, body, _) = super::api_mode::parse_http_envelope(&response)?;

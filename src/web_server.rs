@@ -1951,6 +1951,10 @@ fn model_option_from_env(
             .filter(|value| !value.is_empty())
             .unwrap_or(&slug)
             .to_owned();
+        let endpoint_scope = endpoint
+            .get("endpoint_scope")
+            .and_then(Value::as_str)
+            .unwrap_or("local");
         let mut row = json!({
             "slug": slug,
             "name": name,
@@ -1960,6 +1964,8 @@ fn model_option_from_env(
             "auth_type": "api_key",
             "authenticated": true,
             "source": "custom_endpoint",
+            "endpoint_scope": endpoint_scope,
+            "is_remote": endpoint_scope == "remote",
         });
         if let Some(object) = row.as_object_mut() {
             if let Some(key_env) = endpoint
@@ -2212,6 +2218,7 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
         };
         let transport = crate::provider::auth::HttpOAuthTransport;
         let mut last_error = String::new();
+        let mut last_status: Option<u16> = None;
         for url in &candidates {
             match transport.get(url, api_key.as_deref(), std::time::Duration::from_secs(6)) {
                 Ok(response) if (200..300).contains(&response.status) => {
@@ -2264,12 +2271,32 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
                     );
                 }
                 Ok(response) => {
+                    last_status = Some(response.status);
                     last_error = format!("{url} returned HTTP {}", response.status);
                 }
                 Err(error) => {
+                    last_status = None;
                     last_error = error.to_string();
                 }
             }
+        }
+        let transport_label = if api_mode.is_empty() {
+            "chat_completions"
+        } else {
+            api_mode.as_str()
+        };
+        let endpoint_id = body.get("id").and_then(Value::as_str).unwrap_or("");
+        let endpoint_name = body.get("name").and_then(Value::as_str).unwrap_or("");
+        if !last_error.is_empty() {
+            crate::provider_log::log_endpoint_error(
+                &home.home,
+                endpoint_id,
+                endpoint_name,
+                &trimmed,
+                transport_label,
+                &last_error,
+                last_status,
+            );
         }
         return Response::json(
             200,
@@ -2280,7 +2307,7 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
                 "models": [],
                 "model_details": [],
                 "resolved_base_url": trimmed,
-                "transport_checked": if api_mode.is_empty() { "chat_completions" } else { api_mode.as_str() },
+                "transport_checked": transport_label,
             }),
         );
     }

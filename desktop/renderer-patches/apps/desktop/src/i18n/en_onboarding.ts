@@ -33,8 +33,8 @@ export const enOnboarding: Translations['onboarding'] = {
     gemini: { short: 'Gemini models', description: 'Direct access to Google Gemini models.' },
     xai: { short: 'Grok models', description: 'Direct access to xAI Grok models.' },
     local: {
-      short: 'self-hosted',
-      description: 'Point Hermes at a local or self-hosted OpenAI-compatible endpoint (vLLM, llama.cpp, Ollama, etc).'
+      short: 'remote or local endpoint',
+      description: 'Point Hermes at a remote or local OpenAI-compatible endpoint (Deploy, vLLM, llama.cpp, Ollama, etc).'
     }
   },
   backToSignIn: 'Back to sign in',

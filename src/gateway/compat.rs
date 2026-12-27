@@ -1060,6 +1060,18 @@ fn config_set(
         }
         "reasoning" => {
             let raw = raw_text.trim().to_ascii_lowercase();
+            if raw.is_empty() {
+                // An older desktop preset persisted `effort: ""` after a rollback and re-sent it on
+                // the next model pick. Empty means "keep the current/default effort", not an error.
+                let merged = load_config_json(&home);
+                let current = json_get(&merged, "agent.reasoning_effort")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or("medium")
+                    .to_owned();
+                return Ok(json!({"key": "reasoning", "value": current}));
+            }
             let reported = match raw.as_str() {
                 "show" | "on" => "show",
                 "hide" | "off" => "hide",
@@ -4434,13 +4446,32 @@ fn session_mutate(
             Ok(Value::Object(receipt))
         }
         "reasoning" => {
-            let effort = payload
+            let requested = payload
                 .get("effort")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .map(str::to_ascii_lowercase)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| dom_err(id.clone(), 4002, "reasoning effort required"))?;
+                .unwrap_or_default();
+            if requested.is_empty() {
+                let merged = load_config_json(&home);
+                let current = json_get(&merged, "agent.reasoning_effort")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or("medium")
+                    .to_owned();
+                let (revision, execution_generation) = session_id
+                    .as_deref()
+                    .and_then(|sid| guard.sessions.get(sid))
+                    .map(|session| (session.revision, session.execution_generation))
+                    .unwrap_or((0, 0));
+                receipt.insert("effort".into(), json!(current));
+                receipt.insert("status".into(), json!("applied"));
+                receipt.insert("revision".into(), json!(revision));
+                receipt.insert("execution_generation".into(), json!(execution_generation));
+                return Ok(Value::Object(receipt));
+            }
+            let effort = requested;
             let valid = matches!(
                 effort.as_str(),
                 "none"

@@ -11498,10 +11498,37 @@ fn execute_gateway_turn(job: &GatewayTurnJob) -> GatewayTurnFinish {
         Err(_error) if job.cancel.is_cancelled() => GatewayTurnFinish::Cancelled {
             reason: "cancelled".to_owned(),
         },
-        Err(AppError::Deadline(message)) => GatewayTurnFinish::Failed {
-            reason: "timeout".to_owned(),
-            message,
-        },
+        Err(AppError::Deadline(message)) => {
+            let provider_name = job
+                .provider
+                .provider
+                .clone()
+                .unwrap_or_else(|| "custom".to_owned());
+            let scope = crate::provider_log::provider_scope(&provider_name, &job.provider.base_url);
+            let visible = crate::provider_log::format_provider_error(
+                &provider_name,
+                &job.provider.base_url,
+                &message,
+            );
+            crate::provider_log::log_provider_error(
+                &job.profile_home,
+                &job.profile_id,
+                &job.session_id,
+                &job.durable_session_id,
+                &provider_name,
+                &job.provider.model,
+                &job.provider.base_url,
+                "timeout",
+                scope,
+                crate::provider_log::status_from_message(&message),
+                &visible,
+                &message,
+            );
+            GatewayTurnFinish::Failed {
+                reason: "timeout".to_owned(),
+                message: visible,
+            }
+        }
         Err(AppError::InvalidInput(message)) if message.contains("tool loop cancelled") => {
             GatewayTurnFinish::Cancelled {
                 reason: "cancelled".to_owned(),
@@ -11518,9 +11545,34 @@ fn execute_gateway_turn(job: &GatewayTurnJob) -> GatewayTurnFinish {
             } else {
                 "provider_error"
             };
+            let provider_name = job
+                .provider
+                .provider
+                .clone()
+                .unwrap_or_else(|| "custom".to_owned());
+            let scope = crate::provider_log::provider_scope(&provider_name, &job.provider.base_url);
+            let visible = crate::provider_log::format_provider_error(
+                &provider_name,
+                &job.provider.base_url,
+                &message,
+            );
+            crate::provider_log::log_provider_error(
+                &job.profile_home,
+                &job.profile_id,
+                &job.session_id,
+                &job.durable_session_id,
+                &provider_name,
+                &job.provider.model,
+                &job.provider.base_url,
+                reason,
+                scope,
+                crate::provider_log::status_from_message(&message),
+                &visible,
+                &message,
+            );
             GatewayTurnFinish::Failed {
                 reason: reason.to_owned(),
-                message,
+                message: visible,
             }
         }
         Err(AppError::Persistence(error)) => GatewayTurnFinish::Failed {

@@ -488,7 +488,7 @@ impl ProviderError {
     fn http_status_with_retry_after(status: u16, retry_after: Option<Duration>) -> Self {
         let mut error = Self::new(
             ProviderErrorKind::HttpStatus,
-            format!("local provider returned HTTP status {status}"),
+            format!("provider returned HTTP status {status}"),
         );
         error.status = Some(status);
         error.retry_after = retry_after;
@@ -543,7 +543,15 @@ impl ProviderError {
 
 impl Display for ProviderError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        // HTTP providers are called locally even when they target a remote endpoint; the old
+        // "local provider" prefix mislabelled remote custom providers as local models. The route
+        // layer prefixes the real provider id, URL and remote/local scope.
+        if let Some(rest) = self.message.strip_prefix("local provider ") {
+            f.write_str("provider ")?;
+            f.write_str(rest)
+        } else {
+            f.write_str(&self.message)
+        }
     }
 }
 
@@ -1609,7 +1617,14 @@ impl Endpoint {
     }
 
     fn host_header(&self) -> String {
-        format!("{}:{}", self.host, self.port)
+        // Origin servers and reverse proxies key on the default-port-less Host. Sending
+        // `api.deploy.com:443` produced HTTP 503 from Deploy's proxy for every custom-provider
+        // request even though port 443 is the HTTPS default.
+        if (self.secure && self.port == 443) || (!self.secure && self.port == 80) {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
     }
 
     fn request_path(&self) -> &str {
@@ -2872,7 +2887,10 @@ mod tests {
         let endpoint = Endpoint::parse("https://api.example.test/v1").unwrap();
         assert!(endpoint.secure);
         assert_eq!(endpoint.socket_address(), "api.example.test:443");
+        assert_eq!(endpoint.host_header(), "api.example.test");
         assert_eq!(endpoint.request_path(), "/v1/chat/completions");
+        let custom_port = Endpoint::parse("https://api.example.test:8443/v1").unwrap();
+        assert_eq!(custom_port.host_header(), "api.example.test:8443");
     }
 
     #[test]

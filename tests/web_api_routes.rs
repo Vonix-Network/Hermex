@@ -743,7 +743,36 @@ async fn custom_endpoint_persists_into_providers_model_options_and_activation() 
         .find(|row| row["slug"] == "deploy")
         .expect("legacy custom endpoint must appear in model options");
     assert_eq!(deploy_row["is_current"], false);
+    assert_eq!(deploy_row["is_remote"], true);
+    assert_eq!(deploy_row["endpoint_scope"], "remote");
+    assert_eq!(deploy_row["base_url"], "https://api.deploy.test/v1");
     assert_eq!(deploy_row["models"].as_array().unwrap().len(), 3);
+
+    let failed_probe = api
+        .request(
+            "POST",
+            "/api/providers/custom-endpoints/validate",
+            Some(&json!({
+                "name": "Local dead",
+                "base_url": "http://127.0.0.1:1/v1",
+                "discover_models": true
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed_probe["value"]["reachable"], false, "{failed_probe}");
+    let probe_log = fs::read_to_string(root.join("desktop-bridge.log"))
+        .expect("failed endpoint probe must be logged locally");
+    let probe_entry: serde_json::Value = probe_log
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .find(|line: &serde_json::Value| line["kind"] == "provider-endpoint-error")
+        .expect("provider-endpoint-error log line");
+    assert_eq!(probe_entry["provider_scope"], "local");
+    assert_eq!(probe_entry["base_url"], "http://127.0.0.1:1/v1");
+    assert!(probe_entry["detail"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty()));
 
     let saved = api
         .request(
@@ -775,6 +804,8 @@ async fn custom_endpoint_persists_into_providers_model_options_and_activation() 
         .expect("saved endpoint returned");
     assert_eq!(acme["is_current"], true);
     assert_eq!(acme["has_api_key"], true);
+    assert_eq!(acme["is_remote"], true);
+    assert_eq!(acme["endpoint_scope"], "remote");
     assert_eq!(acme["models"], json!(["acme/model-1", "acme/model-2"]));
     assert_eq!(acme["context_length"], 32768);
 
@@ -818,6 +849,8 @@ async fn custom_endpoint_persists_into_providers_model_options_and_activation() 
         .find(|row| row["slug"] == "acme")
         .expect("saved endpoint must be selectable");
     assert_eq!(acme_row["is_current"], true);
+    assert_eq!(acme_row["is_remote"], true);
+    assert_eq!(acme_row["endpoint_scope"], "remote");
     assert_eq!(acme_row["models"], json!(["acme/model-1", "acme/model-2"]));
 
     // Restart: a fresh server over the same home still lists the provider and model options.

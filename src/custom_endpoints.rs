@@ -264,6 +264,13 @@ pub fn normalize_entry(id: &str, raw: &Value, source: &str) -> Option<Value> {
         json!(context_length_of(raw, &model)),
     );
     normalized.insert("source".into(), json!(source));
+    let scope = if crate::provider_log::endpoint_is_remote(&base_url) {
+        "remote"
+    } else {
+        "local"
+    };
+    normalized.insert("endpoint_scope".into(), json!(scope));
+    normalized.insert("is_remote".into(), json!(scope == "remote"));
     Some(Value::Object(normalized))
 }
 

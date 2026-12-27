@@ -372,6 +372,8 @@ export interface CustomEndpoint {
   has_api_key: boolean
   id: string
   is_current?: boolean
+  endpoint_scope?: 'local' | 'remote'
+  is_remote?: boolean
   model: string
   models: string[]
   name: string

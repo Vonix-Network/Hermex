@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- **Remote custom-provider errors stay labelled remote and are logged locally**: failed provider
+  turns now format the error with the named provider, endpoint URL and `remote`/`local` scope
+  (for example `remote provider "deploy" (https://api.deploy.com/api/v1) returned HTTP status
+  400`), never the old scope-less `local provider returned ...` wording for a remote endpoint.
+  Every failed turn appends a JSON `provider-error` line to `desktop-bridge.log` with `provider`,
+  `model`, `base_url`, `provider_scope`, `status`, `reason`, `session_id`, `durable_session_id`,
+  `profile` and sanitized `detail`; provider HTTP response bodies are never echoed. Failed
+  endpoint probes (Settings **Test** / model discovery) log `provider-endpoint-error` with the
+  same scope/URL context. Custom endpoints expose `is_remote`/`endpoint_scope` in
+  `/api/providers/custom-endpoints` and `/api/model/options`; Settings → Providers → Advanced →
+  Custom Endpoints renders a `Remote`/`Local` pill on each row and the API-keys entry is renamed
+  **Remote / custom endpoint**. Empty persisted reasoning-effort presets are sanitized and
+  `config.set reasoning value=""` is a no-op instead of a model-option error.
+  Live Windows proof with the rebuilt desktop binary on this host: (1) isolated dead local
+  endpoint profile — chat surfaced `local provider "deadlocal" (http://127.0.0.1:1/v1)
+  connection failed: ...`, and `desktop-bridge.log` recorded `kind:"provider-error"`,
+  `provider_scope:"local"`, `provider:"deadlocal"`, `base_url:"http://127.0.0.1:1/v1"`,
+  `model:"dead-model"`, `reason:"provider_error"`, session/profile ids; (2) read-only copy of
+  Pargon's real profile (legacy `Deploy` sidecar, config `openai-codex`) — API returned `Deploy`
+  with `is_remote:true`, `endpoint_scope:"remote"`, `has_api_key:true`; Settings → Providers →
+  Custom Endpoints displayed **Deploy / Remote**; model picker listed Deploy + all 3 models,
+  selecting **GLM 5.3** and sending a turn through Deploy surfaced `remote provider "deploy"
+  (https://api.deploy.com/api/v1) returned HTTP status 400`, and the log line carried
+  `provider_scope:"remote"`, `status:400`, `model:"zai-org/glm-5.3-flash"`; clicking **Use**
+  wrote canonical `providers.deploy` plus `model.provider: deploy`, `base_url` and `key_env`
+  into `config.yaml`, removed the legacy sidecar and reported `is_current:true`,
+  `source:"providers"`; after a desktop restart (same profile), `/api/model/options` and the
+  UI still showed `deploy` current/authenticated/remote/selectable, a new chat again used Deploy
+  with the same remote-labelled error, and `unsupported_host` occurrences in
+  `desktop-bridge.log` were **0**. Regression coverage: `cargo test --lib provider_log` 2/2,
+  `provider_custom_route` 2/2, `provider_runtime` 17/17, `web_api_routes` 7/7,
+  `gateway_provider_turn` 21/21, desktop bridge + brand tests 2/2, and
+  `cargo fmt --all -- --check` clean (`renderer-chat-driver.test.mjs` still needs a system
+  `google-chrome` binary and fails with ENOENT in this environment).
 - **Custom providers now persist, reload and switch on Windows (fixes `unsupported_host` after
   adding a custom provider)**: desktop Settings → Custom Endpoints now writes canonical
   `providers.<id>` entries into `config.yaml`, stores API keys only in `.env`

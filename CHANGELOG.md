@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Recorded CLI parity harness brand normalization (RB-02 ADR)**: `scripts/parity/diff-cli.py`
+  now canonicalizes Hermex/Hermes product tokens, `.hermex`/`.hermes` paths, CRLF, and the stable
+  `--version` header before comparing against oracle fixtures, and sets `HERMEX_HOME` alongside
+  `HERMES_HOME` to avoid the legacy-env warning. `parity/BRAND-NORMALIZATION.md` documents the
+  narrow rules. Fixes the `v1.1.0-p5-rs` Linux packaging verification (2/18 → expected 18/18).
 - **Standing release approval recorded**: Pargon approved publishing Hermex releases on its own
   (26 Dec 2026 18:55 EST); recorded in `docs/RELEASE-READINESS.md` §C and `PORT_STATUS.md`.
 - **CI gate fixes before `v1.1.0-p5-rs`**: Linux test homes now chmod 0700 so `ProfileHome::ensure`

@@ -85,7 +85,8 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 | Release assets | `hermes-agent-rs-linux-x64.tar.gz`, `hermex-windows-x64.zip`, `hermex-desktop-windows.zip` + `.sha256` each; all three SHA-256 files matched downloaded assets |
 | Release envelope | release binary measured in `parity/NON-FUNCTIONAL.json` (cap 24 MiB) |
 | Windows-host proof 2026-12-26 | `install.ps1` installed unified `hermex.exe` + `WebView2Loader.dll`; fresh profile Codex import + `FRESHOK` (~3.1s); installed desktop `FINALUI` (~4s, zero CDP errors); `hermex update --yes` atomic replacement verified; **published `v1.1.0-p4-rs` asset is pre-unification 27 MB CLI-only — publishing a new `v*-rs` release requires owner approval** |
-| Owner acceptance | NOT YET — final owner review and new unified release publication pending |
+| Owner acceptance / release approval | **Standing approval granted** (Pargon, 26 Dec 2026 18:55 EST): builder may tag/publish new Hermex releases without asking; install released build on this Windows host and track upstream sync. Verbatim in `docs/RELEASE-READINESS.md` §C. |
+| Owner acceptance | NOT YET — final owner review and unified `v1.1.0-p5-rs` release publication in progress |
 
 ## Open items
 

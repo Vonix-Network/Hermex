@@ -133,7 +133,7 @@ pub(crate) fn http_json(
     }
     let response =
         crate::web_http::request_json(method, url, &headers, body, timeout, 8 * 1024 * 1024)
-            .map_err(|error| AppError::InvalidInput(error))?;
+            .map_err(AppError::InvalidInput)?;
     let text = response.text();
     let value = if text.trim().is_empty() {
         Value::Null
@@ -253,7 +253,7 @@ fn cloud_match(agents: &[Value], wanted: &str) -> Result<Value, AppError> {
 }
 
 fn cloud_wait_agent(
-    home: &ProfileHome,
+    _home: &ProfileHome,
     token: &str,
     base: &str,
     id: &str,
@@ -274,13 +274,12 @@ fn cloud_wait_agent(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if matches!(state.as_str(), "running" | "ready" | "active" | "") {
-                if last.get("dashboardUrl").is_some()
+            if matches!(state.as_str(), "running" | "ready" | "active" | "")
+                && (last.get("dashboardUrl").is_some()
                     || last.get("url").is_some()
-                    || state.is_empty()
-                {
-                    return Ok(last);
-                }
+                    || state.is_empty())
+            {
+                return Ok(last);
             }
         } else {
             return Err(AppError::InvalidInput(format!(
@@ -294,7 +293,6 @@ fn cloud_wait_agent(
 }
 
 fn cloud_wait_action(token: &str, dashboard: &str, name: &str) -> Result<Value, AppError> {
-    let mut last = Value::Null;
     for _ in 0..120 {
         let (status, body) = http_json(
             "GET",
@@ -303,17 +301,16 @@ fn cloud_wait_action(token: &str, dashboard: &str, name: &str) -> Result<Value, 
             None,
             HTTP_TIMEOUT,
         )?;
-        if (200..300).contains(&status) {
-            last = body;
-            if last.get("running").and_then(Value::as_bool) == Some(false) {
-                let code = last.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
-                if code != 0 {
-                    return Err(AppError::InvalidInput(format!(
-                        "cloud action {name} failed (exit {code})"
-                    )));
-                }
-                return Ok(last);
+        if (200..300).contains(&status)
+            && body.get("running").and_then(Value::as_bool) == Some(false)
+        {
+            let code = body.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
+            if code != 0 {
+                return Err(AppError::InvalidInput(format!(
+                    "cloud action {name} failed (exit {code})"
+                )));
             }
+            return Ok(body);
         }
         std::thread::sleep(Duration::from_millis(250));
     }

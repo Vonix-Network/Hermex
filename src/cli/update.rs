@@ -149,7 +149,7 @@ Write-Output $actual
             format!("{base}/hermex-windows-x64.zip.sha256"),
         )
         .output()
-        .map_err(|error| AppError::Io(error))?;
+        .map_err(AppError::Io)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -164,6 +164,7 @@ Write-Output $actual
         )));
     }
     let staged = temp.join("hermex.exe.new");
+    let update_hash = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let replace_script = r#"
 $ErrorActionPreference='Stop'
 $pidTarget=[int]$env:HERMEX_UPDATE_PID
@@ -202,10 +203,7 @@ try {
         .env("HERMEX_UPDATE_PID", std::process::id().to_string())
         .env("HERMEX_UPDATE_TARGET", exe.to_string_lossy().to_string())
         .env("HERMEX_UPDATE_SOURCE", staged.to_string_lossy().to_string())
-        .env(
-            "HERMEX_UPDATE_HASH",
-            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        )
+        .env("HERMEX_UPDATE_HASH", &update_hash)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -224,8 +222,7 @@ try {
         );
     }
     Ok(format!(
-        "→ Update downloaded and verified (SHA-256 {}).\n✓ The single hermex.exe will be replaced atomically after this process exits (previous kept as hermex.exe.prev).\n",
-        String::from_utf8_lossy(&output.stdout).trim()
+        "→ Update downloaded and verified (SHA-256 {update_hash}).\n✓ The single hermex.exe will be replaced atomically after this process exits (previous kept as hermex.exe.prev).\n"
     ))
 }
 

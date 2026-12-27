@@ -79,6 +79,7 @@ pub enum ApiMode {
 impl ApiMode {
     /// Parse a configured `api_mode`. Aliases accepted here mirror the upstream
     /// canonical spellings (`chat_completions`, `anthropic`, `gemini`).
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(raw: &str) -> Result<Self, ProviderError> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "openai_chat" | "chat_completions" | "openai" | "openai-chat" | "chat-completions"
@@ -1052,9 +1053,9 @@ impl ModeEndpoint {
     }
 }
 
-pub(crate) fn parse_http_envelope(
-    response: &[u8],
-) -> Result<(u16, Cow<'_, [u8]>, Option<Duration>), ProviderError> {
+pub(crate) type HttpEnvelope<'a> = (u16, Cow<'a, [u8]>, Option<Duration>);
+
+pub(crate) fn parse_http_envelope(response: &[u8]) -> Result<HttpEnvelope<'_>, ProviderError> {
     if response.len() > MAX_HTTP_RESPONSE_BYTES {
         return Err(ProviderError::malformed_response(
             "provider response exceeds the bounded response size",
@@ -1130,7 +1131,7 @@ fn validate_gemini_model_segment(model: &str) -> Result<&str, ProviderError> {
     Ok(model)
 }
 
-fn required_api_key<'a>(api_key: Option<&'a str>, mode: ApiMode) -> Result<&'a str, ProviderError> {
+fn required_api_key(api_key: Option<&str>, mode: ApiMode) -> Result<&str, ProviderError> {
     match mode {
         ApiMode::Vertex => {
             api_key.ok_or_else(|| ProviderError::invalid_request(vertex::CREDENTIALS_REFUSAL))
@@ -1147,7 +1148,7 @@ fn required_api_key<'a>(api_key: Option<&'a str>, mode: ApiMode) -> Result<&'a s
     }
 }
 
-fn validate_api_key<'a>(api_key: &'a str, mode: ApiMode) -> Result<&'a str, ProviderError> {
+fn validate_api_key(api_key: &str, mode: ApiMode) -> Result<&str, ProviderError> {
     if api_key.is_empty()
         || api_key.len() > 4096
         || !api_key.bytes().all(|byte| byte.is_ascii_graphic())

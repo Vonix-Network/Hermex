@@ -424,7 +424,7 @@ fn repair_environment(home: &ProfileHome) -> Result<String, AppError> {
         "refusal": null,
     });
     write_receipt(home, &receipt)?;
-    Ok("Restart Hermes to use the repaired dependency environment.\n".to_owned())
+    Ok("Restart Hermex to use the repaired dependency environment.\n".to_owned())
 }
 
 fn gc(home: &ProfileHome) -> Result<String, AppError> {

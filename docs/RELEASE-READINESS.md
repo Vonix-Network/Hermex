@@ -50,6 +50,13 @@ v1.0.8 in `.github/workflows/desktop.yml` (D24/D27/D28).
       shell features, packaging) per checklist rule; mark what remains as explicit ADR gaps.
 
 ## C. Packaging & release
+
+**Standing release approval (Pargon, 26 Dec 2026 18:55 EST, verbatim):** "I approve. I approve
+pushing new releases anytime it finishes. It can do that on its own without me. And it can go
+ahead afterwards. You can go ahead and install that release on this Windows computer. And then it
+can begin making sure that it's up to date with the Hermes upstream." Effective standing rule:
+when parity/feature/fix work passes local gates, the builder may push a `v*-rs` tag and publish
+the resulting Hermex release without asking for per-release approval.
 - [ ] **Unified Windows installer/MSIX**: one Hermex installer/MSIX installs Desktop exe + bundled
       backend (`hermex.exe` sidecar/self-contained) + skills + launchers (Start Menu/Desktop shortcut,
       optional tray/autostart flags), WebView2 bootstrapper; `%LOCALAPPDATA%\Programs\Hermex`,

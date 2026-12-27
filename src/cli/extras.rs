@@ -600,7 +600,7 @@ pub fn insights_command(
             args.days
         ));
     }
-    rows.sort_by(|a, b| b.2.cmp(&a.2));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.2));
     let mut output = format!("Insights — last {} day(s)\n", args.days);
     output.push_str(&format!("  Sessions:     {session_count}\n"));
     output.push_str(&format!("  Messages:     {message_count}\n"));
@@ -837,7 +837,7 @@ pub fn bundles_command(home: &ProfileHome, args: BundlesArgs) -> Result<String, 
             }
             let mut skills = skill;
             if skills.is_empty() && std::io::stdin().is_terminal() {
-                print!("No skills passed via --skill. Enter one skill name per line (empty to finish):\n");
+                println!("No skills passed via --skill. Enter one skill name per line (empty to finish):");
                 let mut line = String::new();
                 let stdin = std::io::stdin();
                 for _ in 0..64 {
@@ -1374,12 +1374,8 @@ pub fn browser_command(
                     "Could not resolve the {name} profile directory."
                 )));
             };
-            let (closed, message) = close_browser_profile(name, &dir);
-            if closed {
-                Ok(format!("{message}\n"))
-            } else {
-                Ok(format!("{message}\n"))
-            }
+            let (_closed, message) = close_browser_profile(name, &dir);
+            Ok(format!("{message}\n"))
         }
         BrowserCommand::ExportSignins { json: as_json } => {
             use std::io::IsTerminal;
@@ -1424,7 +1420,7 @@ pub enum PairingCommand {
 }
 
 pub fn pairing_command(home: &ProfileHome, args: PairingArgs) -> Result<String, AppError> {
-    use crate::web_common::{read_json_file, write_json_file};
+    use crate::web_common::read_json_file;
     use crate::web_webhooks::{
         pairing_dir, pairing_files, pairing_list_approved, pairing_list_pending,
     };
@@ -1548,6 +1544,7 @@ pub fn pairing_command(home: &ProfileHome, args: PairingArgs) -> Result<String, 
 
 // ── Webhook CLI extensions ────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 pub fn webhook_subscribe(
     home: &ProfileHome,
     name: &str,
@@ -1565,7 +1562,7 @@ pub fn webhook_subscribe(
     script: &str,
     cron_job: &str,
 ) -> Result<String, AppError> {
-    use crate::web_common::{now_secs, random_hex, write_json_file};
+    use crate::web_common::{now_secs, random_hex};
     use crate::web_webhooks::{
         find_webhook_key, webhook_base_url, webhook_enabled, webhook_subscriptions, webhooks_path,
     };
@@ -1754,7 +1751,6 @@ pub fn webhook_list(home: &ProfileHome) -> Result<String, AppError> {
 }
 
 pub fn webhook_remove(home: &ProfileHome, name: &str) -> Result<String, AppError> {
-    use crate::web_common::write_json_file;
     use crate::web_webhooks::{
         find_webhook_key, webhook_enabled, webhook_subscriptions, webhooks_path,
     };
@@ -1991,8 +1987,7 @@ pub fn vault_command(
             }
             let label = vault_prompt_required("Label (e.g. 'GitHub work account'): ")?;
             let mut secret = serde_json::Map::new();
-            let origin: Option<String>;
-            if chosen == "login" {
+            let origin: Option<String> = if chosen == "login" {
                 let origin_text = vault_prompt_required("Site origin (e.g. https://github.com): ")?;
                 let id_type_answer =
                     vault_prompt("Identifier type (email/phone/username) [email]: ")?;
@@ -2023,7 +2018,7 @@ pub fn vault_command(
                 if !otp.trim().is_empty() {
                     secret.insert("otp_secret".into(), json!(otp.trim()));
                 }
-                origin = Some(origin_text);
+                Some(origin_text)
             } else {
                 let origin_text = vault_prompt_required(
                     "Site origin the item may be filled on (e.g. https://shop.example.com): ",
@@ -2052,7 +2047,9 @@ pub fn vault_command(
                 } else {
                     &["address_line1", "city", "postal_code", "country"]
                 };
-                print!("{chosen} fields are filled only on that origin; card values are read hidden.\n");
+                println!(
+                    "{chosen} fields are filled only on that origin; card values are read hidden."
+                );
                 for field in fields {
                     let prompt = format!(
                         "{}{}: ",
@@ -2072,8 +2069,8 @@ pub fn vault_command(
                         secret.insert((*field).to_owned(), json!(value.trim()));
                     }
                 }
-                origin = Some(origin_text);
-            }
+                Some(origin_text)
+            };
             let mut params = serde_json::Map::new();
             params.insert("kind".into(), json!(chosen));
             params.insert("label".into(), json!(label));
@@ -2220,10 +2217,6 @@ pub fn vault_command(
     }
 }
 
-fn config_value_or_load(home: &ProfileHome, ignore: bool) -> Result<serde_yaml::Value, AppError> {
-    Ok(config::load(home, ignore)?)
-}
-
 // ── Journey (learning / memory timeline) ─────────────────────────────────────
 
 #[derive(Debug, Args)]
@@ -2300,16 +2293,6 @@ fn journey_ts(value: Option<&Value>) -> Option<i64> {
     }
 }
 
-fn journey_yaml_ts(value: Option<&serde_yaml::Value>) -> Option<i64> {
-    match value? {
-        serde_yaml::Value::Number(number) => number
-            .as_i64()
-            .or_else(|| number.as_f64().map(|v| v as i64)),
-        serde_yaml::Value::String(text) => journey_ts(Some(&Value::String(text.clone()))),
-        _ => None,
-    }
-}
-
 fn journey_fm_field<'a>(fm: &'a serde_yaml::Value, key: &str) -> Option<&'a serde_yaml::Value> {
     if let Some(value) = fm.get(key).filter(|value| !value.is_null()) {
         return Some(value);
@@ -2364,7 +2347,6 @@ struct JourneyMemoryCard {
     timestamp: Option<i64>,
     title: String,
     body: String,
-    full: String,
     fingerprint: String,
 }
 
@@ -2406,7 +2388,6 @@ fn journey_memory_cards(home: &ProfileHome) -> Vec<JourneyMemoryCard> {
                 title,
                 body,
                 fingerprint: journey_fingerprint(&full),
-                full,
             });
         }
     }
@@ -2420,7 +2401,6 @@ fn journey_node_id(card: &JourneyMemoryCard) -> String {
 #[derive(Clone)]
 struct JourneySkill {
     name: String,
-    dir: PathBuf,
     category: String,
     timestamp: Option<i64>,
     use_count: i64,
@@ -2428,7 +2408,6 @@ struct JourneySkill {
     created_by: Option<String>,
     pinned: bool,
     related: Vec<String>,
-    description: String,
 }
 
 fn journey_graph(home: &ProfileHome) -> Result<Value, AppError> {
@@ -2520,13 +2499,8 @@ fn journey_graph(home: &ProfileHome) -> Result<Value, AppError> {
         if !(matches!(created_by.as_deref(), Some("agent") | Some("learn")) || use_count > 0) {
             continue;
         }
-        let description = journey_fm_field(&fm, "description")
-            .and_then(serde_yaml::Value::as_str)
-            .unwrap_or("")
-            .to_owned();
         skills.push(JourneySkill {
             name,
-            dir,
             category,
             timestamp: usage_ts.or(mtime),
             use_count,
@@ -2534,7 +2508,6 @@ fn journey_graph(home: &ProfileHome) -> Result<Value, AppError> {
             created_by,
             pinned,
             related,
-            description,
         });
     }
     let memory_cards = journey_memory_cards(home);
@@ -3152,7 +3125,7 @@ pub fn portal_command(
             Ok(output)
         }
         PortalCommand::Open => {
-            print!("Opening {SUBSCRIPTION_URL}\n");
+            println!("Opening {SUBSCRIPTION_URL}");
             let opened = if cfg!(windows) {
                 std::process::Command::new("cmd")
                     .args(["/C", "start", "", SUBSCRIPTION_URL])

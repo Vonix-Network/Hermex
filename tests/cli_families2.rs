@@ -466,7 +466,7 @@ fn pm_local_lifecycle_and_bundle_refusal() {
     assert!(stderr(&both).contains("pass --extra or --requirement"));
 
     let repair = success(&home.run(&["pm", "repair"]));
-    assert!(repair.contains("Restart Hermes to use the repaired dependency environment."));
+    assert!(repair.contains("Restart Hermex to use the repaired dependency environment."));
     let gc = success(&home.run(&["pm", "gc"]));
     assert!(gc.starts_with("gc: removed 0, kept "), "{gc}");
     let nothing = success(&home.run(&["pm", "update"]));

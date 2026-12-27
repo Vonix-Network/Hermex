@@ -42,7 +42,7 @@ fn configured_provider(home: &ProfileHome) -> Option<String> {
         .and_then(serde_yaml::Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(|value| provider_runtime::canonical_provider(value))
+        .map(provider_runtime::canonical_provider)
 }
 
 fn get_json(url: &str, headers: &[(String, String)]) -> Result<Value, AppError> {

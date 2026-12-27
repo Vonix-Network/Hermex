@@ -261,11 +261,13 @@ fn resolve_api_key(home: &ProfileHome, provider: &str, env: &MapEnvironment) -> 
 
 /// Resolve credentials for one provider: API key (or OAuth bearer) plus any
 /// provider-specific request headers (Codex account/originator headers).
+pub type ResolvedAuth = (Option<String>, Vec<(String, String)>);
+
 pub fn resolve_auth(
     home: &ProfileHome,
     provider: &str,
     base_url: &str,
-) -> Result<(Option<String>, Vec<(String, String)>), AppError> {
+) -> Result<ResolvedAuth, AppError> {
     let canonical = canonical_provider(provider);
     if canonical == CODEX_PROVIDER {
         let env = profile_environment(home);
@@ -358,11 +360,9 @@ fn provider_mode(provider: &str, config: Option<&serde_yaml::Value>) -> String {
             }
         }
         // Custom providers may declare model.api_mode without a catalog row.
-        if canonical == "custom" || canonical == "openai-api" {
-            if canonical == "custom" {
-                if let Some(mode) = config_model_field(config, "api_mode") {
-                    return mode;
-                }
+        if canonical == "custom" {
+            if let Some(mode) = config_model_field(config, "api_mode") {
+                return mode;
             }
         }
     }
@@ -434,11 +434,12 @@ pub fn build_provider(
         && !matches!(api_mode, ApiMode::Ollama)
         && !matches!(auth_type, "none" | "aws_sdk" | "vertex")
         && !loopback_http;
-    let (api_key, extra_headers) = if canonical == CODEX_PROVIDER {
-        resolve_auth(home, &canonical, &base_url)?
-    } else if needs_key || canonical == "custom" || canonical == "azure-foundry" {
-        resolve_auth(home, &canonical, &base_url)?
-    } else if matches!(auth_type, "aws_sdk" | "vertex") {
+    let (api_key, extra_headers) = if canonical == CODEX_PROVIDER
+        || needs_key
+        || canonical == "custom"
+        || canonical == "azure-foundry"
+        || matches!(auth_type, "aws_sdk" | "vertex")
+    {
         resolve_auth(home, &canonical, &base_url)?
     } else {
         (None, Vec::new())

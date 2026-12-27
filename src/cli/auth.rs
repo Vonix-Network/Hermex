@@ -5,8 +5,8 @@ use crate::credential_pool::{self, PooledCredential};
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::provider::auth::{
-    DeviceFlow, DeviceFlowConfig, HttpOAuthTransport, OAuthHttp, OAuthTokenStore, OAuthTokens,
-    TokenLayout, DEFAULT_NOUS_PORTAL_URL,
+    DeviceFlow, DeviceFlowConfig, HttpOAuthTransport, OAuthTokenStore, OAuthTokens, TokenLayout,
+    DEFAULT_NOUS_PORTAL_URL,
 };
 use crate::provider::runtime as provider_runtime;
 use clap::{Args, Subcommand};
@@ -517,11 +517,8 @@ fn login_openrouter(home: &ProfileHome, args: &AddArgs) -> Result<String, AppErr
     let pkce = crate::provider::auth::Pkce::generate();
     let http = HttpOAuthTransport;
     let timeout_secs = args.timeout.unwrap_or(300.0).clamp(10.0, 900.0);
-    let listen = std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| AppError::Io(error))?;
-    let port = listen
-        .local_addr()
-        .map_err(|error| AppError::Io(error))?
-        .port();
+    let listen = std::net::TcpListener::bind("127.0.0.1:0").map_err(AppError::Io)?;
+    let port = listen.local_addr().map_err(AppError::Io)?.port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let auth_url = format!(
         "{AUTH_URL}?callback_url={}&code_challenge={}&code_challenge_method=S256",
@@ -870,7 +867,7 @@ fn refresh_credential(
         provider_runtime::codex_refresh_stored_tokens(home)?;
         let mut pool = credential_pool::load_pool(home, &provider)?;
         pool.reset_statuses();
-        return Ok(format!("Refreshed openai-codex OAuth tokens.\n"));
+        return Ok("Refreshed openai-codex OAuth tokens.\n".to_owned());
     }
     if let Some(family) = crate::provider::auth::ProviderFamily::from_id(&provider) {
         if family.is_oauth() {

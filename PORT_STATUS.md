@@ -1,6 +1,6 @@
 # Hermes Agent Rust Port — Candidate Ledger
 
-The active target is the **entire Hermes Agent v1.1.0 release** (successor to v1.0.8; D28).
+The active target is the **entire Hermes Agent v1.1.1 release** (successor to v1.1.0; pin updated).
 This document is a live ledger of the candidate, not a claim of owner acceptance.
 
 **Ordered work lives in [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md)** — 23 lanes, 218 items, each
@@ -9,15 +9,13 @@ record; this ledger states where the candidate stands.
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
-- Branch: `ci/full-hermex-verification` (PR #1)
-- Active candidate HEAD: `4d625b51dd51b2fcffcd5cd72ad79466884925dc` plus the PR #1 ledger
-  refresh on top; last release tag `v1.1.0-p1-rs` = `a841b2f21c2ffa55fd69205b20afb78e0e4dd995`
-- Active candidate tree: `53b2ba536640be1163dfe8e34f8717e6e752ceae` (at `4d625b5`)
-- Upstream tag: `v1.1.0` (tag object `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`)
-- Upstream commit: `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`
-- Upstream tree: `cafe8345752c572fa74e948fd2df5e61d61eed22`
-- Read-only upstream snapshot: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0/`
+- Candidate root: this repository (`Vonix-Network/Hermex`, branch `main` after PR merges)
+- Latest release tag: `v1.1.1-p1-rs` (sweep closure); installed Windows host proof in
+  `docs/APP-FUNCTIONAL-SWEEP.md`
+- Upstream tag: `v1.1.1`
+- Upstream commit: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (`parity/UPSTREAM-PIN.json`)
+- Upstream tree: `7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3`
+- Read-only upstream snapshot: `C:/Users/Richard/tools/hermes-v111` on this host
 - Historical candidates: v1.0.3 (`0d1146454c1f98757ec420f14ab480c29dc8367e`) through v1.0.8
   (`8ce95b35dfb176543cdd12eb383958355ca9fb87`) and earlier slices; their pins and evidence
   remain in git history and `candidate-pins/`.
@@ -84,9 +82,9 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 | Release workflow | PASS — build-release run `51446258913` (gate, Linux/Windows builds, `release`); desktop run `51446258808` (renderer v1.0.8, Tauri Windows, smoke, release attachment) PASS; windows-install-e2e run `51443803124` PASS |
 | Release assets | `hermes-agent-rs-linux-x64.tar.gz`, `hermex-windows-x64.zip`, `hermex-desktop-windows.zip` + `.sha256` each; all three SHA-256 files matched downloaded assets |
 | Release envelope | release binary measured in `parity/NON-FUNCTIONAL.json` (cap 24 MiB) |
-| Windows-host proof 2026-12-27 | Published `v1.1.0-p6-rs` unified Windows zip (59,850,240-byte `hermex.exe`, no WebView2Loader) installed from the release kit; CLI `P6OK`, desktop `P6UI` (~4s, zero errors); `hermex update --yes` stayed unified (same size/hash) and post-update CLI `UPDATEDOK` + desktop `UPDATEDUI` completed. Standing release approval recorded in `docs/RELEASE-READINESS.md` §C. |
+| Windows-host proof 2026-12-27 | `v1.1.1-rs` published/installed via `hermex update --yes` (SHA verified, atomic replace, `.prev` kept); installed desktop verified version/model list/Refresh/Providers Hermex Router/no Nous/remote user-device execution. Sweep-closure patch `v1.1.1-p1-rs` adds local billing/cloud coming-soon placeholders, environment/secrets and signing wiring, extended Windows remote execution (Allow/persisted On/`cmd.exe`/Don't allow/timeout/cancel), and is installed/verified live; details `docs/APP-FUNCTIONAL-SWEEP.md`. Standing release approval recorded in `docs/RELEASE-READINESS.md` §C. |
 | Owner acceptance / release approval | **Standing approval granted** (Pargon, 26 Dec 2026 18:55 EST): builder may tag/publish new Hermex releases without asking; install released build on this Windows host and track upstream sync. Verbatim in `docs/RELEASE-READINESS.md` §C. |
-| Owner acceptance | Published `v1.1.0-p6-rs` and `v1.1.0-p7-rs`; installed p6 and upgraded p6→p7 via `hermex update --yes` on this Windows host (unified, CLI+desktop turns verified). Upstream Hermes v1.1.1 pin/CLI surface synced; remaining v1.1.1 runtime deltas listed in `docs/PARITY-MATRIX.md` (partial row). |
+| Owner acceptance | Published `v1.1.1-rs` and `v1.1.1-p1-rs`; upgraded installed binary via `hermex update --yes` on this Windows host (unified, SHA-verified, `.prev` kept); live desktop/CLI verification includes model list/Refresh, Hermex Router billing/cloud placeholders, no official feeds, extended remote execution, and full sweep `docs/APP-FUNCTIONAL-SWEEP.md`. |
 
 ## Open items
 
@@ -95,10 +93,18 @@ closed** (L18, L20, L21, L22 and L19 included; verified with `scripts/parity/che
 No checklist lane item remains open. The remaining non-lane items are the accepted deferrals and
 owner-side proofs:
 
-- L14-04 Windows-host install/launch proof (D10) — owner follow-up on a real Windows 10/11 host.
+- L14-04 Windows-host install/launch proof (D10) — closed: installed and driven live on this
+  Windows 11 host (`v1.1.1-rs` and `v1.1.1-p1-rs`).
+- Desktop renderer lane — Tauri now ships the pinned upstream v1.1.1 renderer + Hermex overlay
+  (v1.1.1 was previously listed as deferred; closed).
+- Windows Authenticode signing — pipeline wired for both headless and unified desktop builds; the
+  six Azure Artifact Signing repo variables/secrets are unset and require Pargon's owner values
+  (`docs/CODE-SIGNING.md`).
+- Live third-party OAuth accounts (Qwen/MiniMax/xAI/Anthropic/Claude Code/other Codex account)
+  remain owner-account-only; OpenAI Codex is connected and exercised live.
 - L14-05 Container image runtime verification (D11) — no container runtime on the build host.
-- L19/D24/D28/D29 desktop lane — Tauri ships the pinned upstream v1.0.8 renderer; the v1.1.0
-  renderer re-pin and visual Electron-oracle diff remain owner-approved follow-ups.
+- L19/D24/D28/D29 desktop lane — Tauri ships the pinned upstream v1.1.1 renderer (Hermex overlay
+  applied); a visual Electron-oracle pixel diff remains an owner-approved follow-up.
 - GPUI desktop is experimental on `feat/gpui-native-gui` and does not replace Tauri.
 - Phase 0 team-enablement items live in `TEAM.md` §7; current state is tracked in the PR #1
   ledger (CI gates, protected `main`, `v*-rs` tag rule, draft releases, CODEOWNERS).

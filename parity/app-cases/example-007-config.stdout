@@ -6,7 +6,7 @@
 ◆ Paths
   Config:       /tmp/cli-record-d52v6906/.hermes/config.yaml
   Secrets:      /tmp/cli-record-d52v6906/.hermes/.env
-  Install:      /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0
+  Install:      /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.1
 
 ◆ API Keys
   OpenRouter     (not set)

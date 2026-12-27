@@ -97,6 +97,216 @@ fn auxiliary(request: &Request, home: &ProfileHome) -> Response {
     )
 }
 
+/// Apply a main-scope model assignment. Shared by `/api/model/set` for both the desktop route
+/// dispatcher and the web API route. Named custom providers keep their `providers.<id>` URL and
+/// `.env` key reference; switching to a normal provider clears stale custom fields.
+pub(crate) fn set_main_model(home: &ProfileHome, body: &Value) -> Result<Value, (u16, String)> {
+    let provider = body
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if model.is_empty() {
+        return Err((400, "model is required".to_owned()));
+    }
+    if !provider.is_empty() {
+        if let Some(message) = crate::provider::runtime::removed_provider_message(&provider) {
+            return Err((400, message.to_owned()));
+        }
+    }
+    let submitted_base_url = body
+        .get("base_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let custom_entry = if provider.eq_ignore_ascii_case("custom") {
+        submitted_base_url
+            .as_deref()
+            .and_then(|url| crate::custom_endpoints::provider_entry_by_base_url(home, url))
+    } else if !provider.is_empty() {
+        crate::custom_endpoints::provider_entry(home, &provider)
+    } else {
+        None
+    };
+    let custom_entry_id = custom_entry
+        .as_ref()
+        .and_then(|entry| entry.get("id").and_then(Value::as_str))
+        .map(str::to_owned);
+    let target_provider = if provider.is_empty() {
+        crate::custom_endpoints::read_raw_config(home)
+            .get("model")
+            .and_then(Value::as_object)
+            .and_then(|model| model.get("provider"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned()
+    } else if !provider.eq_ignore_ascii_case("custom") {
+        custom_entry_id.clone().unwrap_or_else(|| provider.clone())
+    } else {
+        provider.clone()
+    };
+    let is_custom = provider.eq_ignore_ascii_case("custom")
+        || target_provider.eq_ignore_ascii_case("custom")
+        || custom_entry.is_some()
+        || (!target_provider.is_empty()
+            && crate::custom_endpoints::provider_entry(home, &target_provider).is_some());
+    let base_url = submitted_base_url.or_else(|| {
+        custom_entry
+            .as_ref()
+            .and_then(|entry| entry.get("base_url").and_then(Value::as_str))
+            .map(str::to_owned)
+    });
+    let api_mode = body
+        .get("api_mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            custom_entry
+                .as_ref()
+                .and_then(|entry| entry.get("api_mode").and_then(Value::as_str))
+                .map(str::to_owned)
+                .filter(|value| !value.is_empty())
+        });
+    let endpoint_key_env = custom_entry
+        .as_ref()
+        .and_then(|entry| entry.get("key_env").and_then(Value::as_str))
+        .map(str::to_owned);
+    let submitted_key = body
+        .get("api_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let mut raw = crate::custom_endpoints::read_raw_config(home);
+    let Some(root) = raw.as_object_mut() else {
+        return Err((500, "config root is not an object".to_owned()));
+    };
+    {
+        let model_section = root.entry("model".to_owned()).or_insert_with(|| json!({}));
+        if !model_section.is_object() {
+            *model_section = json!({});
+        }
+        let Some(section) = model_section.as_object_mut() else {
+            return Err((500, "model config is not an object".to_owned()));
+        };
+        if !target_provider.is_empty() {
+            section.insert("provider".to_owned(), json!(target_provider));
+        }
+        section.insert("default".to_owned(), json!(model));
+        section.remove("api_key");
+        section.remove("transport");
+        if is_custom {
+            if let Some(url) = &base_url {
+                section.insert("base_url".to_owned(), json!(url));
+            }
+            if let Some(mode) = &api_mode {
+                section.insert("api_mode".to_owned(), json!(mode));
+            } else {
+                section.remove("api_mode");
+            }
+        } else {
+            for field in ["base_url", "api_mode", "key_env"] {
+                section.remove(field);
+            }
+        }
+        if let Some(effort) = body
+            .get("reasoning_effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            section.insert("reasoning_effort".to_owned(), json!(effort));
+        }
+    }
+    if is_custom {
+        let existing_key_env = root
+            .get("model")
+            .and_then(Value::as_object)
+            .and_then(|model| model.get("key_env"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let key_env = endpoint_key_env
+            .clone()
+            .or(existing_key_env)
+            .unwrap_or_else(|| {
+                let id = if target_provider.eq_ignore_ascii_case("custom")
+                    || target_provider.is_empty()
+                {
+                    "CUSTOM"
+                } else {
+                    target_provider.as_str()
+                };
+                crate::custom_endpoints::default_key_env(id)
+            });
+        if let Some(api_key) = submitted_key {
+            let mut env = crate::web_server::read_profile_env(&home.home);
+            env.insert(key_env.clone(), api_key);
+            crate::web_server::write_profile_env(&home.home, &env).map_err(|error| (500, error))?;
+            if !target_provider.eq_ignore_ascii_case("custom") && !target_provider.is_empty() {
+                if let Some(entry) = root
+                    .get_mut("providers")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|providers| {
+                        providers
+                            .iter_mut()
+                            .find(|(key, _)| key.eq_ignore_ascii_case(&target_provider))
+                            .map(|(_, entry)| entry)
+                    })
+                    .and_then(Value::as_object_mut)
+                {
+                    entry.insert("key_env".into(), json!(key_env));
+                    entry.remove("api_key");
+                }
+            }
+            if let Some(section) = root.get_mut("model").and_then(Value::as_object_mut) {
+                section.insert("key_env".into(), json!(key_env));
+            }
+        } else if endpoint_key_env.is_some()
+            || root
+                .get("model")
+                .and_then(Value::as_object)
+                .and_then(|model| model.get("key_env"))
+                .and_then(Value::as_str)
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false)
+            || crate::web_server::read_profile_env(&home.home)
+                .get(&key_env)
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false)
+        {
+            if let Some(section) = root.get_mut("model").and_then(Value::as_object_mut) {
+                section.insert("key_env".into(), json!(key_env));
+            }
+        }
+    }
+    let stored_base_url = root
+        .get("model")
+        .and_then(Value::as_object)
+        .and_then(|model| model.get("base_url"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    crate::custom_endpoints::write_raw_config(home, &raw).map_err(|error| (500, error))?;
+    Ok(json!({
+        "ok": true,
+        "scope": "main",
+        "provider": target_provider,
+        "model": model,
+        "base_url": stored_base_url,
+    }))
+}
+
 fn normalize_preset(raw: &Value) -> Value {
     let slot = |value: Option<&Value>| -> Value {
         let Some(object) = value.and_then(Value::as_object) else {
@@ -324,45 +534,10 @@ fn set_model(request: &Request, home: &ProfileHome) -> Response {
         return detail(400, "model is required");
     }
     if scope == "main" {
-        // Preserve existing model keys while setting the primary model.
-        let mut cfg = config_file(home);
-        if !cfg.is_object() {
-            cfg = json!({});
-        }
-        let model_section = cfg
-            .as_object_mut()
-            .expect("object")
-            .entry("model")
-            .or_insert_with(|| json!({}));
-        if !model_section.is_object() {
-            *model_section = json!({});
-        }
-        model_section
-            .as_object_mut()
-            .expect("object")
-            .insert("default".to_owned(), json!(model));
-        if !provider.is_empty() {
-            model_section
-                .as_object_mut()
-                .expect("object")
-                .insert("provider".to_owned(), json!(provider));
-        }
-        if !base_url.is_empty() {
-            model_section
-                .as_object_mut()
-                .expect("object")
-                .insert("base_url".to_owned(), json!(base_url));
-        }
-        if let Err(error) = crate::web_common::write_config_file(home, &cfg) {
-            return detail(500, error);
-        }
-        if let Some(effort) = body.get("reasoning_effort").and_then(Value::as_str) {
-            let _ = config_set(home, "model.reasoning_effort", json!(effort));
-        }
-        return Response::json(
-            200,
-            &json!({"ok": true, "scope": "main", "provider": provider, "model": model}),
-        );
+        return match set_main_model(home, &body) {
+            Ok(value) => Response::json(200, &value),
+            Err((status, message)) => detail(status, message),
+        };
     }
     let prefix = format!("auxiliary.{task}");
     if !provider.is_empty() {

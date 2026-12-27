@@ -442,7 +442,12 @@ fn set(home: &ProfileHome, ignore_user_config: bool, route: &str) -> Result<Stri
     let registry = provider::default_provider_registry();
     let provider_name = provider::runtime::canonical_provider(&provider_name);
     let catalog_known = catalog::find(&provider_name).is_some();
-    if !registry.names().contains(&provider_name) && !catalog_known && provider_name != "custom" {
+    let custom_entry = crate::custom_endpoints::provider_entry(home, &provider_name);
+    if !registry.names().contains(&provider_name)
+        && !catalog_known
+        && provider_name != "custom"
+        && custom_entry.is_none()
+    {
         let mut available = provider::catalog::entries()
             .iter()
             .map(|entry| entry.slug.clone())
@@ -459,6 +464,10 @@ fn set(home: &ProfileHome, ignore_user_config: bool, route: &str) -> Result<Stri
 
     let base_url = match alias_base_url {
         Some(base_url) => Some(base_url),
+        None if custom_entry.is_some() => custom_entry
+            .as_ref()
+            .and_then(|entry| entry.get("base_url").and_then(serde_json::Value::as_str))
+            .map(str::to_owned),
         None if provider_name == current.provider || provider_name == "custom" => {
             current.base_url.clone()
         }
@@ -469,7 +478,9 @@ fn set(home: &ProfileHome, ignore_user_config: bool, route: &str) -> Result<Stri
         model: model_name.to_owned(),
         base_url: base_url.clone(),
     };
-    if catalog_known || provider_name == "custom" {
+    if custom_entry.is_some() {
+        provider::runtime::validate_custom_endpoint_route(&validated)?;
+    } else if catalog_known || provider_name == "custom" {
         provider::runtime::validate_route(&validated)?;
     } else {
         registry.validate_route(&validated)?;
@@ -498,9 +509,56 @@ fn set(home: &ProfileHome, ignore_user_config: bool, route: &str) -> Result<Stri
             model_map.remove(Value::String("base_url".to_owned()));
         }
     }
+    let switching_from_custom = custom_entry.is_none()
+        && provider_name != "custom"
+        && (current.provider.eq_ignore_ascii_case("custom")
+            || crate::custom_endpoints::provider_entry(home, &current.provider).is_some());
+    if let Some(entry) = &custom_entry {
+        model_map.remove(Value::String("api_key".to_owned()));
+        match entry
+            .get("api_mode")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|mode| !mode.is_empty())
+        {
+            Some(mode) => {
+                model_map.insert(
+                    Value::String("api_mode".to_owned()),
+                    Value::String(mode.to_ascii_lowercase()),
+                );
+            }
+            None => {
+                model_map.remove(Value::String("api_mode".to_owned()));
+            }
+        }
+        match entry
+            .get("key_env")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) => {
+                model_map.insert(
+                    Value::String("key_env".to_owned()),
+                    Value::String(name.to_owned()),
+                );
+            }
+            None => {
+                model_map.remove(Value::String("key_env".to_owned()));
+            }
+        }
+    } else if switching_from_custom {
+        for field in ["api_key", "api_mode", "key_env"] {
+            model_map.remove(Value::String(field.to_owned()));
+        }
+    }
     let serialized = serde_yaml::to_string(&Value::Mapping(model_map))
         .map_err(|error| AppError::Config(error.to_string()))?;
     config::set(home, "model", serialized.trim())?;
+    if custom_entry.is_some() && !provider_name.eq_ignore_ascii_case("custom") {
+        crate::custom_endpoints::ensure_provider_in_config(home, &provider_name)
+            .map_err(AppError::Config)?;
+    }
     Ok(format!("Default model set: {provider_name}/{model_name}\n"))
 }
 

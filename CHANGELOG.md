@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- **Custom providers now persist, reload and switch on Windows (fixes `unsupported_host` after
+  adding a custom provider)**: desktop Settings → Custom Endpoints now writes canonical
+  `providers.<id>` entries into `config.yaml`, stores API keys only in `.env`
+  (`CUSTOM_ENDPOINT_<ID>_API_KEY`), honors `Use for new chats`/`make_default`, returns the saved
+  `id` + `is_current`/`has_api_key`/`transport_checked` fields the renderer expects, and resolves
+  named providers at runtime (`base_url`, `api_mode`, `key_env`, `extra_headers`) across provider
+  turns and `/api/model/set`. Existing profiles with a legacy `custom-endpoints.json` (like
+  Pargon's `Deploy`) now list those endpoints in `/api/model/options` immediately and migrate
+  them into `providers.<id>` on activate/select; the old sidecar is removed after migration.
+  Gateway canonical `session.mutate` now implements `model`, `reasoning`, `rename`, `archive`
+  and `workspace` (plus `session.mutate` dispatch and `GatewayProviderConfig` bind validation for
+  named custom providers), so composer model/effort changes stop returning `unsupported_host`.
+  Regression coverage: `tests/web_api_routes.rs` 7/7 (custom endpoint save → restart → activate →
+  model/set), `tests/gateway_desktop.rs` 10/10 (legacy endpoint model pick migrates and persists,
+  reasoning mutation), `tests/provider_custom_route.rs` 2/2 (`tests/gateway_provider_turn.rs`
+  20/20), `tests/cli_surface.rs` 6/6. Live Windows proof with the rebuilt desktop binary:
+  (1) fresh profile UI `Add Endpoint` named **Mock Custom** (`mockcustom`,
+  `http://127.0.0.1:9350/v1`, key) → **Test** reached `/v1/models`, **Save** showed Active and
+  wrote `providers.mockcustom` + `model.provider: mockcustom` + `.env`
+  `CUSTOM_ENDPOINT_MOCKCUSTOM_API_KEY`; after desktop restart model options listed `mockcustom`
+  current with both models and a prompt completed with `MOCK_OK_FROM_CUSTOM_PROVIDER` while the
+  loopback provider logged `POST /v1/chat/completions`, `Authorization: Bearer sk-live-mock-key`,
+  `stream:true`, `model:"mock-model-1"`; (2) a read-only copy of `%USERPROFILE%\.hermex` (legacy
+  `Deploy` sidecar, config `openai-codex/gpt-6-luna`) launched with the new build listed
+  `Deploy` + its 3 models in the picker; selecting **GLM 5.3** updated `config.yaml` to
+  `model.provider: deploy`, `default: zai-org/glm-5.3-flash`, `base_url:
+  https://api.deploy.com/api/v1`, migrated `providers.deploy` and removed the sidecar, with no
+  `unsupported_host`/model-switch errors in `desktop-bridge.log`; after restart options/endpoints
+  still reported provider `deploy`, model `zai-org/glm-5.3-flash`, `is_current:true`,
+  `has_api_key:true`, `source:"providers"`.
 - **Final local sweep gaps closed (billing/cloud/Hermex Router placeholders, secrets surfaces,
   1.1.0 leftovers, desktop signing wiring)**: local Account & Plan (`billing.state`/
   `subscription.state` and every billing/subscription mutation) and Hermex Cloud

@@ -21,6 +21,7 @@ pub mod config_store;
 pub mod controls;
 pub mod credential_pool;
 pub mod cron;
+pub mod custom_endpoints;
 pub mod dashboard;
 pub mod dashboard_themes;
 pub mod delegate;

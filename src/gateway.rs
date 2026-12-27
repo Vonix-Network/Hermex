@@ -2733,10 +2733,24 @@ impl GatewayProviderConfig {
                 "gateway turn timeout must be between 1 ms and 600 s".to_owned(),
             ));
         }
-        if let Err(error) = default_provider_registry().validate_route(&self.route()) {
-            crate::provider::runtime::validate_route(&self.route()).map_err(|_| {
-                GatewayError::Protocol(format!("gateway provider route rejected: {error}"))
-            })?;
+        let route = self.route();
+        if let Err(error) = default_provider_registry().validate_route(&route) {
+            let named_custom = self.profile.as_ref().is_some_and(|home| {
+                crate::custom_endpoints::provider_entry(
+                    home,
+                    self.provider.as_deref().unwrap_or(""),
+                )
+                .is_some()
+            });
+            if named_custom {
+                crate::provider::runtime::validate_custom_endpoint_route(&route).map_err(|_| {
+                    GatewayError::Protocol(format!("gateway provider route rejected: {error}"))
+                })?;
+            } else {
+                crate::provider::runtime::validate_route(&route).map_err(|_| {
+                    GatewayError::Protocol(format!("gateway provider route rejected: {error}"))
+                })?;
+            }
         }
         Ok(())
     }
@@ -6337,11 +6351,6 @@ fn dispatch_request(
             id,
             "session.cwd.set",
             "live_agent_workspace",
-        )),
-        "session.mutate" => Err(unsupported_host_response(
-            id,
-            "session.mutate",
-            "session_mutation_store",
         )),
         "session.most_recent" => Err(method_not_available_response(
             id,
@@ -11921,17 +11930,26 @@ fn gateway_provider_config_for_route_with_base(
     model: String,
     base_url: Option<String>,
 ) -> Option<GatewayProviderConfig> {
+    let custom_entry = crate::custom_endpoints::provider_entry(home, provider);
     let base_url = base_url
+        .or_else(|| {
+            custom_entry
+                .as_ref()
+                .and_then(|entry| entry.get("base_url").and_then(Value::as_str))
+                .map(str::to_owned)
+        })
+        .or_else(|| crate::provider::runtime::configured_provider_base_url(home, provider))
         .or_else(|| crate::provider::runtime::default_base_url(provider))
         .unwrap_or_default();
     if base_url.trim().is_empty() || model.trim().is_empty() {
         return None;
     }
     let resolved = crate::provider::runtime::resolve_auth(home, provider, &base_url);
-    let keyless = matches!(
-        crate::provider::runtime::canonical_provider(provider).as_str(),
-        "custom" | "ollama" | "ollama-cloud" | "lmstudio" | "vertex" | "bedrock"
-    );
+    let keyless = custom_entry.is_some()
+        || matches!(
+            crate::provider::runtime::canonical_provider(provider).as_str(),
+            "custom" | "ollama" | "ollama-cloud" | "lmstudio" | "vertex" | "bedrock"
+        );
     let api_key = match resolved {
         Ok((key, _)) if key.is_some() || keyless => key,
         Ok(_) => None,

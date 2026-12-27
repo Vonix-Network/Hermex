@@ -134,10 +134,16 @@ fn start_backend() -> Result<BackendInfo, String> {
                 &route.provider,
                 &base_url,
             );
-            let keyless_ok = matches!(
-                hermes_agent_rs::provider::runtime::canonical_provider(&route.provider).as_str(),
-                "custom" | "ollama" | "ollama-cloud" | "lmstudio" | "vertex" | "bedrock"
-            );
+            let keyless_ok = hermes_agent_rs::custom_endpoints::provider_entry(
+                &home,
+                &route.provider,
+            )
+            .is_some()
+                || matches!(
+                    hermes_agent_rs::provider::runtime::canonical_provider(&route.provider)
+                        .as_str(),
+                    "custom" | "ollama" | "ollama-cloud" | "lmstudio" | "vertex" | "bedrock"
+                );
             let api_key = match resolved {
                 Ok((api_key, _)) => api_key,
                 Err(error) => {

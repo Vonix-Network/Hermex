@@ -694,3 +694,275 @@ async fn skills_cron_existing_routes_still_resolve() {
     drop(runtime);
     let _ = fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn custom_endpoint_persists_into_providers_model_options_and_activation() {
+    let (home, root) = temp_home("custom-endpoints");
+    fs::write(
+        root.join("config.yaml"),
+        "model:\n  provider: openai-codex\n  default: gpt-6-luna\nproviders: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".env"),
+        "CUSTOM_ENDPOINT_DEPLOY_API_KEY=sk-legacy-deploy\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("custom-endpoints.json"),
+        serde_json::to_vec(&json!([{
+            "api_mode": "",
+            "base_url": "https://api.deploy.test/v1",
+            "discover_models": true,
+            "id": "deploy",
+            "make_default": true,
+            "model": "deepseek-ai/deepseek-v4.1-flash-1214",
+            "model_details": [],
+            "models": [
+                "deepseek-ai/deepseek-v4.1-flash-1017",
+                "deepseek-ai/deepseek-v4.1-flash-1214",
+                "zai-org/glm-5.3-flash"
+            ],
+            "name": "Deploy"
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let runtime = WebServer::new(config(&home)).bind().await.unwrap();
+    let api = runtime.desktop_api();
+
+    // A legacy sidecar endpoint is visible in the picker before any migration write.
+    let options = api
+        .request("GET", "/api/model/options", None)
+        .await
+        .unwrap();
+    let providers = options["value"]["providers"].as_array().unwrap();
+    let deploy_row = providers
+        .iter()
+        .find(|row| row["slug"] == "deploy")
+        .expect("legacy custom endpoint must appear in model options");
+    assert_eq!(deploy_row["is_current"], false);
+    assert_eq!(deploy_row["models"].as_array().unwrap().len(), 3);
+
+    let saved = api
+        .request(
+            "POST",
+            "/api/providers/custom-endpoints",
+            Some(&json!({
+                "name": "Acme",
+                "base_url": "https://api.acme.test/v1/",
+                "model": "acme/model-1",
+                "api_key": "sk-acme-secret",
+                "api_mode": "chat_completions",
+                "discover_models": true,
+                "make_default": true,
+                "models": ["acme/model-1", "acme/model-2"],
+                "model_details": [
+                    {"id": "acme/model-1", "label": "acme/model-1", "context_length": 32768},
+                    {"id": "acme/model-2", "label": "acme/model-2", "context_length": null}
+                ]
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["value"]["ok"], true, "{saved}");
+    assert_eq!(saved["value"]["id"], "acme");
+    let endpoints = saved["value"]["endpoints"].as_array().unwrap();
+    let acme = endpoints
+        .iter()
+        .find(|entry| entry["id"] == "acme")
+        .expect("saved endpoint returned");
+    assert_eq!(acme["is_current"], true);
+    assert_eq!(acme["has_api_key"], true);
+    assert_eq!(acme["models"], json!(["acme/model-1", "acme/model-2"]));
+    assert_eq!(acme["context_length"], 32768);
+
+    let config_text = fs::read_to_string(root.join("config.yaml")).unwrap();
+    assert!(config_text.contains("providers:"), "{config_text}");
+    assert!(config_text.contains("acme:"), "{config_text}");
+    assert!(!config_text.contains("sk-acme-secret"), "{config_text}");
+    assert!(
+        config_text.contains("key_env: CUSTOM_ENDPOINT_ACME_API_KEY"),
+        "{config_text}"
+    );
+    let config_value: serde_yaml::Value = serde_yaml::from_str(&config_text).unwrap();
+    assert_eq!(config_value["model"]["provider"].as_str(), Some("acme"));
+    assert_eq!(
+        config_value["model"]["default"].as_str(),
+        Some("acme/model-1")
+    );
+    assert_eq!(
+        config_value["model"]["base_url"].as_str(),
+        Some("https://api.acme.test/v1")
+    );
+    assert_eq!(
+        config_value["providers"]["acme"]["base_url"].as_str(),
+        Some("https://api.acme.test/v1")
+    );
+    let env_text = fs::read_to_string(root.join(".env")).unwrap();
+    assert!(
+        env_text.contains("CUSTOM_ENDPOINT_ACME_API_KEY=sk-acme-secret"),
+        "{env_text}"
+    );
+
+    let options = api
+        .request("GET", "/api/model/options", None)
+        .await
+        .unwrap();
+    assert_eq!(options["value"]["provider"], "acme");
+    assert_eq!(options["value"]["model"], "acme/model-1");
+    let providers = options["value"]["providers"].as_array().unwrap();
+    let acme_row = providers
+        .iter()
+        .find(|row| row["slug"] == "acme")
+        .expect("saved endpoint must be selectable");
+    assert_eq!(acme_row["is_current"], true);
+    assert_eq!(acme_row["models"], json!(["acme/model-1", "acme/model-2"]));
+
+    // Restart: a fresh server over the same home still lists the provider and model options.
+    drop(api);
+    drop(runtime);
+    let runtime = WebServer::new(config(&home)).bind().await.unwrap();
+    let api = runtime.desktop_api();
+    let endpoints = api
+        .request("GET", "/api/providers/custom-endpoints", None)
+        .await
+        .unwrap();
+    assert!(
+        endpoints["value"]["endpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "acme" && entry["is_current"] == true),
+        "{endpoints}"
+    );
+    let options = api
+        .request("GET", "/api/model/options", None)
+        .await
+        .unwrap();
+    assert_eq!(options["value"]["provider"], "acme");
+    assert!(
+        options["value"]["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["slug"] == "acme" && row["is_current"] == true),
+        "{options}"
+    );
+    let status = api.request("GET", "/api/status", None).await.unwrap();
+    assert_eq!(status["value"]["provider_configured"], true);
+
+    // Activating the legacy endpoint migrates it into providers.<id> and points model.* at it.
+    let activated = api
+        .request(
+            "POST",
+            "/api/providers/custom-endpoints/deploy/activate",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(activated["value"]["ok"], true, "{activated}");
+    assert_eq!(activated["value"]["provider"], "deploy");
+    assert_eq!(
+        activated["value"]["model"],
+        "deepseek-ai/deepseek-v4.1-flash-1214"
+    );
+    let config_text = fs::read_to_string(root.join("config.yaml")).unwrap();
+    let config_value: serde_yaml::Value = serde_yaml::from_str(&config_text).unwrap();
+    assert_eq!(config_value["model"]["provider"].as_str(), Some("deploy"));
+    assert_eq!(
+        config_value["model"]["base_url"].as_str(),
+        Some("https://api.deploy.test/v1")
+    );
+    assert_eq!(
+        config_value["model"]["key_env"].as_str(),
+        Some("CUSTOM_ENDPOINT_DEPLOY_API_KEY")
+    );
+    assert_eq!(
+        config_value["providers"]["deploy"]["base_url"].as_str(),
+        Some("https://api.deploy.test/v1")
+    );
+    assert_eq!(
+        config_value["providers"]["deploy"]["name"].as_str(),
+        Some("Deploy")
+    );
+    assert!(
+        !root.join("custom-endpoints.json").exists(),
+        "legacy sidecar entry should migrate out once activated"
+    );
+    let endpoints = api
+        .request("GET", "/api/providers/custom-endpoints", None)
+        .await
+        .unwrap();
+    let deploy_count = endpoints["value"]["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["id"] == "deploy")
+        .count();
+    assert_eq!(deploy_count, 1, "{endpoints}");
+    let options = api
+        .request("GET", "/api/model/options", None)
+        .await
+        .unwrap();
+    assert_eq!(options["value"]["provider"], "deploy");
+    assert!(
+        options["value"]["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["slug"] == "deploy" && row["is_current"] == true),
+        "{options}"
+    );
+
+    // /api/model/set keeps a named custom endpoint's URL/key and cleans them when switching away.
+    let set = api
+        .request(
+            "POST",
+            "/api/model/set",
+            Some(&json!({
+                "provider": "deploy",
+                "model": "zai-org/glm-5.3-flash",
+                "scope": "main"
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set["value"]["ok"], true, "{set}");
+    let config_text = fs::read_to_string(root.join("config.yaml")).unwrap();
+    let config_value: serde_yaml::Value = serde_yaml::from_str(&config_text).unwrap();
+    assert_eq!(config_value["model"]["provider"].as_str(), Some("deploy"));
+    assert_eq!(
+        config_value["model"]["default"].as_str(),
+        Some("zai-org/glm-5.3-flash")
+    );
+    assert_eq!(
+        config_value["model"]["base_url"].as_str(),
+        Some("https://api.deploy.test/v1")
+    );
+    assert_eq!(
+        config_value["model"]["key_env"].as_str(),
+        Some("CUSTOM_ENDPOINT_DEPLOY_API_KEY")
+    );
+    let set = api
+        .request(
+            "POST",
+            "/api/model/set",
+            Some(&json!({"scope": "main", "provider": "openai-codex", "model": "gpt-6-luna"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set["value"]["ok"], true, "{set}");
+    let config_text = fs::read_to_string(root.join("config.yaml")).unwrap();
+    let config_value: serde_yaml::Value = serde_yaml::from_str(&config_text).unwrap();
+    assert_eq!(
+        config_value["model"]["provider"].as_str(),
+        Some("openai-codex")
+    );
+    assert!(config_value["model"].get("base_url").is_none());
+    assert!(config_value["model"].get("key_env").is_none());
+
+    drop(runtime);
+    let _ = fs::remove_dir_all(root);
+}

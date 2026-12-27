@@ -1829,3 +1829,165 @@ async fn desktop_compat_methods_dispatch_without_unknown_method_errors() {
     socket.close(None).await.unwrap();
     harness.shutdown().await;
 }
+
+#[tokio::test]
+async fn canonical_session_mutate_model_and_reasoning_support_custom_provider() {
+    let harness = Harness::start().await;
+    // Mirror Pargon's profile: the endpoint was saved by the old build into the sidecar only,
+    // while config.yaml's main model still points at openai-codex.
+    fs::write(
+        harness.root.join("config.yaml"),
+        "model:\n  provider: openai-codex\n  default: gpt-6-luna\nproviders: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        harness.root.join(".env"),
+        "CUSTOM_ENDPOINT_DEPLOY_API_KEY=sk-deploy-test\n",
+    )
+    .unwrap();
+    fs::write(
+        harness.root.join("custom-endpoints.json"),
+        serde_json::to_vec(&json!([{
+            "api_mode": "",
+            "base_url": "https://api.deploy.test/v1",
+            "discover_models": true,
+            "id": "deploy",
+            "make_default": true,
+            "model": "deepseek-ai/deepseek-v4.1-flash-1214",
+            "model_details": [],
+            "models": [
+                "deepseek-ai/deepseek-v4.1-flash-1017",
+                "deepseek-ai/deepseek-v4.1-flash-1214",
+                "zai-org/glm-5.3-flash"
+            ],
+            "name": "Deploy"
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut socket = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut socket).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let created = call_ok(
+        &mut socket,
+        1,
+        "session.create",
+        json!({"source": "desktop", "title": "custom provider"}),
+    )
+    .await;
+    let session_id = created["session_id"].as_str().unwrap().to_owned();
+    let initial_revision = created["info"]["revision"].as_u64().unwrap_or(1);
+
+    // The desktop composer sends model picks as canonical `session.mutate operation=model`.
+    let model = call_ok(
+        &mut socket,
+        2,
+        "session.mutate",
+        json!({
+            "session_id": session_id,
+            "request_id": "mutate-model-1",
+            "expected_revision": initial_revision,
+            "expected_generation": 0,
+            "operation": "model",
+            "payload": {
+                "model": "deepseek-ai/deepseek-v4.1-flash-1214",
+                "provider": "deploy"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(model["session_id"], session_id, "{model}");
+    assert_eq!(model["operation"], "model");
+    assert_eq!(model["status"], "applied");
+    assert_eq!(model["provider"], "deploy");
+    assert_eq!(model["model"], "deepseek-ai/deepseek-v4.1-flash-1214");
+    let model_revision = model["revision"].as_u64().unwrap();
+    assert!(model_revision > initial_revision, "{model}");
+    assert_eq!(model["execution_generation"], 0);
+    let info_event = next_json(&mut socket).await;
+    assert_eq!(info_event["method"], "event");
+    assert_eq!(info_event["params"]["type"], "session.info");
+    assert_eq!(info_event["params"]["payload"]["provider"], "deploy");
+
+    let config_text = fs::read_to_string(harness.root.join("config.yaml")).unwrap();
+    let config_value: serde_yaml::Value = serde_yaml::from_str(&config_text).unwrap();
+    assert_eq!(config_value["model"]["provider"].as_str(), Some("deploy"));
+    assert_eq!(
+        config_value["model"]["default"].as_str(),
+        Some("deepseek-ai/deepseek-v4.1-flash-1214")
+    );
+    assert_eq!(
+        config_value["model"]["base_url"].as_str(),
+        Some("https://api.deploy.test/v1")
+    );
+    assert_eq!(
+        config_value["model"]["key_env"].as_str(),
+        Some("CUSTOM_ENDPOINT_DEPLOY_API_KEY")
+    );
+    assert_eq!(
+        config_value["providers"]["deploy"]["base_url"].as_str(),
+        Some("https://api.deploy.test/v1")
+    );
+    assert_eq!(
+        config_value["providers"]["deploy"]["key_env"].as_str(),
+        Some("CUSTOM_ENDPOINT_DEPLOY_API_KEY")
+    );
+    assert!(
+        !harness.root.join("custom-endpoints.json").exists(),
+        "picking the legacy endpoint must migrate it into providers.<id>"
+    );
+
+    let info = call_ok(
+        &mut socket,
+        3,
+        "session.info",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(info["provider"], "deploy");
+    assert_eq!(info["model"], "deepseek-ai/deepseek-v4.1-flash-1214");
+
+    // The composer effort pill sends canonical `session.mutate operation=reasoning`.
+    let reasoning = call_ok(
+        &mut socket,
+        4,
+        "session.mutate",
+        json!({
+            "session_id": session_id,
+            "operation": "reasoning",
+            "payload": {"effort": "high"}
+        }),
+    )
+    .await;
+    assert_eq!(reasoning["session_id"], session_id);
+    assert_eq!(reasoning["operation"], "reasoning");
+    assert_eq!(reasoning["status"], "applied");
+    assert_eq!(reasoning["effort"], "high");
+    assert!(reasoning["revision"].as_u64().unwrap() > model_revision);
+    let info_event = next_json(&mut socket).await;
+    assert_eq!(info_event["params"]["type"], "session.info");
+    let config_text = fs::read_to_string(harness.root.join("config.yaml")).unwrap();
+    let config_value: serde_yaml::Value = serde_yaml::from_str(&config_text).unwrap();
+    assert_eq!(
+        config_value["agent"]["reasoning_effort"].as_str(),
+        Some("high")
+    );
+
+    // Unsupported operations report a typed refusal instead of the old blanket unsupported_host.
+    let refused = call_error(
+        &mut socket,
+        5,
+        "session.mutate",
+        json!({"session_id": session_id, "operation": "branch", "payload": {}}),
+    )
+    .await;
+    assert_eq!(refused["code"], -32601);
+    assert_eq!(refused["data"]["reason"], "unsupported_operation");
+    assert!(
+        !refused.to_string().contains("unsupported_host"),
+        "{refused}"
+    );
+
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}

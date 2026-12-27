@@ -276,6 +276,14 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
         "Wait for build-release gate on this commit",
         "releases/$release_id/assets",
         "embed-bridge.mjs",
+        "id-token: write",
+        "azure/artifact-signing-action@v2",
+        "Sign unified hermex.exe",
+        "Check Windows Authenticode signature (unified hermex.exe)",
+        "Report Windows signing prerequisites",
+        "vars.ARTIFACT_SIGNING_ENDPOINT != ''",
+        "secrets.AZURE_SUBSCRIPTION_ID != ''",
+        "files-folder: dist",
     ] {
         assert!(
             desktop.contains(needle),
@@ -291,6 +299,10 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
         "cargo test --all-targets --locked",
         "draft: true",
         "persist-credentials: false",
+        "Report Windows signing prerequisites",
+        "azure/artifact-signing-action@v2",
+        "vars.ARTIFACT_SIGNING_PROFILE != ''",
+        "secrets.AZURE_TENANT_ID != ''",
     ] {
         assert!(
             release.contains(needle),

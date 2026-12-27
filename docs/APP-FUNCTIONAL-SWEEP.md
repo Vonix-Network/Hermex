@@ -1,8 +1,9 @@
 # Hermex v1.1.1 app functional sweep
 
-Date: 2026-12-27 (Windows 11, Hermex `v1.1.1`, upstream Hermes Agent `v1.1.1` parity).
-Method: one desktop instance kept alive (`HERMEX_HOME=%TEMP%\hermex-desktop-home`, CDP 9441) for all
-UI checks; CLI sweep used an isolated `HERMEX_HOME=%TEMP%\hermex-sweep-home` fixture; gateway sweep
+Date: 2026-12-27 (Windows 11, Hermex `v1.1.1` + final local patch build, upstream Hermes Agent
+`v1.1.1` parity).
+Method: one desktop instance kept alive per build (`HERMEX_HOME=%TEMP%\hermex-desktop-home`, CDP
+9441/9443/9444) for all UI checks; CLI sweep used an isolated `HERMEX_HOME=%TEMP%\hermex-sweep-home` fixture; gateway sweep
 used the fixture gateway suites; remote checks used the saved Homelab SSH connection (`conn-2`,
 `vibegonex@192.168.0.78`, profile `murphy`). No check was marked PASS from source inspection alone.
 
@@ -14,7 +15,9 @@ used the fixture gateway suites; remote checks used the saved Homelab SSH connec
 | CLI REPL slash commands | PASS | 32/32 slash commands in `/help` exercised in a mock-provider REPL fixture; `/skills` bare-command bug found and fixed (`src/cli/repl.rs`), rerun passes |
 | Desktop screens | PASS | Chats, Agents, Connections, Hermex Market, Library, Routines, Inbox, Settings rendered live; no alerts except the intentional disabled public-catalog notice on Hermex Market |
 | Settings | PASS | All 14 settings rows opened live; local Providers shows Hermex Router COMING SOON and no Nous; remote agent Providers preserves remote Nous; SSH Target installation is a 3-button toggle group |
-| Providers / auth | PASS (local removal) | OAuth catalog: `hermex-router` first (`coming_soon`, `available:false`), then openai-codex, qwen-oauth, minimax-oauth, xai-oauth, anthropic, claude-code; no `nous`; `auth add nous`, `logout --provider nous`, `portal`, `setup --portal`, `cloud`, `debug share --nous` fail/return the migration/coming-soon message without contacting official endpoints |
+| Providers / auth | PASS (local removal) | OAuth catalog: `hermex-router` first (`coming_soon`, `available:false`), then openai-codex, qwen-oauth, minimax-oauth, xai-oauth, anthropic, claude-code; no `nous`; `auth add nous`, `logout --provider nous`, `portal`, `setup --portal`, `cloud` (list/transfer/undo), `debug share --nous` fail/return the migration/coming-soon message without contacting official endpoints |
+| Billing / credits / Hermex Cloud (local) | PASS (placeholder) | `billing.state`/`subscription.state`/all mutations and `/api/cloud/machines|agents` return Hermex Router coming-soon payloads; Account & Plan live shows Hermex Router notice, no Sign in button, no payment/credit controls, no official portal URL; Add machine → Hermex Cloud and Machines cloud section show Hermex Router coming soon with no Nous sign-in/URLs; remote Hermes Account & Plan still renders its own Nous account |
+| Variables / secrets | PASS (owner values excepted) | CLI `secrets --help` matches v1.1.1 (no `secrets list`); `secrets list` fails closed; `/api/env` GET/PUT/reveal/DELETE with custom key works and `NOUS_*` writes are rejected HTTP 400 with migration message; local Providers shows Hermex Router and no Nous keys; desktop signing variables/secrets wiring tested (`windows_packaging`) with all six repo entries currently unset |
 | Model selection / refresh | PASS | `/api/model/options?explicit_only=1` → openai-codex `[gpt-6-luna, gpt-5.6-luna]`; picker selects GPT-5.6-Luna, sends a turn, Refresh repopulates; bad-auth home returns `models_error` + Retry in 11 ms |
 | Gateway / JSON-RPC | PASS | `gateway` 1/1, `gateway_core` 16/16, `gateway_desktop` 8/8 (after updating the `config.set model` error-code assertion to the new 4002 domain), `gateway_methods` 6/6, `gateway_provider_turn` 20/20, `gateway_remaining` 5/5, `gateway_surfaces` 5/5, `gateway_surfaces2` 7/7, `gateway_vault` 3/3 |
 | Remote execution (SSH) | PASS | Live remote agent (`murphy`, `conn-2`) ran `echo HERMEX_REMOTE_DEVICE_OK` with `device="user"`; desktop showed `Ran 1 command · 3.8s · Your computer · HERMEX_REMOTE_DEVICE_OK`; UI stayed responsive 24s+; heartbeat `healthy:true, reloads:0, stalls:0` |
@@ -23,9 +26,14 @@ used the fixture gateway suites; remote checks used the saved Homelab SSH connec
 
 ## CLI inventory and fixture execution
 
-`hermex --version` → `Hermex v1.1.1 (2026.9.24) · stable · upstream Hermes Agent 064c0c9df2d1`
-(source build reports `1.1.1`; earlier front-door hardcode `1.1.0` was fixed in
-`src/cli/frontdoor.rs`).
+`hermex --version` → `Hermex v1.1.1 (2026.9.24) · stable · upstream Hermes Agent 4f19896848cf`
+(source build reports `1.1.1`; upstream commit/path aligned to the v1.1.1 pin; CLI front door
+version/install-path no longer reference `1.1.0`; `Cargo.toml` description says v1.1.1).
+
+`hermex secrets --help` now matches the v1.1.1 parser (`{bitwarden,bw,onepassword,op,1password}`,
+no `list`); `hermex secrets list` exits 1 with the fail-closed message; completion no longer
+offers `secrets list`. `hermex cloud`, `hermex cloud transfer --new test`, and `hermex cloud undo`
+all exit 1 with the Hermex Router / remote-instance migration message.
 
 73 real top-level commands from `hermex --help`, all with `--help` exit 0:
 `chat model moa fallback worktree browser secrets egress migrate codex-runtime gateway proxy lsp
@@ -111,6 +119,56 @@ server-request relay, and remote Hermes round trip all worked while the real Tau
 call hung; fixing the hidden-window spawn and tunnel lock removed the hang. Direct bridge-level
 `userDevice.exec` also previously proved `WINDEV_BRIDGE_OK` with Git Bash `uname -a`.
 
+### Extended remote-execution suite (final local build, then installed p1 build)
+
+Remote Homelab `murphy` (`conn-2`) was switched in the Hermex model picker/storage to its own
+working provider (`deploy_openai`, `deepseek-ai/deepseek-v4.1-flash-1214`) after Nous free/credit
+models returned 404; Hermex passed the remote model options through unchanged.
+
+- **Consent card Allow → real execution on this Windows PC**: prompt asked `murphy` to use
+  terminal `device="user"` for `printf 'LINE1\nLINE2\n'; echo ERR_REMOTE >&2; exit 3`.
+  Card showed `Let murphy on Homelab Laptop - Hermes use this computer?` + `Don’t allow`/`Allow`.
+  Allow saved `["conn-2","murphy"]:"on"`; chat showed `Ran 1 command · 3.9s · Your computer`,
+  `Output: LINE1 / LINE2 / ERR_REMOTE`, `Exit code: 3`.
+- **Persisted On + native Windows command**: next chat (no card) ran
+  `cmd.exe //c ver && echo WINDOWS_REMOTE_OK && printf 'PATH_OK\n'` on this PC; output:
+  `Microsoft Windows [Version 10.0.26300.10251]`, `WINDOWS_REMOTE_OK`, `PATH_OK`.
+- **Second command in same chat**: `echo SECOND_COMMAND_OK` returned `Ran echo SECOND_COMMAND_OK
+  · 817ms · Your computer`.
+- **Consent card Don’t allow**: reset agent to unset, prompt asked to write
+  `/c/Users/Richard/AppData/Local/Temp/hermex-denied-marker.txt`; card appeared, clicked
+  `Don’t allow`; state persisted `["conn-2","murphy"]:"off"`, marker file absent
+  (`marker exists false`), assistant reported execution is disabled and nothing was written.
+- **Direct Tauri bridge (same running instance)**: descriptor `os: windows`,
+  `shell: …git-2.56.1+1-win32-x64\bin\bash.exe`, device id
+  `hermex-367100b45d0a7967`; `setMode off` → authorize denied `off`; unset/no-consent denied
+  `not allowed yet`; grant minted (`scope session`, 43200s); `exec` stdout+stderr+exit 7 →
+  `OUT_LINE\nERR_LINE\n`, exit 7; `cmd.exe //c ver` + `uname -s` → Windows 10.0.26300 +
+  `MINGW64_NT-10.0-26300`; stdin `cat` → `STDIN_OK`; timeout 1s on `sleep 5` → exit 124, no
+  output; cancel during `sleep 10` → `cancelled:true`, exec non-zero; release → grant refused
+  (`Unknown grant: the user has not allowed this action.`); cleanup forget removes the agent.
+
+## Environment variables / secrets / code-signing configuration
+
+- CLI: `hermex secrets --help` matches v1.1.1 (`{bitwarden,bw,onepassword,op,1password}`, no
+  `list`, Hermex repo link); `hermex secrets list` exits 1 with the fail-closed message.
+- Local backend `/api/env`: `GET` hides `NOUS_*`; `PUT` custom `HERMEX_SWEEP_VAR` saved, `GET`
+  listed it as a password field, `POST /api/env/reveal` returned the stored value, `PUT`
+  `NOUS_API_KEY` rejected HTTP 400 with the Hermex Router / migration message, `DELETE` removed it
+  and `GET` confirmed absent; `.env` contained no key afterward.
+- CLI `cloud`, `cloud transfer --new test`, `cloud undo` all exit 1 with the Hermex Router
+  migration message.
+- Renderer built bundle contains zero `portal.nousresearch.com` URLs in product code/chunks except
+  the bundled `DESIGN.md` documentation text; billing/cloud/boot/diagnostics/terms/docs/error
+  links are Hermex-owned.
+- Repository signing config: `gh variable list` and `gh secret list` for
+  `Vonix-Network/Hermex` are both empty; `ARTIFACT_SIGNING_ENDPOINT/ACCOUNT/PROFILE` and
+  `AZURE_CLIENT_ID/TENANT_ID/SUBSCRIPTION_ID` are all unset. Both `.github/workflows/desktop.yml`
+  (unified shipped exe) and `.github/workflows/release.yml` (headless Windows zip) now require
+  the full six-entry set, sign via `azure/artifact-signing-action@v2` with OIDC + RFC 3161
+  timestamp, verify Valid+timestamped, and otherwise stay green with a warning naming the missing
+  entries. Covered by `tests/windows_packaging.rs` assertions.
+
 ## Provider / login / official-endpoint checks (live API on the desktop backend)
 
 - `GET /api/providers/oauth`: order `hermex-router` (Hermex Router, `flow:"coming_soon"`,
@@ -141,12 +199,22 @@ and passing. Remote Hermes keeps its Nous account/models through the bridge unch
   `provider_auth_flows` 16/16, `new_commands` 9/9, `version_v110` 3/3, `web_api_routes` 6/6,
   `desktop_remaining` 7/7, `tools_media_remaining` 7/7, `media` 13/13, `nous_removed` 5/5
   (10 test binaries, 0 failed).
-- Gateway suites: `gateway` 1/1, `gateway_core` 16/16, `gateway_desktop` 8/8, `gateway_methods`
-  6/6, `gateway_provider_turn` 20/20, `gateway_remaining` 5/5, `gateway_surfaces` 5/5,
-  `gateway_surfaces2` 7/7, `gateway_vault` 3/3 — 71/71, all pass.
+- Gateway suites: `gateway` 1/1, `gateway_core` 16/16, `gateway_desktop` 9/9 (new
+  `local_billing_is_a_hermex_router_coming_soon_placeholder`), `gateway_methods` 6/6,
+  `gateway_provider_turn` 20/20, `gateway_remaining` 5/5, `gateway_surfaces` 5/5,
+  `gateway_surfaces2` 7/7, `gateway_vault` 3/3 — 72/72, all pass.
+- Sweep-closure rerun: `gateway_desktop` 9/9, `web_api_routes` 7/7 (new cloud agents coming-soon
+  assertion), `windows_packaging` 10/10 (new unified-desktop signing assertions), `cli_frontdoor`
+  5/5, `cli` 21/21, `nous_removed` 5/5, `version_v110` 3/3 — all pass with `--no-fail-fast`.
+  `tests/cli_families.rs::verify_detects_saves_and_runs_a_recipe` remains a pre-existing
+  Windows-only fixture failure (`true` is not a cmd.exe command; Linux CI runs it).
 - `node --test desktop/bridge/desktop-bridge.test.mjs` — pass, 0 fail.
+- Renderer build (`apply-renderer-patches.mjs` 28 files → `patch-renderer-ssh-flavor.mjs` →
+  `vite build` → `patch-renderer-brand.mjs` → `embed-bridge.mjs`) — exit 0; `portal.nousresearch.com`
+  absent from product chunks except `DESIGN.md`.
 - Tauri release builds (`cargo build --release --manifest-path desktop/tauri/Cargo.toml --features
-  custom-protocol`) — exit 0 after user-device/remote fixes and after bridge version embed.
+  custom-protocol`) — exit 0 after user-device/remote fixes, renderer overlay additions, and
+  cancel-exit-code fix.
 
 ## Published release and installed-binary verification
 
@@ -176,12 +244,17 @@ and passing. Remote Hermes keeps its Nous account/models through the bridge unch
   `nous_removed` 5/5, `provider_catalog` 6/6, `windows_packaging` 10/10, `packaging` 6/6
   (Linux CI), plus successful gate `cargo test --all-targets --locked --no-fail-fast --jobs 1`.
 
-## Untested (Pargon account / decision only)
+## Untested (Pargon-owned accounts / credentials only)
 
 - Live third-party OAuth sign-in/authorization for Qwen, MiniMax, xAI, Anthropic, Claude Code and
   changing the OpenAI Codex account: requires Pargon's accounts/credentials and interactive
   consent. OpenAI Codex is already connected and exercised live; all other providers are visible
   in the catalog and their local Nous removal paths are tested.
-- Live billing/plan/credits purchase actions in Account & Plan and live Hermex Cloud provisioning:
-  require Pargon's Hermex account/payment and the not-yet-configured Hermex backend; the screens
-  render and the local placeholders/disabled states were verified.
+- Azure Artifact Signing owner values (`ARTIFACT_SIGNING_ENDPOINT/ACCOUNT/PROFILE`,
+  `AZURE_CLIENT_ID/TENANT_ID/SUBSCRIPTION_ID`): the repository-side signing wiring, unified
+  desktop signing step, signature checks, and missing-config warnings are implemented and tested,
+  but creating the Azure subscription/tenant, identity validation, and the six GitHub repo
+  entries requires Pargon's Azure account (verified empty via `gh variable list`/`gh secret list`).
+- Live purchase transactions in remote Hermes Account & Plan: the remote account screen renders
+  its plan/card balances and local Account & Plan/Hermex Cloud actions are verified Hermex Router
+  coming-soon placeholders with no official portal handoff; no real-money charge was executed.

@@ -17,7 +17,7 @@ pub fn build_version() -> &'static str {
     }
 }
 pub const RELEASE_DATE: &str = "2026.9.24";
-pub const UPSTREAM_COMMIT: &str = "064c0c9df2d1df27a813b5978bcd11fd757dcb2d";
+pub const UPSTREAM_COMMIT: &str = "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec";
 /// Latest `_config_version` stamp in the pinned oracle's DEFAULT_CONFIG
 /// (`hermes_cli/config_defaults.py`, `"_config_version": 59`).
 pub const LATEST_CONFIG_VERSION: u64 = 59;

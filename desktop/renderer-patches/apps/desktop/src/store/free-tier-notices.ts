@@ -53,7 +53,8 @@ export interface FreeTierNotice {
   experimentVariant?: string
 }
 
-const PORTAL_ORIGIN = 'https://portal.nousresearch.com'
+// Hermex: official Nous Portal notice links are disabled; only Hermex-owned URLs pass.
+const PORTAL_ORIGIN = 'https://github.com/Vonix-Network/Hermex'
 
 /**
  * A notice's call to action may only leave for the Portal. Anything else

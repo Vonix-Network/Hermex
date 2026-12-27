@@ -19,6 +19,7 @@ script from Vonix-Network/Hermex main), or run this file directly:
   $env:HERMEX_INSTALL_TRAY = "1"; irm https://hermex.vonix.network/installer | iex
   $env:HERMEX_INSTALL_AUTOSTART = "1"; irm https://hermex.vonix.network/installer | iex
   $env:HERMEX_INSTALL_VERSION = "v1.1.0-p9-rs"; irm https://hermex.vonix.network/installer | iex
+  $env:HERMEX_INSTALL_VERSION = "v1.1.1-rs"; irm https://hermex.vonix.network/installer | iex
 
   # or call it as a script block to pass real parameters:
   & ([scriptblock]::Create((irm https://hermex.vonix.network/installer))) -Tray

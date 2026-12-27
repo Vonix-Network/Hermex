@@ -1,6 +1,6 @@
 //! Argparse-compatible front door for the recorded oracle surface.
 //!
-//! The pinned v1.1.0 CLI is argparse-shaped: `usage: hermes <cmd> [-h] ...`,
+//! The pinned v1.1.1 CLI is argparse-shaped: `usage: hermes <cmd> [-h] ...`,
 //! long options in declaration order, wrapped at the terminal width, and a
 //! trailing examples block. Clap's derive layout cannot reproduce that by
 //! configuration, so the commands the recorded corpus exercises render the
@@ -20,7 +20,7 @@ use std::ffi::OsString;
 
 /// The pinned oracle's install root. The corpus records it in `--version` and
 /// `config show`; the values are part of the oracle identity the port mirrors.
-pub const INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0";
+pub const INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.1";
 
 /// Normalize upstream Hermes CLI text into Hermex product branding.
 /// Only user-facing brand tokens are rewritten; option names, identifiers and
@@ -41,8 +41,8 @@ pub fn brand_text(text: &str) -> String {
         .replace("Hermes home", "Hermex home")
         .replace("Hermes", "Hermex");
     out = out.replace("HERMES_", "HERMEX_");
-    if out.contains("Hermex Agent 064c0c9df2d1") {
-        out = out.replace("Hermex Agent 064c0c9df2d1", "Hermes Agent 064c0c9df2d1");
+    if out.contains("Hermex Agent 4f19896848cf") {
+        out = out.replace("Hermex Agent 4f19896848cf", "Hermes Agent 4f19896848cf");
     }
     out
 }
@@ -58,7 +58,9 @@ pub fn version_text() -> String {
         "~/.hermex"
     };
     format!(
-        "Hermex v1.1.1 (2026.9.24) · stable · upstream Hermes Agent 064c0c9df2d1\nInstall method: standalone\nProfile home: {profile_home}\n"
+        "Hermex v{} (2026.9.24) · stable · upstream Hermes Agent {}\nInstall method: standalone\nProfile home: {profile_home}\n",
+        env!("CARGO_PKG_VERSION"),
+        &crate::operations::UPSTREAM_COMMIT[..12]
     )
 }
 

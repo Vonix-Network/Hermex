@@ -333,16 +333,14 @@ options:
   -h, --help       show this help message and exit
 ";
 
-const SECRETS_HELP: &str =
-    "usage: hermes secrets [-h] {list,bitwarden,bw,onepassword,op,1password} ...
+const SECRETS_HELP: &str = "usage: hermes secrets [-h] {bitwarden,bw,onepassword,op,1password} ...
 
 Pull API keys from an external secret manager at process startup instead of
 storing them in ~/.hermes/.env. Supports Bitwarden Secrets Manager and
-1Password. See: https://hermes-agent.nousresearch.com/docs/user-guide/secrets/
+1Password. See: https://github.com/Vonix-Network/Hermex
 
 positional arguments:
-  {list,bitwarden,bw,onepassword,op,1password}
-    list                List configured external secret sources
+  {bitwarden,bw,onepassword,op,1password}
     bitwarden (bw)      Bitwarden Secrets Manager integration
     onepassword (op, 1password)
                         1Password (op:// references) integration
@@ -938,7 +936,7 @@ fn subcommands_for(command: &str) -> Option<&'static str> {
         "plugins" => "list inspect",
         "profile" => "list use create show",
         "project" => "list create show switch",
-        "secrets" => "list bitwarden onepassword",
+        "secrets" => "bitwarden onepassword",
         "sessions" => "list path browse export repair",
         "skills" => "list show install update",
         "tools" => "list call",

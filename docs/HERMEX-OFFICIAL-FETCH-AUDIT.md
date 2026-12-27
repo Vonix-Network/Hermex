@@ -48,19 +48,27 @@ hermex:
 | `src/skills_sync.rs` / skill hub | Local optional skills; external hubs on explicit user install | Explicit CLI/UI action | Out of automatic-fetch scope; no silent startup/background fetch. |
 | `src/shared_metrics.rs` | `welcome-api.nousresearch.com` / `inference-api.nousresearch.com` host classifiers | Local classification only | No network call added; inference URL is the configured provider endpoint, not a notice/update pull. |
 
-## Click-only official links still present (flagged, not silent fetches)
+## Click-only links (now Hermex-owned; no official portal handoff)
 
-These do not issue network requests unless the user clicks them; they remain to be repointed in a
-later branding/docs pass once Hermex web properties exist:
+Renderer overlay now replaces the official billing/cloud/support/docs/mobile links with
+Hermex-owned URLs (GitHub repo/releases/issues) and removes official Nous portal fallbacks:
 
-- `app/discovery/tray-qr.tsx`: `https://hermesagent.com/mobile/download`
-- `app/settings/billing/*`: `https://portal.nousresearch.com` billing/portal links
-- `app/shell/terms-butterbar.tsx`: `https://portal.nousresearch.com/terms` and `/privacy`
-- `app/shell/model-picker/benchmark-help-popover.tsx`: `https://portal.nousresearch.com/bench`
-- `store/mobile-app-notice.ts`: `https://hermesagent.com/mobile`
-- `lib/plugin-catalog.ts`: `CATALOG_ORIGIN` docs links (plugin catalog + skills docs)
-- `lib/hermes-cloud-agents.ts`: `https://portal.nousresearch.com/agents`
-- `app/settings/providers-settings.tsx` / `web_server.rs` provider `docs_url` / `portal_url` values: provider sign-in/documentation links.
+- `app/settings/billing/*`: fallback portal URLs removed; local billing is a Hermex Router
+  coming-soon placeholder with no Sign in/portal links (`portal_url: null`). A remote Hermes's own
+  `portal_url` may still open when the remote account screen is used.
+- `lib/hermes-cloud-agents.ts`: `PORTAL_AGENTS_URL = ''`; cloud sign-in returns a Hermex Router
+  coming-soon notification; no official portal URL.
+- `app/shell/terms-butterbar.tsx`, `app/shell/model-picker/benchmark-help-popover.tsx`,
+  `components/boot-failure-overlay.tsx`, `components/send-diagnostics-dialog.tsx`,
+  `app/pet-generate/components/generate-unavailable.tsx`, `lib/error-surface.ts`, `lib/docs.ts`,
+  `app/settings/web-access-settings.tsx`, `app/chat/sidebar/section-states.tsx`,
+  `store/shared-metrics.ts`, `app/discovery/tray-qr.tsx`, `store/mobile-app-notice.ts`,
+  `components/remote-setup/light-welcome.tsx`, `lib/plugin-catalog.ts`: repointed to
+  `github.com/Vonix-Network/Hermex` (repo/releases/issues).
+- `app/settings/providers-settings.tsx` / `web_server.rs` provider `docs_url` / `portal_url` values:
+  provider sign-in/documentation links remain provider-specific (and local `nous` is removed).
+- Remaining official URLs in the renderer source are docs/install-command text (`hermes-agent.nousresearch.com/install.sh`
+  in remote-install i18n copy) and `DESIGN.md` bundled documentation; neither is fetched by the app.
 
 ## Verification
 
@@ -70,6 +78,14 @@ later branding/docs pass once Hermex web properties exist:
   `hermes-agent.nousresearch.com`/`nousresearch.github.io` requests; remote `/api/hermes/update/check`
   returns the disabled neutral response; `/api/hermex/backend/status` reports disabled with no
   official pulls; `/api/hermex/notices` returns `enabled: false, notices: []` while unconfigured.
+- Final sweep closure live: local `/api/portal`, `/api/providers/oauth`, `billing.state`,
+  `subscription.state`, billing/subscription mutations, `/api/cloud/machines`, `/api/cloud/agents`
+  all return Hermex Router coming-soon payloads with `portal_url: null`; Account & Plan and
+  Add machine → Hermex Cloud render the coming-soon notice with no Sign in button or official URL;
+  built renderer dist has no `portal.nousresearch.com` outside `DESIGN.md`; `/api/env` hides and
+  rejects `NOUS_*`; CLI `cloud`/`cloud transfer`/`cloud undo` fail with the migration message;
+  `hermex secrets --help` no longer lists `secrets list`. Details/evidence in
+  `docs/APP-FUNCTIONAL-SWEEP.md`.
 
 ## Local Nous Portal removal + Hermex Router placeholder
 

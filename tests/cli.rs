@@ -1079,7 +1079,7 @@ fn operational_preflights_are_local_deterministic_and_profile_scoped() {
     assert_eq!(report["release"]["date"], "2026.9.24");
     assert_eq!(
         report["release"]["upstream_commit"],
-        "064c0c9df2d1df27a813b5978bcd11fd757dcb2d"
+        "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec"
     );
 
     let alpha = run_cli(&[

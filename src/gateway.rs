@@ -5931,6 +5931,9 @@ fn dispatch_request(
                 id,
                 json!({
                     "ok": true,
+                    "coming_soon": true,
+                    "router_name": "Hermex Router",
+                    "note": "Hermex Router is coming soon. Local Hermex account sign-in, plan, credits and billing are not available yet; connect to a remote Hermes instance for Nous Portal billing.",
                     "logged_in": false,
                     "free_tier_account": false,
                     "free_tier_model": null,
@@ -5951,7 +5954,7 @@ fn dispatch_request(
                     "payment_method": null,
                     "monthly_cap": null,
                     "auto_reload": null,
-                    "keep_going_on_credits": false,
+                    "keep_going_on_credits": null,
                     "portal_url": null,
                     "error": null,
                     "usage": null,
@@ -5965,6 +5968,9 @@ fn dispatch_request(
                 id,
                 json!({
                     "ok": true,
+                    "coming_soon": true,
+                    "router_name": "Hermex Router",
+                    "note": "Hermex Router is coming soon. Local Hermex subscriptions are not available yet; connect to a remote Hermes instance for Nous Portal billing.",
                     "logged_in": false,
                     "paid_plan": false,
                     "is_admin": false,
@@ -5989,7 +5995,11 @@ fn dispatch_request(
         | "subscription.upgrade" => Ok((
             success_response(
                 id,
-                json!({"ok": false, "error": "Subscriptions are not available in this build."}),
+                json!({
+                    "ok": false,
+                    "code": "hermex_router_coming_soon",
+                    "error": "Hermex Router is coming soon. Local Hermex subscriptions are not available yet; connect to a remote Hermes instance for Nous Portal billing.",
+                }),
             ),
             Vec::new(),
         )),
@@ -6000,7 +6010,11 @@ fn dispatch_request(
         | "billing.keep_going_on_credits" => Ok((
             success_response(
                 id,
-                json!({"ok": false, "error": "Billing is not available in this build."}),
+                json!({
+                    "ok": false,
+                    "code": "hermex_router_coming_soon",
+                    "error": "Hermex Router is coming soon. Local Hermex billing and credits are not available yet; connect to a remote Hermes instance for Nous Portal billing.",
+                }),
             ),
             Vec::new(),
         )),

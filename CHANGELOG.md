@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Official one-command installers hosted on main (`packaging/bootstrap/`)**: the website
+  route `https://hermex.vonix.network/installer` now pulls the latest installer bootstrap from
+  `Vonix-Network/Hermex` main instead of carrying its own copy, so the install logic cannot go
+  stale between site edits and releases. `packaging/bootstrap/install.ps1` (Windows x64,
+  PowerShell 5.1+) and `packaging/bootstrap/install.sh` (Linux x86_64 glibc) download the latest
+  release archive + `.sha256`, verify SHA-256, unpack, and run the installer bundled with that
+  release. Fixes the live one-liner failing on fresh Windows: the old site installer still
+  demanded the removed `hermex-desktop-windows.zip` (404) after the desktop shell moved into the
+  single `hermex.exe` kit; legacy desktop archives are now only fetched when the release
+  publishes them, and the Linux archive lookup accepts both `hermex-linux-x64.tar.gz` and the
+  older `hermes-agent-rs-linux-x64.tar.gz` name/layout. New
+  `.github/workflows/official-installer-e2e.yml` runs the real `irm … | iex` (Windows
+  PowerShell 5.1) and `curl … | sh` one-liners on GitHub runners and asserts the installed
+  `hermex --version`, Start Menu/CLI presence and isolated `.hermex` profile.
+
 - **`v1.1.0-p9-rs` published and installed on this Windows host**: `build-release` (gate/Windows/
   Linux) and `desktop` workflows green; release published `2026-12-27T02:58:35Z` with unified
   Windows zip (34.2 MB). Installed p7 binary ran `hermex update --yes`: SHA-256

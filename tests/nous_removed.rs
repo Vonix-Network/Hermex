@@ -56,10 +56,20 @@ fn local_provider_catalog_and_runtime_have_no_nous() {
 fn defaults_have_no_local_nous_provider_and_no_official_catalog_url() {
     let defaults = hermes_agent_rs::config::default_config();
     let value = serde_json::to_value(&defaults).unwrap();
-    assert!(value.get("nous").is_none(), "defaults must not define a local nous provider block");
+    assert!(
+        value.get("nous").is_none(),
+        "defaults must not define a local nous provider block"
+    );
     assert_eq!(value["model_catalog"]["url"], "");
-    let yaml = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/config_defaults.yaml")).unwrap();
-    assert!(!yaml.contains("\nnous:\n"), "config_defaults.yaml still declares nous");
+    let yaml = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/config_defaults.yaml"
+    ))
+    .unwrap();
+    assert!(
+        !yaml.contains("\nnous:\n"),
+        "config_defaults.yaml still declares nous"
+    );
     assert!(!yaml.contains("inference-api.nousresearch.com"));
 }
 
@@ -67,8 +77,13 @@ fn defaults_have_no_local_nous_provider_and_no_official_catalog_url() {
 async fn web_provider_cards_show_hermex_router_coming_soon_without_local_nous() {
     let (home, _root) = temp_home("cards");
     let api = api_for(&home).await;
-    let cards = api.request("GET", "/api/providers/oauth", None).await.unwrap();
-    let providers = cards["value"]["providers"].as_array().expect("providers array");
+    let cards = api
+        .request("GET", "/api/providers/oauth", None)
+        .await
+        .unwrap();
+    let providers = cards["value"]["providers"]
+        .as_array()
+        .expect("providers array");
     assert!(providers.iter().all(|row| row["id"] != "nous"), "{cards}");
     let router = providers
         .iter()
@@ -78,34 +93,53 @@ async fn web_provider_cards_show_hermex_router_coming_soon_without_local_nous() 
     assert_eq!(router["flow"], "coming_soon");
     assert_eq!(router["coming_soon"], true);
     assert_eq!(router["available"], false);
-    assert!(router["subtitle"].as_str().unwrap_or("").contains("Coming soon"));
+    assert!(router["subtitle"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Coming soon"));
 
     let portal = api.request("GET", "/api/portal", None).await.unwrap();
     assert_eq!(portal["value"]["coming_soon"], true);
     assert_eq!(portal["value"]["provider"], "hermex-router");
     assert!(!portal.to_string().contains("portal.nousresearch.com"));
 
-    let handoff = api.request("GET", "/api/providers/oauth/nous/handoff", None).await;
+    let handoff = api
+        .request("GET", "/api/providers/oauth/nous/handoff", None)
+        .await;
     let handoff_text = match handoff {
         Ok(value) => value.to_string(),
         Err(error) => error.to_string(),
     };
-    assert!(handoff_text.contains("Nous Portal") || handoff_text.contains("Hermex Router"), "{handoff_text}");
+    assert!(
+        handoff_text.contains("Nous Portal") || handoff_text.contains("Hermex Router"),
+        "{handoff_text}"
+    );
 
     let start = api
-        .request("POST", "/api/providers/oauth/nous/start", Some(&serde_json::json!({})))
+        .request(
+            "POST",
+            "/api/providers/oauth/nous/start",
+            Some(&serde_json::json!({})),
+        )
         .await;
     let start_text = match start {
         Ok(value) => value.to_string(),
         Err(error) => error.to_string(),
     };
-    assert!(start_text.contains("remote Hermes instance"), "{start_text}");
+    assert!(
+        start_text.contains("remote Hermes instance"),
+        "{start_text}"
+    );
 }
 
 #[tokio::test]
 async fn env_api_hides_and_rejects_local_nous_keys() {
     let (home, _root) = temp_home("env");
-    fs::write(home.home.join(".env"), "NOUS_API_KEY=legacy-secret\nOPENAI_API_KEY=ok\n").unwrap();
+    fs::write(
+        home.home.join(".env"),
+        "NOUS_API_KEY=legacy-secret\nOPENAI_API_KEY=ok\n",
+    )
+    .unwrap();
     let api = api_for(&home).await;
     let env = api.request("GET", "/api/env", None).await.unwrap();
     assert!(env["value"].get("NOUS_API_KEY").is_none(), "{env}");
@@ -144,7 +178,13 @@ async fn legacy_nous_config_degrades_with_clear_message_and_other_providers_rema
 
     let api = api_for(&home).await;
     let info = api.request("GET", "/api/model/info", None).await.unwrap();
-    assert!(info["value"]["error"].as_str().unwrap_or("").contains("remote Hermes instance"), "{info}");
+    assert!(
+        info["value"]["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("remote Hermes instance"),
+        "{info}"
+    );
     assert!(info["value"]["model"].is_null());
 
     let options = api
@@ -154,6 +194,12 @@ async fn legacy_nous_config_degrades_with_clear_message_and_other_providers_rema
     let error = options["value"]["models_error"].as_str().unwrap_or("");
     assert!(error.contains("remote Hermes instance"), "{options}");
     let providers = options["value"]["providers"].as_array().unwrap();
-    assert!(providers.iter().all(|row| row["slug"] != "nous"), "{options}");
-    assert!(providers.iter().any(|row| row["slug"] == "openrouter"), "{options}");
+    assert!(
+        providers.iter().all(|row| row["slug"] != "nous"),
+        "{options}"
+    );
+    assert!(
+        providers.iter().any(|row| row["slug"] == "openrouter"),
+        "{options}"
+    );
 }

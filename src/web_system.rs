@@ -92,7 +92,11 @@ fn hermex_backend_base(home: &ProfileHome) -> String {
         .and_then(|value| value.get("base_url"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    let base = if env.trim().is_empty() { from_config } else { &env };
+    let base = if env.trim().is_empty() {
+        from_config
+    } else {
+        &env
+    };
     base.trim().trim_end_matches('/').to_owned()
 }
 
@@ -165,7 +169,10 @@ fn hermex_backend(request: &Request, home: &ProfileHome) -> Response {
     ) {
         Ok(result) if result.is_success() => match result.json() {
             Ok(value) => Response::json(200, &value),
-            Err(error) => detail(502, format!("Hermex backend returned invalid JSON: {error}")),
+            Err(error) => detail(
+                502,
+                format!("Hermex backend returned invalid JSON: {error}"),
+            ),
         },
         Ok(result) => detail(
             502,

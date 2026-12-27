@@ -1758,15 +1758,14 @@ static CODEX_MODELS_CACHE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, Vec<String>)>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
 
-fn codex_models_for_home(
-    home: &ProfileHome,
-    refresh: bool,
-) -> Result<Vec<String>, String> {
+fn codex_models_for_home(home: &ProfileHome, refresh: bool) -> Result<Vec<String>, String> {
     let (token, _) = crate::provider::runtime::resolve_auth(home, "openai-codex", "")
         .map_err(|error| error.to_string())?;
-    let token = token.filter(|value| !value.trim().is_empty()).ok_or_else(|| {
-        "Not signed in to Codex. Run `hermex auth add openai-codex --type oauth`.".to_owned()
-    })?;
+    let token = token
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            "Not signed in to Codex. Run `hermex auth add openai-codex --type oauth`.".to_owned()
+        })?;
     let cache_key = home.home.display().to_string();
     if !refresh {
         if let Ok(cache) = CODEX_MODELS_CACHE.lock() {
@@ -1909,7 +1908,9 @@ fn model_option_from_env(
                 }
                 match codex_models_for_home(home, refresh) {
                     Ok(live) if !live.is_empty() => models = live,
-                    Ok(_) => models_error = Some("Codex returned no models for this account.".into()),
+                    Ok(_) => {
+                        models_error = Some("Codex returned no models for this account.".into())
+                    }
                     Err(error) => {
                         // Keep the configured model so the picker never Disappears; report why the
                         // live list is missing so the UI can show a retryable error.

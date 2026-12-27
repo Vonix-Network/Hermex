@@ -7391,8 +7391,14 @@ impl GatewayState {
         self.next_session += 1;
         let durable_session_id = format!("gateway-{}-{}", self.replay_epoch, session_id);
         let title = params.title.clone().unwrap_or_default();
-        let model = params.model.clone().or_else(|| self.default_model_for_profile());
-        let provider = params.provider.clone().or_else(|| self.provider_slug_for_profile());
+        let model = params
+            .model
+            .clone()
+            .or_else(|| self.default_model_for_profile());
+        let provider = params
+            .provider
+            .clone()
+            .or_else(|| self.provider_slug_for_profile());
         let started_at = unix_timestamp();
         let profile_id = self.config.profile_id.clone();
         let stored_title = (!title.trim().is_empty()).then(|| title.clone());
@@ -11186,7 +11192,11 @@ impl GatewayState {
         self.next_admission += 1;
         let job = {
             let session = self.sessions.get_mut(session_id)?;
-            if let Some(model) = session.model.clone().filter(|model| !model.trim().is_empty()) {
+            if let Some(model) = session
+                .model
+                .clone()
+                .filter(|model| !model.trim().is_empty())
+            {
                 provider.model = model;
             }
             if session.provider.is_some() {

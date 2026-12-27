@@ -829,7 +829,11 @@ fn config_set(
                 i += 1;
             }
             let Some(model) = model.filter(|value| !value.trim().is_empty()) else {
-                return Err(dom_err(id, 4002, "model value must be '<model> --provider <provider>'"));
+                return Err(dom_err(
+                    id,
+                    4002,
+                    "model value must be '<model> --provider <provider>'",
+                ));
             };
             let merged = load_config_json(&home);
             let provider = requested_provider
@@ -3702,7 +3706,10 @@ fn plugins_list(config: &GatewayConfig) -> GapResult {
 fn model_options(state: &Arc<Mutex<GatewayState>>, params: &Map<String, Value>) -> GapResult {
     let guard = lock_state(state, &JsonRpcId::Null)?;
     let home = profile_home_from_config(&guard.config);
-    let refresh = params.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+    let refresh = params
+        .get("refresh")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut payload = crate::web_server::model_options_payload(&home, refresh);
     let session_model = opt_str(params, "session_id")
         .and_then(|session_id| guard.sessions.get(session_id))

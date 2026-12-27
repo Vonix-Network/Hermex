@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`v1.1.0-p7-rs` published, installed, and upgraded to on this Windows host**: tag
+  `v1.1.0-p7-rs` built/published unified Windows zip (34.1 MB, one unified `hermex.exe`). The
+  installed p6 binary ran `hermex update --yes` against the newly published p7 release: archive
+  SHA-256 verified (`a34190b4…`), binary atomically replaced from p6 (59,850,240 bytes) to p7
+  (60,175,872 bytes, `hermex.exe.prev` kept = p6, `update.log` `00:49:43Z`), still unified. Post-
+  update installed checks: `browser profiles` listed Chrome/Chromium/Brave/Brave Origin/Edge with
+  Edge active and `Default` profile; `secrets list` failed closed as v1.1.1 does; CLI `P7OK`
+  (~4.6s); desktop rendered `P7UI` (~3s, `errors: []`, UI `v1.1.0-p7-rs`, log `hermex web server
+  listening`).
 - **`v1.1.0-p6-rs` release published and verified on this Windows host**: tag `v1.1.0-p6-rs`
   built `build-release` (Linux + Windows) and `desktop` (`attach-release` replaced
   `hermex-windows-x64.zip` with the unified Tauri exe) green; published draft. The published
@@ -17,8 +26,10 @@
   `browser.real_profile_pin`, Local State profile names, last-used/in-use markers); captured
   v1.1.1 `serve`, `resume`, and `browser` help fixtures via the frontdoor; removed the
   v1.1.1-removed `secrets list` subcommand (unknown secret actions fail closed); aligned `serve`
-  default port to 9119. Remaining v1.1.1 commits are fixes/desktop-internal and media/delegation
-  behavior tracked by existing parity rows.
+  default port to 9119. Shipped in `v1.1.0-p7-rs` and installed/updated live (p6→p7).
+  **Still open from v1.1.1 runtime (tracked in PARITY-MATRIX):** queued delegation fan-outs/cost
+  caps, local prompt-cache-miss explanation, native video attachment, bundle-migration state
+  compat + isolated listener switch, desktop renderer v1.1.1 follow-ups.
 - **Recorded CLI parity harness brand normalization (RB-02 ADR)**: `scripts/parity/diff-cli.py`
   now canonicalizes Hermex/Hermes product tokens, `.hermex`/`.hermes` paths, CRLF, and the stable
   `--version` header before comparing against oracle fixtures, and sets `HERMEX_HOME` alongside

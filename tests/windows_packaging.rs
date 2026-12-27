@@ -286,7 +286,7 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
     for needle in [
         "hermex-linux-x64",
         "artifact: hermex-windows-x64",
-        "matrix.artifact }}.zip.sha256",
+        "$artifact.zip.sha256",
         "hermex.exe",
         "cargo test --all-targets --locked",
         "draft: true",

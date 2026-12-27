@@ -1,5 +1,5 @@
-//! Hermes Cloud machines/agents routes. Without a Nous login every route returns the
-//! typed signed-out payload the desktop expects instead of an empty or undefined body.
+//! Hermes Cloud machines/agents routes. Local Nous Portal support is removed; Hermex Router is
+//! coming soon, so every route returns the typed signed-out payload without calling Nous.
 
 use crate::home::ProfileHome;
 use crate::web_common::{detail, require_method};
@@ -19,7 +19,7 @@ pub fn handle(request: &Request, _home: &ProfileHome) -> Option<Response> {
 }
 
 fn signed_in() -> bool {
-    std::env::var("NOUS_API_KEY").is_ok_and(|key| !key.trim().is_empty())
+    false
 }
 
 fn route(request: &Request, path: &str) -> Response {
@@ -31,9 +31,11 @@ fn route(request: &Request, path: &str) -> Response {
             return Response::json(
                 200,
                 &json!({
-                    "portalBaseUrl": "https://portal.nousresearch.com",
+                    "portalBaseUrl": "",
                     "accounts": [],
-                    "canDisconnect": true,
+                    "canDisconnect": false,
+                    "comingSoon": true,
+                    "routerName": "Hermex Router",
                     "self": {"machineId": null},
                 }),
             );
@@ -43,7 +45,7 @@ fn route(request: &Request, path: &str) -> Response {
         }
         return Response::json(
             401,
-            &json!({"detail": {"code": "nous_sign_in_required", "message": "Sign in with Nous to use Hermes Cloud."}}),
+            &json!({"detail": {"code": "hermex_router_coming_soon", "message": "Hermex Router is coming soon. Local Nous Portal support has been removed; connect to a remote Hermes instance for Nous Portal."}}),
         );
     }
     let _ = (request, path);

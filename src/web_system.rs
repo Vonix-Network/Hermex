@@ -19,6 +19,14 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     if path == "/api/system/stats" {
         return Some(stats(request));
     }
+    if path == "/api/hermex/backend/status"
+        || path == "/api/hermex/notices"
+        || path == "/api/hermex/announcements"
+    {
+        return Some(with_profile(home, request, |profile| {
+            hermex_backend(request, profile)
+        }));
+    }
     if path == "/api/portal" {
         return Some(with_profile(home, request, |profile| {
             portal(request, profile)
@@ -64,6 +72,106 @@ fn with_profile(
     match profile_for(home, request) {
         Ok(profile) => run(&profile),
         Err(response) => response,
+    }
+}
+
+// ── Hermex backend (notices/announcements/status) ──────────────────────
+//
+// Official Hermes/Nous notice + update feeds are not used by Hermex. A future
+// Hermex service is addressed by its own base URL and Hermex bearer token
+// (`HERMEX_BACKEND_URL` / `HERMEX_BACKEND_TOKEN`, or config `hermex.backend` and
+// `<home>/hermex-backend-auth.json`). Unconfigured means disabled, never a
+// fallback to official endpoints.
+
+fn hermex_backend_base(home: &ProfileHome) -> String {
+    let env = std::env::var("HERMEX_BACKEND_URL").unwrap_or_default();
+    let configured = config_file(home);
+    let from_config = configured
+        .get("hermex")
+        .and_then(|value| value.get("backend"))
+        .and_then(|value| value.get("base_url"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let base = if env.trim().is_empty() { from_config } else { &env };
+    base.trim().trim_end_matches('/').to_owned()
+}
+
+fn hermex_backend_token(home: &ProfileHome) -> Option<String> {
+    if let Ok(token) = std::env::var("HERMEX_BACKEND_TOKEN") {
+        let token = token.trim().to_owned();
+        if !token.is_empty() {
+            return Some(token);
+        }
+    }
+    let doc = read_json_file(&home.home.join("hermex-backend-auth.json"))?;
+    let token = doc.get("access_token").and_then(Value::as_str)?.trim();
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
+fn hermex_backend(request: &Request, home: &ProfileHome) -> Response {
+    if let Err(response) = require_method(request, &["GET"]) {
+        return response;
+    }
+    let base = hermex_backend_base(home);
+    let token = hermex_backend_token(home);
+    let configured = !base.is_empty() && token.is_some();
+    if request.path == "/api/hermex/backend/status" {
+        return Response::json(
+            200,
+            &json!({
+                "backend": "hermex",
+                "configured": configured,
+                "base_url": base,
+                "auth_configured": token.is_some(),
+                "auth_scheme": "hermex_bearer",
+                "official_hermes_pulls": "disabled",
+                "notices_source": if configured { "hermex_backend" } else { "disabled" },
+                "announcements_source": if configured { "hermex_backend" } else { "disabled" },
+                "updates_source": "hermex_releases",
+            }),
+        );
+    }
+    if !configured {
+        let reason = if base.is_empty() {
+            "Hermex backend not configured; official Hermes/Nous notice feeds are disabled."
+        } else {
+            "Hermex backend token not configured; official Hermes/Nous notice feeds are disabled."
+        };
+        return Response::json(
+            200,
+            &json!({
+                "notices": [],
+                "enabled": false,
+                "source": "disabled",
+                "reason": reason,
+            }),
+        );
+    }
+    let token = token.unwrap_or_default();
+    let suffix = if request.path == "/api/hermex/announcements" {
+        "/v1/announcements"
+    } else {
+        "/v1/notices"
+    };
+    let authorization = format!("Bearer {token}");
+    let headers = [("Authorization", authorization.as_str())];
+    match crate::web_http::request_json(
+        "GET",
+        &format!("{base}{suffix}"),
+        &headers,
+        None,
+        Duration::from_secs(10),
+        2 * 1024 * 1024,
+    ) {
+        Ok(result) if result.is_success() => match result.json() {
+            Ok(value) => Response::json(200, &value),
+            Err(error) => detail(502, format!("Hermex backend returned invalid JSON: {error}")),
+        },
+        Ok(result) => detail(
+            502,
+            format!("Hermex backend answered HTTP {}.", result.status),
+        ),
+        Err(error) => detail(502, format!("Could not reach Hermex backend: {error}")),
     }
 }
 
@@ -175,36 +283,24 @@ fn stats(request: &Request) -> Response {
     Response::json(200, &Value::Object(info))
 }
 
-fn portal(request: &Request, home: &ProfileHome) -> Response {
+fn portal(request: &Request, _home: &ProfileHome) -> Response {
     if let Err(response) = require_method(request, &["GET"]) {
         return response;
     }
-    let auth = crate::web_common::read_json_file(&home.home.join("auth.json"));
-    let nous = auth.as_ref().and_then(|value| {
-        value
-            .get("providers")
-            .and_then(|providers| providers.get("nous"))
-            .or_else(|| value.get("nous"))
-    });
-    let logged_in = nous
-        .and_then(|row| row.get("access_token"))
-        .and_then(Value::as_str)
-        .is_some_and(|token| !token.is_empty())
-        || std::env::var("NOUS_API_KEY").is_ok();
-    let model_cfg = config_file(home)
-        .get("model")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    // Hermex Router is the local placeholder; no local Nous Portal endpoint is called or reported.
     Response::json(
         200,
         &json!({
-            "logged_in": logged_in,
-            "portal_url": nous.and_then(|row| row.get("portal_base_url")).and_then(Value::as_str),
-            "inference_url": nous.and_then(|row| row.get("inference_base_url")).and_then(Value::as_str),
-            "provider": model_cfg.get("provider").and_then(Value::as_str).unwrap_or(""),
-            "free_tier": nous.and_then(|row| row.get("free_tier")).and_then(Value::as_bool).unwrap_or(false),
-            "account_tier": nous.and_then(|row| row.get("account_tier")).and_then(Value::as_str),
-            "subscription_url": "https://portal.nousresearch.com/manage-subscription",
+            "logged_in": false,
+            "portal_url": null,
+            "inference_url": null,
+            "provider": "hermex-router",
+            "free_tier": false,
+            "account_tier": null,
+            "subscription_url": null,
+            "coming_soon": true,
+            "router_name": "Hermex Router",
+            "note": "Hermex Router is coming soon. Local Nous Portal support has been removed; connect to a remote Hermes instance for Nous Portal.",
             "features": [],
         }),
     )

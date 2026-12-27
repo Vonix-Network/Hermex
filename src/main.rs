@@ -5,6 +5,10 @@ fn main() {
     match cli::parse(std::env::args_os()) {
         Ok(command) => match cli::execute(command) {
             Ok(output) => print!("{output}"),
+            Err(hermes_agent_rs::error::AppError::Exit { code, message }) => {
+                print!("{message}");
+                std::process::exit(code);
+            }
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);

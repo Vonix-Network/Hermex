@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const RELEASE_VERSION: &str = "1.1.0";
+pub const RELEASE_VERSION: &str = "1.1.1";
 
 /// Display/update-compare version for this build. Release workflows inject the git tag via
 /// `HERMEX_BUILD_TAG` (e.g. `v1.1.0-p7-rs`); source builds fall back to the upstream version.

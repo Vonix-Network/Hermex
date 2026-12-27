@@ -93,7 +93,7 @@ fn version_is_hermex_branded() {
     let output = home.run(&["--version"]);
     let text = success(&output);
     assert_eq!(text, lf(&frontdoor::version_text()));
-    assert!(text.contains("Hermex v1.1.0"));
+    assert!(text.contains("Hermex v1.1.1"));
     assert!(text.contains("upstream Hermes Agent 064c0c9df2d1"));
     assert!(!text.contains("/home/vibegonex"));
     assert!(!text.contains("Python:"));

@@ -18,6 +18,7 @@ use super::{
     ObjectProperty, PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry,
     ToolSchema,
 };
+use crate::config;
 use crate::delegate::{
     continue_subagent, list_subagents, report_result_entry, steer_subagent, stop_subagent,
     DelegateLimits, DelegateScheduler, Executors, ParentScope, SubagentExecutor, TaskSpec,
@@ -59,6 +60,11 @@ fn task_properties() -> Vec<ObjectProperty> {
             PropertySchema::plain_string(),
             "Result-delivery bucket. Tasks sharing a group return together in ONE message once all of them finish; a task with its own group returns alone when it finishes. Does not order execution; if B needs A's output, dispatch B after A returns.",
         ),
+        ObjectProperty::described(
+            "key",
+            PropertySchema::plain_string(),
+            "Optional unique id for this item (e.g. a file path); its result carries it. Duplicate keys are refused.",
+        ),
     ]
 }
 
@@ -96,12 +102,76 @@ fn delegate_schema() -> ToolSchema {
         .property("max_iterations", PropertySchema::integer(i64::MIN, i64::MAX))
         .property("role", PropertySchema::plain_string())
         .property("background", PropertySchema::boolean())
+        .property_documented(
+            "fail_fast",
+            PropertySchema::boolean(),
+            "Set true only when every task is required: the first failure cancels the not-yet-started tasks that return in the same result message and asks the running ones to stop. Finished results are kept; tasks returning in other messages keep running.",
+        )
 }
 
 /// Oracle `delegation.max_concurrent_children` default.
 const MAX_CONCURRENT_CHILDREN: usize = 10;
 const MAX_TASK_IMAGES: usize = 8;
 const MIN_BATCH_GOAL_LEN: usize = 10;
+
+#[derive(Debug, Clone, Copy)]
+struct DelegationConfig {
+    max_concurrent: usize,
+    max_tasks_per_call: usize,
+    max_cost_usd_per_call: Option<f64>,
+}
+
+impl Default for DelegationConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent: MAX_CONCURRENT_CHILDREN,
+            max_tasks_per_call: MAX_CONCURRENT_CHILDREN,
+            max_cost_usd_per_call: None,
+        }
+    }
+}
+
+impl DelegationConfig {
+    fn from_context(context: &ToolContext) -> Self {
+        let value = context
+            .profile_home()
+            .and_then(|home| config::load(home.as_ref(), false).ok())
+            .unwrap_or(serde_yaml::Value::Null);
+        let section = config::get(&value, "delegation");
+        let as_int = |key: &str, default: i64| -> i64 {
+            section
+                .and_then(|section| section.get(key))
+                .and_then(|value| match value {
+                    serde_yaml::Value::Number(number) => number.as_i64(),
+                    serde_yaml::Value::String(text) => text.trim().parse::<i64>().ok(),
+                    _ => None,
+                })
+                .unwrap_or(default)
+        };
+        let max_concurrent =
+            as_int("max_concurrent_children", MAX_CONCURRENT_CHILDREN as i64).max(1) as usize;
+        let max_tasks_raw = as_int("max_tasks_per_call", 0);
+        let max_tasks_per_call = if max_tasks_raw > 0 {
+            (max_tasks_raw as usize).max(max_concurrent)
+        } else {
+            max_concurrent
+        };
+        let cost_raw = section
+            .and_then(|section| section.get("max_cost_usd_per_call"))
+            .and_then(|value| match value {
+                serde_yaml::Value::Number(number) => number.as_f64(),
+                serde_yaml::Value::String(text) => text.trim().parse::<f64>().ok(),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        let max_cost_usd_per_call = (cost_raw.is_finite() && cost_raw > 0.0).then_some(cost_raw);
+        Self {
+            max_concurrent,
+            max_tasks_per_call,
+            max_cost_usd_per_call,
+        }
+    }
+}
 const NO_TASKS: &str = "No tasks provided. Pass tasks=[{goal: '...', context: '...'}, ...] — one entry per subagent (a single task is a one-entry array).";
 
 static CHILD_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -334,13 +404,19 @@ fn normalize_task_images(index: usize, raw: &Value) -> Result<Vec<String>, Strin
     Ok(cleaned)
 }
 
+#[derive(Debug)]
 struct ParsedTask {
     goal: String,
     context: String,
     images: Vec<String>,
+    key: Option<String>,
+    group: Option<String>,
 }
 
-fn parse_task_objects(arguments: &Map<String, Value>) -> Result<Vec<ParsedTask>, String> {
+fn parse_task_objects(
+    arguments: &Map<String, Value>,
+    limits: DelegationConfig,
+) -> Result<Vec<ParsedTask>, String> {
     let top_goal = arguments.get("goal").and_then(Value::as_str);
     let top_context = arguments
         .get("context")
@@ -400,10 +476,19 @@ fn parse_task_objects(arguments: &Map<String, Value>) -> Result<Vec<ParsedTask>,
             .map(Vec::as_slice)
     };
     if let Some(entries) = input_entries {
-        if entries.len() > MAX_CONCURRENT_CHILDREN {
+        let queues = limits.max_tasks_per_call > limits.max_concurrent;
+        if queues && entries.len() > limits.max_tasks_per_call {
             return Err(format!(
-                "Too many tasks: {} provided, but max_concurrent_children is {MAX_CONCURRENT_CHILDREN}. Either reduce the task count, split into multiple delegate_task calls, or increase delegation.max_concurrent_children in config.yaml.",
-                entries.len()
+                "Too many tasks: {} provided, but delegation.max_tasks_per_call is {}. Split the list across several delegate_task calls.",
+                entries.len(),
+                limits.max_tasks_per_call
+            ));
+        }
+        if !queues && entries.len() > limits.max_concurrent {
+            return Err(format!(
+                "Too many tasks: {} provided, but max_concurrent_children is {}. Either reduce the task count, split into multiple delegate_task calls, or increase delegation.max_concurrent_children in config.yaml.",
+                entries.len(),
+                limits.max_concurrent
             ));
         }
         // Pass 1: every entry must be an object with a non-empty goal.
@@ -423,6 +508,26 @@ fn parse_task_objects(arguments: &Map<String, Value>) -> Result<Vec<ParsedTask>,
                 return Err(format!("Task {index} is missing a 'goal'."));
             }
             raw_tasks.push((object, goal));
+        }
+        let mut seen_keys: Vec<(String, usize)> = Vec::new();
+        for (index, (object, _)) in raw_tasks.iter().enumerate() {
+            let Some(key_value) = object.get("key").filter(|value| !value.is_null()) else {
+                continue;
+            };
+            let Some(key) = key_value
+                .as_str()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+            else {
+                return Err(format!("Task {index} 'key' must be a non-empty string."));
+            };
+            if let Some((_, previous)) = seen_keys.iter().find(|(seen, _)| seen == key) {
+                return Err(format!(
+                    "Duplicate task key {} (tasks {previous} and {index}): give each task its own key.",
+                    python_repr(key)
+                ));
+            }
+            seen_keys.push((key.to_owned(), index));
         }
         // Pass 2: batch-only goal quality gate.
         for (index, (_, goal)) in raw_tasks.iter().enumerate() {
@@ -464,10 +569,24 @@ fn parse_task_objects(arguments: &Map<String, Value>) -> Result<Vec<ParsedTask>,
                 Some(raw) => normalize_task_images(index, raw)?,
                 None => Vec::new(),
             };
+            let key = object
+                .get("key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned);
+            let group = object
+                .get("group")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|group| !group.is_empty())
+                .map(str::to_owned);
             tasks.push(ParsedTask {
                 goal,
                 context,
                 images,
+                key,
+                group,
             });
         }
         return Ok(tasks);
@@ -487,6 +606,8 @@ fn parse_task_objects(arguments: &Map<String, Value>) -> Result<Vec<ParsedTask>,
         goal: goal.to_owned(),
         context: top_context.to_owned(),
         images,
+        key: None,
+        group: None,
     }])
 }
 
@@ -540,7 +661,9 @@ fn handle_spawn(
     let Some(map) = arguments.as_object() else {
         return Err(ToolError::handler(NO_TASKS));
     };
-    let parsed = parse_task_objects(map).map_err(ToolError::handler)?;
+    let config_limits = DelegationConfig::from_context(context);
+    let parsed = parse_task_objects(map, config_limits).map_err(ToolError::handler)?;
+    let fail_fast = arguments.get("fail_fast").is_some_and(python_truthy);
     let profile_home = context.profile_home();
     let parent_profile_home = profile_home
         .as_ref()
@@ -553,24 +676,32 @@ fn handle_spawn(
         None => Arc::new(Executors::unavailable()),
     };
     let limits = DelegateLimits {
-        max_concurrency: MAX_CONCURRENT_CHILDREN,
+        max_concurrency: config_limits
+            .max_concurrent
+            .min(crate::delegate::MAX_CONCURRENCY),
+        max_tasks: config_limits
+            .max_tasks_per_call
+            .min(crate::delegate::MAX_TASKS),
         ..DelegateLimits::default()
     };
     let scheduler = DelegateScheduler::with_limits(parent, executor, limits)
         .map_err(|error| ToolError::handler(error.to_string()))?
-        .with_control_registry();
+        .with_control_registry()
+        .with_cost_cap(config_limits.max_cost_usd_per_call);
     let specs = parsed
         .into_iter()
         .enumerate()
         .map(|(index, task)| {
             TaskSpec::new(generated_id("sa", index), task.goal)
                 .with_context(task.context)
+                .with_key(task.key)
+                .with_group(task.group)
                 .with_images(task.images)
         })
         .collect::<Vec<_>>();
     let started = Instant::now();
-    let reports = scheduler
-        .run(specs)
+    let (reports, trigger) = scheduler
+        .run_waved(specs, fail_fast)
         .map_err(|error| ToolError::handler(error.to_string()))?;
     let elapsed = started.elapsed().as_secs_f64();
     let results = reports
@@ -578,10 +709,17 @@ fn handle_spawn(
         .enumerate()
         .map(|(index, report)| report_result_entry(index, report, elapsed))
         .collect::<Vec<_>>();
-    Ok(json!({
+    let mut payload = json!({
         "results": results,
         "total_duration_seconds": elapsed,
-    }))
+    });
+    if let Some(trigger) = trigger {
+        payload
+            .as_object_mut()
+            .expect("delegate payload is an object")
+            .insert("fail_fast".into(), trigger);
+    }
+    Ok(payload)
 }
 
 pub(super) fn register_delegate_tool(registry: &mut ToolRegistry) -> Result<(), RegistryError> {
@@ -592,4 +730,98 @@ pub(super) fn register_delegate_tool(registry: &mut ToolRegistry) -> Result<(), 
         &[Scope::Local],
         handle_delegate,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(value: Value, limits: DelegationConfig) -> Result<Vec<ParsedTask>, String> {
+        let map = value.as_object().expect("object");
+        parse_task_objects(map, limits)
+    }
+
+    #[test]
+    fn duplicate_and_empty_task_keys_are_refused() {
+        let limits = DelegationConfig::default();
+        let err = parse(
+            json!({"tasks": [
+                {"goal": "Inspect subsystem alpha", "key": "a"},
+                {"goal": "Inspect subsystem beta", "key": "a"}
+            ]}),
+            limits,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "Duplicate task key 'a' (tasks 0 and 1): give each task its own key."
+        );
+        let err = parse(
+            json!({"tasks": [{"goal": "Inspect subsystem alpha", "key": "  "}]}),
+            limits,
+        )
+        .unwrap_err();
+        assert_eq!(err, "Task 0 'key' must be a non-empty string.");
+        let err = parse(
+            json!({"tasks": [{"goal": "Inspect subsystem alpha", "key": 7}]}),
+            limits,
+        )
+        .unwrap_err();
+        assert_eq!(err, "Task 0 'key' must be a non-empty string.");
+        let parsed = parse(
+            json!({"tasks": [
+                {"goal": "Inspect subsystem alpha", "key": "a", "group": "g1"},
+                {"goal": "Inspect subsystem beta", "key": "b"}
+            ]}),
+            limits,
+        )
+        .expect("valid keys");
+        assert_eq!(parsed[0].key.as_deref(), Some("a"));
+        assert_eq!(parsed[0].group.as_deref(), Some("g1"));
+        assert_eq!(parsed[1].key.as_deref(), Some("b"));
+        assert!(parsed[1].group.is_none());
+    }
+
+    #[test]
+    fn queued_fan_out_limit_and_default_limit_messages() {
+        let default_limits = DelegationConfig::default();
+        let tasks: Vec<Value> = (0..11)
+            .map(|i| json!({"goal": format!("Investigate subsystem number {i}")}))
+            .collect();
+        let err = parse(json!({"tasks": tasks}), default_limits).unwrap_err();
+        assert!(
+            err.contains("Too many tasks: 11 provided, but max_concurrent_children is 10."),
+            "{err}"
+        );
+
+        let queued = DelegationConfig {
+            max_concurrent: 2,
+            max_tasks_per_call: 3,
+            max_cost_usd_per_call: Some(1.5),
+        };
+        let tasks: Vec<Value> = (0..3)
+            .map(|i| json!({"goal": format!("Investigate subsystem number {i}")}))
+            .collect();
+        assert_eq!(
+            parse(json!({"tasks": tasks.clone()}), queued)
+                .unwrap()
+                .len(),
+            3
+        );
+        let mut four = tasks;
+        four.push(json!({"goal": "Investigate subsystem number 3"}));
+        let err = parse(json!({"tasks": four}), queued).unwrap_err();
+        assert_eq!(
+            err,
+            "Too many tasks: 4 provided, but delegation.max_tasks_per_call is 3. Split the list across several delegate_task calls."
+        );
+    }
+
+    #[test]
+    fn schema_advertises_keys_and_fail_fast() {
+        let schema = delegate_schema().parameters_json();
+        let task_props = &schema["properties"]["tasks"]["items"]["properties"];
+        assert!(task_props.get("key").is_some(), "{schema}");
+        assert!(schema["properties"].get("fail_fast").is_some());
+    }
 }

@@ -465,7 +465,11 @@ async fn local_models_audio_files_and_cloud_shapes() {
         .request("GET", "/api/providers/oauth/nous/handoff", None)
         .await
         .unwrap();
-    assert_eq!(handoff["value"]["state"], "idle");
+    let handoff_text = handoff.to_string();
+    assert!(
+        handoff_text.contains("Hermex Router") || handoff_text.contains("removed"),
+        "{handoff_text}"
+    );
 
     let machines = api
         .request("GET", "/api/cloud/machines", None)
@@ -473,6 +477,7 @@ async fn local_models_audio_files_and_cloud_shapes() {
         .unwrap();
     assert_ne!(machines["hermesIpc"], "not-found");
     assert_eq!(machines["value"]["accounts"], json!([]));
+    assert_eq!(machines["value"]["comingSoon"], true);
 
     drop(runtime);
     let _ = fs::remove_dir_all(root);

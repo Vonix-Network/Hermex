@@ -432,6 +432,26 @@ impl WebServer {
     }
 }
 
+fn configured_provider_name(home: &ProfileHome) -> String {
+    let Ok(config) = crate::config::load(home, false) else {
+        return String::new();
+    };
+    match config.get("model") {
+        Some(serde_yaml::Value::Mapping(map)) => map
+            .get(serde_yaml::Value::String("provider".into()))
+            .and_then(serde_yaml::Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// Legacy config using a provider Hermex deliberately does not host locally: return the
+/// migration message instead of crashing or calling official endpoints.
+pub(crate) fn configured_provider_removed_message(home: &ProfileHome) -> Option<&'static str> {
+    crate::provider::runtime::removed_provider_message(&configured_provider_name(home))
+}
+
 pub fn configured_provider_route(home: &ProfileHome) -> Option<ProviderRoute> {
     let config = crate::config::load(home, false).ok()?;
     if let Ok(mut route) = crate::provider::route(&config, None, None) {
@@ -1654,6 +1674,10 @@ fn env_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
             let map = read_profile_env(&home.home);
             let mut out = serde_json::Map::new();
             for key in map.keys() {
+                // Hermex: local Nous Portal is removed; never offer NOUS_* keys in the local list.
+                if key.starts_with("NOUS_") {
+                    continue;
+                }
                 out.insert(
                     key.clone(),
                     json!({
@@ -1681,6 +1705,12 @@ fn env_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
             };
             if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 return Response::error(400, "invalid environment variable key");
+            }
+            if key.starts_with("NOUS_") {
+                return Response::error(
+                    400,
+                    "Nous Portal is not available in local Hermex. Connect to a remote Hermes instance that owns Nous Portal auth and models. (Hermex Router is coming soon.)",
+                );
             }
             let mut map = read_profile_env(&home.home);
             map.insert(key.to_owned(), value.to_owned());
@@ -1724,12 +1754,85 @@ fn status_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
     )
 }
 
+static CODEX_MODELS_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, Vec<String>)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+
+fn codex_models_for_home(
+    home: &ProfileHome,
+    refresh: bool,
+) -> Result<Vec<String>, String> {
+    let (token, _) = crate::provider::runtime::resolve_auth(home, "openai-codex", "")
+        .map_err(|error| error.to_string())?;
+    let token = token.filter(|value| !value.trim().is_empty()).ok_or_else(|| {
+        "Not signed in to Codex. Run `hermex auth add openai-codex --type oauth`.".to_owned()
+    })?;
+    let cache_key = home.home.display().to_string();
+    if !refresh {
+        if let Ok(cache) = CODEX_MODELS_CACHE.lock() {
+            if let Some((at, models)) = cache.get(&cache_key) {
+                if at.elapsed() < std::time::Duration::from_secs(300) && !models.is_empty() {
+                    return Ok(models.clone());
+                }
+            }
+        }
+    }
+    let models = crate::provider::runtime::codex_available_models(&token)
+        .ok_or_else(|| "Codex model list request failed (network or account error).".to_owned())?;
+    if let Ok(mut cache) = CODEX_MODELS_CACHE.lock() {
+        cache.insert(cache_key, (std::time::Instant::now(), models.clone()));
+    }
+    Ok(models)
+}
+
+/// Model picker catalog for one profile: env-configured providers plus the live Codex model
+/// list from the signed-in account (falling back to the configured model if the fetch fails).
+pub(crate) fn model_options_payload(home: &ProfileHome, refresh: bool) -> Value {
+    let removed = configured_provider_removed_message(home);
+    let route = configured_provider_route(home);
+    let current_provider = route.as_ref().map(|route| route.provider.clone());
+    let current_model = route.as_ref().map(|route| route.model.clone());
+    let rows = model_option_from_env(
+        home,
+        current_provider.as_deref(),
+        current_model.as_deref(),
+        refresh,
+    );
+    let model = current_model.or_else(|| {
+        rows.first()
+            .and_then(|row| row.get("models"))
+            .and_then(Value::as_array)
+            .and_then(|models| models.first())
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    let provider = current_provider.or_else(|| {
+        rows.first()
+            .and_then(|row| row.get("slug"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    let mut payload = json!({
+        "providers": rows,
+        "model": model,
+        "provider": provider,
+    });
+    if let Some(message) = removed {
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("models_error".into(), json!(message));
+            object.insert("error".into(), json!(message));
+        }
+    }
+    payload
+}
+
 fn model_option_from_env(
-    home: &std::path::Path,
+    home: &ProfileHome,
     current_provider: Option<&str>,
     current_model: Option<&str>,
+    refresh: bool,
 ) -> Vec<Value> {
-    let env = read_profile_env(home);
+    let env = read_profile_env(&home.home);
     let rows = [
         (
             "OPENROUTER_API_KEY",
@@ -1763,12 +1866,6 @@ fn model_option_from_env(
             "Anthropic",
             "claude-sonnet-4-5",
         ),
-        (
-            "NOUS_API_KEY",
-            "nous",
-            "Nous Portal",
-            "Hermes-3-Llama-3.1-70B",
-        ),
     ];
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut providers = Vec::new();
@@ -1795,22 +1892,50 @@ fn model_option_from_env(
     }
     if let Some(provider) = current_provider {
         if !provider.is_empty() && seen.insert(provider.to_owned()) {
+            let canonical = crate::provider::runtime::canonical_provider(provider);
             let model = current_model.unwrap_or("").to_owned();
-            let models: Vec<Value> = if model.is_empty() {
+            let mut models: Vec<String> = if model.is_empty() {
                 vec![]
             } else {
-                vec![json!(model)]
+                vec![model.clone()]
             };
-            providers.push(json!({
+            let mut models_error: Option<String> = None;
+            let mut name = provider.to_owned();
+            let mut auth_type = "api_key".to_owned();
+            if canonical == "openai-codex" {
+                if let Some(entry) = crate::provider::catalog::find(&canonical) {
+                    name = entry.label.clone();
+                    auth_type = entry.auth_type.clone();
+                }
+                match codex_models_for_home(home, refresh) {
+                    Ok(live) if !live.is_empty() => models = live,
+                    Ok(_) => models_error = Some("Codex returned no models for this account.".into()),
+                    Err(error) => {
+                        // Keep the configured model so the picker never Disappears; report why the
+                        // live list is missing so the UI can show a retryable error.
+                        models_error = Some(error);
+                    }
+                }
+                if !model.is_empty() && !models.iter().any(|entry| entry == &model) {
+                    models.push(model.clone());
+                }
+            }
+            let mut row = json!({
                 "slug": provider,
-                "name": provider,
+                "name": name,
                 "models": models,
                 "total_models": models.len(),
                 "is_current": true,
-                "auth_type": "api_key",
+                "auth_type": auth_type,
                 "authenticated": true,
                 "source": "config",
-            }));
+            });
+            if let Some(error) = models_error {
+                if let Some(object) = row.as_object_mut() {
+                    object.insert("models_error".into(), json!(error));
+                }
+            }
+            providers.push(row);
         }
     }
     providers
@@ -1824,7 +1949,6 @@ fn model_default_for_provider(slug: &str) -> &'static str {
         "gemini" => "gemini-2.5-flash",
         "xai" => "grok-4-fast",
         "anthropic" => "claude-sonnet-4-5",
-        "nous" => "Hermes-3-Llama-3.1-70B",
         _ => "",
     }
 }
@@ -1837,56 +1961,40 @@ fn model_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
     let current_model = route.as_ref().map(|route| route.model.clone());
     match (request.path.as_str(), request.method.as_str()) {
         ("/api/model/options", "GET") | ("/api/model/options", "HEAD") => {
-            let rows = model_option_from_env(
-                &home.home,
-                current_provider.as_deref(),
-                current_model.as_deref(),
-            );
-            let model = current_model.or_else(|| {
-                rows.first()
-                    .and_then(|row| row.get("models"))
-                    .and_then(Value::as_array)
-                    .and_then(|models| models.first())
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
-            let provider = current_provider.or_else(|| {
-                rows.first()
-                    .and_then(|row| row.get("slug"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
-            Response::json(
-                200,
-                &json!({
-                    "providers": rows,
-                    "model": model,
-                    "provider": provider,
-                }),
-            )
+            let refresh = request.query_param("refresh") == Some("1");
+            Response::json(200, &model_options_payload(home, refresh))
         }
         ("/api/model/recommended-default", "GET") | ("/api/model/recommended-default", "HEAD") => {
             let provider = request
                 .query_param("provider")
                 .map(str::to_owned)
                 .unwrap_or_default();
+            let removed = crate::provider::runtime::removed_provider_message(&provider);
             Response::json(
                 200,
                 &json!({
                     "provider": provider,
-                    "model": model_default_for_provider(&provider),
+                    "model": if removed.is_some() { "" } else { model_default_for_provider(&provider) },
                     "free_tier": null,
+                    "error": removed,
+                    "coming_soon": removed.is_some() && provider.trim().eq_ignore_ascii_case("hermex-router"),
                 }),
             )
         }
-        ("/api/model/info", "GET") | ("/api/model/info", "HEAD") => Response::json(
-            200,
-            &json!({
-                "provider": current_provider,
-                "model": current_model,
-                "context_window": null,
-            }),
-        ),
+        ("/api/model/info", "GET") | ("/api/model/info", "HEAD") => {
+            let removed = configured_provider_removed_message(home);
+            Response::json(
+                200,
+                &json!({
+                    "provider": if removed.is_some() { None } else { current_provider.clone() },
+                    "model": if removed.is_some() { None } else { current_model.clone() },
+                    "context_window": null,
+                    "error": removed,
+                    "coming_soon": removed.is_some()
+                        && configured_provider_name(home).trim().eq_ignore_ascii_case("hermex-router"),
+                }),
+            )
+        }
         ("/api/model/set", "POST") => {
             let body = match oauth_json_body(request) {
                 Ok(body) => body,
@@ -1895,6 +2003,9 @@ fn model_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
             let Some(provider) = body.get("provider").and_then(Value::as_str) else {
                 return Response::error(400, "provider is required");
             };
+            if let Some(message) = crate::provider::runtime::removed_provider_message(provider) {
+                return Response::error(400, message);
+            }
             let Some(model) = body.get("model").and_then(Value::as_str) else {
                 return Response::error(400, "model is required");
             };
@@ -2694,8 +2805,10 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
     let home = &state.config.profile.home;
     let mut providers = vec![
         json!({
-            "id": "nous", "name": "Nous Portal", "flow": "device_code",
-            "cli_command": "hermes auth add nous", "docs_url": "https://portal.nousresearch.com",
+            "id": "hermex-router", "name": "Hermex Router", "flow": "coming_soon",
+            "cli_command": "", "docs_url": "",
+            "available": false, "coming_soon": true,
+            "subtitle": "Coming soon — not available yet. Use a remote Hermes instance for Nous Portal.",
             "status": {"logged_in": false}
         }),
         json!({
@@ -2784,6 +2897,9 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
         let Some(id) = card.get("id").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
+        if id == "hermex-router" {
+            continue;
+        }
         let provider_state = stored
             .get("providers")
             .and_then(|providers| providers.get(&id))
@@ -2817,12 +2933,8 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
 /// deterministic "has no sign-in Hermes can run" 400 for accounts, so the existing contract is
 /// unchanged when the seam is unused.
 fn device_flow_config_for(provider_id: &str) -> Option<crate::provider::auth::DeviceFlowConfig> {
-    use crate::provider::auth::{DeviceFlowConfig, DEFAULT_NOUS_PORTAL_URL};
+    use crate::provider::auth::DeviceFlowConfig;
     match provider_id {
-        "nous" => Some(
-            DeviceFlowConfig::nous(DEFAULT_NOUS_PORTAL_URL)
-                .with_request_timeout(std::time::Duration::from_secs(12)),
-        ),
         "xai-oauth" => {
             Some(DeviceFlowConfig::xai().with_request_timeout(std::time::Duration::from_secs(12)))
         }
@@ -2831,6 +2943,9 @@ fn device_flow_config_for(provider_id: &str) -> Option<crate::provider::auth::De
 }
 
 fn start_device_session(state: &Arc<ServerState>, provider_id: &str) -> Response {
+    if let Some(message) = crate::provider::runtime::removed_provider_message(provider_id) {
+        return oauth_detail(410, message);
+    }
     if provider_id == "openai-codex" {
         return start_codex_device_session(state);
     }
@@ -3003,6 +3118,10 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
         cli_login_profile, registered_external_profile, start_cli_login, CLI_LOGIN_FLOW,
         CLI_LOGIN_PRIMARY,
     };
+    let provider_head = rest.split('/').next().unwrap_or("");
+    if let Some(message) = crate::provider::runtime::removed_provider_message(provider_head) {
+        return oauth_detail(410, message);
+    }
 
     if let Some(session_id) = rest.strip_prefix("sessions/") {
         if request.method != "DELETE" {
@@ -3311,7 +3430,6 @@ fn remove_owned_cli_login_dir(home: &ProfileHome, provider_id: &str, login_dir: 
 
 fn oauth_provider_info(provider_id: &str) -> Option<(String, bool)> {
     let (name, flow) = match provider_id {
-        "nous" => ("Nous Portal", "device_code"),
         "openai-codex" => ("ChatGPT or Codex Subscription", "device_code"),
         "qwen-oauth" => ("Qwen (legacy Qwen CLI login, discontinued)", "external"),
         "minimax-oauth" => ("MiniMax (OAuth)", "device_code"),
@@ -3352,7 +3470,6 @@ fn disconnect_oauth_provider(
             "anthropic",
             "claude-code",
             "minimax-oauth",
-            "nous",
             "openai-codex",
             "qwen-oauth",
             "xai-oauth",
@@ -4209,6 +4326,7 @@ fn internal_error(error: AppError) -> Response {
         AppError::OracleFailure(_) => "oracle",
         AppError::Deadline(_) => "deadline",
         AppError::UnsupportedEffect(_) => "unsupported-effect",
+        AppError::Exit { .. } => "exit",
     };
     eprintln!("hermes web: request failed ({category})");
     Response::error(500, "internal server error")

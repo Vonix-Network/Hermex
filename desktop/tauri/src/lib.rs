@@ -27,6 +27,7 @@ mod remote;
 mod shell;
 mod ssh;
 mod terminal;
+mod user_device;
 mod util;
 mod watchers;
 
@@ -381,7 +382,7 @@ async fn hermes_bridge(
         "hermes:app:version" => {
             let mut version = hermes_agent_rs::operations::build_version();
             if version.is_empty() {
-                version = "1.1.0";
+                version = "1.1.1";
             }
             let platform = if cfg!(target_os = "windows") {
                 "windows"
@@ -419,6 +420,25 @@ async fn hermes_bridge(
         "hermes:remote:roster" => blocking_bridge(move || remote::roster(&payload)).await,
         "hermes:remote:disconnect" => {
             blocking_bridge(move || remote::disconnect(&payload)).await
+        }
+        "hermes:user-device:state" => blocking_bridge(move || Ok(user_device::state(&payload))).await,
+        "hermes:user-device:set-mode" => {
+            blocking_bridge(move || Ok(user_device::set_mode(&payload))).await
+        }
+        "hermes:user-device:forget-agent" => {
+            blocking_bridge(move || Ok(user_device::forget_agent(&payload))).await
+        }
+        "hermes:user-device:authorize" => {
+            blocking_bridge(move || Ok(user_device::authorize(&payload))).await
+        }
+        "hermes:user-device:exec" => {
+            blocking_bridge(move || Ok(user_device::exec(&payload))).await
+        }
+        "hermes:user-device:cancel" => {
+            blocking_bridge(move || Ok(user_device::cancel(&payload))).await
+        }
+        "hermes:user-device:release" => {
+            blocking_bridge(move || Ok(user_device::release(&payload))).await
         }
         "hermes:open-external" => shell::open_external(&payload),
         "hermes:notify" => Ok(json!(shell::notify(&payload))),

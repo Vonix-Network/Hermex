@@ -6,7 +6,6 @@ use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::provider::auth::{
     DeviceFlow, DeviceFlowConfig, HttpOAuthTransport, OAuthTokenStore, OAuthTokens, TokenLayout,
-    DEFAULT_NOUS_PORTAL_URL,
 };
 use crate::provider::runtime as provider_runtime;
 use clap::{Args, Subcommand};
@@ -170,6 +169,9 @@ fn random_id() -> String {
 }
 
 fn normalized_provider(provider: &str) -> Result<String, AppError> {
+    if let Some(message) = provider_runtime::removed_provider_message(provider) {
+        return Err(AppError::InvalidInput(message.to_owned()));
+    }
     let canonical = provider_runtime::canonical_provider(provider);
     if canonical.is_empty() {
         return Err(AppError::InvalidInput("provider id is required".into()));
@@ -179,7 +181,7 @@ fn normalized_provider(provider: &str) -> Result<String, AppError> {
         || canonical.starts_with(credential_pool::CUSTOM_POOL_PREFIX);
     if !known {
         return Err(AppError::InvalidInput(format!(
-            "Unknown provider: {provider}. Available: anthropic, deepseek, fireworks, gemini, kimi-coding, minimax-oauth, nous, ollama, openai-codex, openai-api, openrouter, xai, xai-oauth, zai"
+            "Unknown provider: {provider}. Available: anthropic, deepseek, fireworks, gemini, kimi-coding, minimax-oauth, ollama, openai-codex, openai-api, openrouter, xai, xai-oauth, zai"
         )));
     }
     Ok(canonical)
@@ -252,7 +254,7 @@ fn add_credential(home: &ProfileHome, provider: &str, args: &AddArgs) -> Result<
         .map(|value| value.to_ascii_lowercase().replace('_', "-"));
     let oauth_default = matches!(
         provider.as_str(),
-        "nous" | "openai-codex" | "xai-oauth" | "minimax-oauth" | "openrouter"
+        "openai-codex" | "xai-oauth" | "minimax-oauth" | "openrouter"
     );
     let auth_type = match requested.as_deref() {
         Some("api-key") => "api_key",
@@ -326,17 +328,6 @@ fn add_credential(home: &ProfileHome, provider: &str, args: &AddArgs) -> Result<
     // ---- OAuth login ----
     match provider.as_str() {
         "openai-codex" => login_codex(home, args),
-        "nous" | "nous-portal" => login_generic_device(
-            home,
-            "nous",
-            TokenLayout::Flat,
-            DeviceFlowConfig::nous(
-                args.portal_url
-                    .clone()
-                    .unwrap_or_else(|| DEFAULT_NOUS_PORTAL_URL.to_owned()),
-            ),
-            args,
-        ),
         "xai-oauth" => login_generic_device(
             home,
             "xai-oauth",
@@ -693,7 +684,6 @@ fn list_credentials(home: &ProfileHome, provider_filter: Option<&str>) -> Result
         for known in [
             "anthropic",
             "minimax-oauth",
-            "nous",
             "openai-codex",
             "openrouter",
             "xai-oauth",
@@ -707,7 +697,9 @@ fn list_credentials(home: &ProfileHome, provider_filter: Option<&str>) -> Result
                 .into_iter()
                 .flatten()
             {
-                names.insert(name.clone());
+                if provider_runtime::removed_provider_message(name).is_none() {
+                    names.insert(name.clone());
+                }
             }
             for (name, _) in store
                 .get("providers")
@@ -715,7 +707,9 @@ fn list_credentials(home: &ProfileHome, provider_filter: Option<&str>) -> Result
                 .into_iter()
                 .flatten()
             {
-                names.insert(name.clone());
+                if provider_runtime::removed_provider_message(name).is_none() {
+                    names.insert(name.clone());
+                }
             }
         }
         names.into_iter().collect()
@@ -881,10 +875,6 @@ fn refresh_credential(
                 )));
             };
             let (token_url, client_id) = match family {
-                crate::provider::auth::ProviderFamily::Nous => (
-                    format!("{DEFAULT_NOUS_PORTAL_URL}/api/oauth/token"),
-                    crate::provider::auth::NOUS_CLIENT_ID.to_owned(),
-                ),
                 crate::provider::auth::ProviderFamily::Xai => (
                     crate::provider::auth::XAI_OAUTH_TOKEN_URL.to_owned(),
                     crate::provider::auth::XAI_OAUTH_CLIENT_ID.to_owned(),
@@ -956,7 +946,6 @@ fn auth_status(home: &ProfileHome, provider: &str) -> Result<String, AppError> {
     output.push_str(&format!("pool entries: {}\n", entries.len()));
     if entries.is_empty() && credential.is_none() {
         let hint = if provider == "openai-codex"
-            || provider == "nous"
             || provider == "xai-oauth"
             || provider == "minimax-oauth"
             || provider == "openrouter"
@@ -1011,7 +1000,6 @@ fn clear_provider(home: &ProfileHome, provider: &str) -> Result<bool, AppError> 
 
 fn display_provider_name(provider: &str) -> String {
     match provider {
-        "nous" => "Nous Portal".to_owned(),
         "openai-codex" => "OpenAI Codex".to_owned(),
         "xai-oauth" => "xAI Grok OAuth".to_owned(),
         other => other.to_owned(),
@@ -1136,34 +1124,9 @@ pub fn auth_command(home: &ProfileHome, args: AuthArgs) -> Result<String, AppErr
                 ))
             }
         }
-        AuthCommand::Upgrade {
-            no_browser,
-            timeout,
-        } => {
-            let add_args = AddArgs {
-                auth_type: Some("oauth".into()),
-                label: None,
-                priority: None,
-                api_key: None,
-                portal_url: None,
-                inference_url: None,
-                client_id: None,
-                scope: None,
-                no_browser,
-                browser: false,
-                force_consent: false,
-                timeout,
-                insecure: false,
-                ca_bundle: None,
-            };
-            login_generic_device(
-                home,
-                "nous",
-                TokenLayout::Flat,
-                DeviceFlowConfig::nous(DEFAULT_NOUS_PORTAL_URL),
-                &add_args,
-            )
-        }
+        AuthCommand::Upgrade { .. } => Err(AppError::InvalidInput(
+            "Hermex Router is coming soon. Local Nous Portal support has been removed; connect to a remote Hermes instance that owns Nous Portal auth and models.".to_owned(),
+        )),
     }
 }
 

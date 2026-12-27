@@ -276,70 +276,24 @@ fn egress_setup_and_status_manage_proxy_config() {
 }
 
 #[test]
-fn proxy_forwards_loopback_with_caller_token_and_rejects_wrong_token() {
+fn proxy_refuses_local_nous_and_lists_only_xai() {
     let home = Home::new("proxy");
-    let (mock_port, _join) = mock_server(|_method, path, _body| {
-        if path == "/v1/chat/completions" {
-            (
-                200,
-                r#"{"id":"cmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"upstream-ok"},"finish_reason":"stop"}]}"#.to_owned(),
-            )
-        } else {
-            (404, r#"{"error":{"message":"not found"}}"#.to_owned())
-        }
-    });
     fs::write(
         home.root.join("auth.json"),
-        format!(
-            "{{\"providers\":{{\"nous\":{{\"access_token\":\"nous-real-token\",\"inference_base_url\":\"http://127.0.0.1:{mock_port}/v1\"}}}}}}"
-        ),
+        "{\"providers\":{\"nous\":{\"access_token\":\"nous-real-token\",\"inference_base_url\":\"http://127.0.0.1:1/v1\"}}}",
     )
     .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy_port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let mut child = Command::new(BIN)
-        .args([
-            "proxy",
-            "start",
-            "--provider",
-            "nous",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &proxy_port.to_string(),
-        ])
-        .env("HERMEX_HOME", &home.root)
-        .env("HERMEX_PROXY_TOKEN", "caller-secret")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if TcpStream::connect(("127.0.0.1", proxy_port)).is_ok() || Instant::now() >= deadline {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let unauthorized = http_get(proxy_port, "/health", None);
-    assert!(unauthorized.starts_with("HTTP/1.1 401"), "{unauthorized}");
-    let health = http_get(proxy_port, "/health", Some("caller-secret"));
-    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
-    assert!(health.contains("\"upstream\":\"Nous Portal\""), "{health}");
-    let mut stream = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
-    let body = r#"{"model":"x","messages":[{"role":"user","content":"hi"}]}"#;
-    let request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{proxy_port}\r\nAuthorization: Bearer caller-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+    let output = home.run(&["proxy", "start", "--provider", "nous", "--host", "127.0.0.1", "--port", "0"]);
+    assert!(!output.status.success(), "local Nous proxy must not start");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.contains("upstream-ok"), "{response}");
-    let _ = child.kill();
-    let _ = child.wait();
+    assert!(text.contains("remote Hermes instance"), "{text}");
+    let providers = ok(&home.run(&["proxy", "providers"]));
+    assert!(providers.contains("xai"), "{providers}");
+    assert!(!providers.contains("nous"), "{providers}");
 }
 
 #[test]

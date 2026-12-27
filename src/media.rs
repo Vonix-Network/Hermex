@@ -943,39 +943,11 @@ const OPENROUTER_PROVIDER: ImageProvider = ImageProvider {
     source: "plugins/image_gen/openrouter/__init__.py#_IMAGE_API_MODELS/_build_image_api_payload",
 };
 
-const NOUS_FAL_PROVIDER: ImageProvider = ImageProvider {
-    id: "nous-fal",
-    label: "Nous managed FAL gateway",
-    base_url: "https://queue.fal.run",
-    auth: AuthScheme::Bearer,
-    schema: SchemaFamily::FalQueue,
-    key_mode: KeyMode::Managed,
-    env_names: &["FAL_KEY"],
-    default_model: "fal-ai/flux-2/klein/9b",
-    models: FAL_IMAGE_MODELS,
-    source: "tools/image_generation_managed.py#managed_route + tools/fal_common.py#_ManagedFalSyncClient",
-};
-
-const NOUS_PORTAL_PROVIDER: ImageProvider = ImageProvider {
-    id: "nous-portal",
-    label: "Nous Portal image models",
-    base_url: "https://inference-api.nousresearch.com/v1",
-    auth: AuthScheme::Bearer,
-    schema: SchemaFamily::PortalChatCompletions,
-    key_mode: KeyMode::Managed,
-    env_names: &[],
-    default_model: "openai/gpt-image-2",
-    models: PORTAL_IMAGE_MODELS,
-    source: "tools/image_generation_managed.py#managed_backend_for_model/_PORTAL_DUPLICATE_OF",
-};
-
-static IMAGE_CATALOG: [ImageProvider; 6] = [
+static IMAGE_CATALOG: [ImageProvider; 4] = [
     FAL_PROVIDER,
     XAI_PROVIDER,
     OPENAI_PROVIDER,
     OPENROUTER_PROVIDER,
-    NOUS_FAL_PROVIDER,
-    NOUS_PORTAL_PROVIDER,
 ];
 
 const FAL_VIDEO_MODELS: &[VideoModel] = &[
@@ -1104,21 +1076,7 @@ const FAL_VIDEO_PROVIDER: VideoProvider = VideoProvider {
         "plugins/video_gen/fal/__init__.py#FAL_FAMILIES + tools/fal_common.py#wait_fal_queue_result",
 };
 
-const NOUS_FAL_VIDEO_PROVIDER: VideoProvider = VideoProvider {
-    id: "nous-fal-video",
-    label: "Nous managed FAL video gateway",
-    base_url: "https://queue.fal.run",
-    auth: AuthScheme::Bearer,
-    schema: SchemaFamily::FalQueue,
-    key_mode: KeyMode::Managed,
-    env_names: &["FAL_KEY"],
-    default_model: "pixverse-v6",
-    models: FAL_VIDEO_MODELS,
-    source: "plugins/video_gen/fal/__init__.py#_resolve_managed_fal_video_gateway + \
-             tools/fal_common.py#_ManagedFalSyncClient",
-};
-
-static VIDEO_CATALOG: [VideoProvider; 2] = [FAL_VIDEO_PROVIDER, NOUS_FAL_VIDEO_PROVIDER];
+static VIDEO_CATALOG: [VideoProvider; 1] = [FAL_VIDEO_PROVIDER];
 
 /// Every image provider row this build can serve or explicitly refuses.
 pub fn image_providers() -> &'static [ImageProvider] {

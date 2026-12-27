@@ -495,7 +495,7 @@ fn strip_single_use_auth_grants(auth_path: &Path) -> Vec<String> {
     };
     let mut stripped = std::collections::BTreeSet::new();
     let mut changed = false;
-    const SINGLE_USE: &[&str] = &["anthropic", "openai-codex", "xai-oauth", "nous"];
+    const SINGLE_USE: &[&str] = &["anthropic", "openai-codex", "xai-oauth"];
     let forkable = |provider: &str, entry: &Value| -> bool {
         let Some(row) = entry.as_object() else {
             return false;
@@ -506,7 +506,8 @@ fn strip_single_use_auth_grants(auth_path: &Path) -> Vec<String> {
             .map(str::trim)
             .is_some_and(|value| !value.is_empty());
         if provider == "nous" {
-            return refresh;
+            // Local Nous Portal support is removed; never fork its stored credentials.
+            return true;
         }
         let auth_type = row
             .get("auth_type")
@@ -545,7 +546,7 @@ fn strip_single_use_auth_grants(auth_path: &Path) -> Vec<String> {
         }
     }
     if let Some(providers) = root.get_mut("providers").and_then(Value::as_object_mut) {
-        for provider in ["openai-codex", "xai-oauth", "nous"] {
+        for provider in ["openai-codex", "xai-oauth"] {
             let refresh = providers.get(provider).is_some_and(|block| {
                 let tokens = block
                     .get("tokens")

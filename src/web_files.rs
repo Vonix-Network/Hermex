@@ -1,5 +1,5 @@
 //! Browser file helpers (mkdir/stream/ticket), local auth identity, chat workspaces
-//! and the Nous free-tier handoff status. Also 404/400 guards for prefix artifacts.
+//! and Hermex Router's disabled legacy-Nous handoff notice. Also 404/400 guards for prefix artifacts.
 
 use crate::home::ProfileHome;
 use crate::web_common::{detail, json_body, random_hex, require_method};
@@ -182,19 +182,9 @@ fn handoff(request: &Request) -> Response {
     if let Err(response) = require_method(request, &["GET"]) {
         return response;
     }
-    Response::json(
-        200,
-        &json!({
-            "state": "idle",
-            "account_email": null,
-            "connectors_kind": null,
-            "moved_toolkits": [],
-            "dropped_toolkits": [],
-            "probably_moved": false,
-            "error": null,
-            "retry_after": 0,
-            "updated_at": null,
-            "lines": [],
-        }),
+    // Local Nous Portal support is removed; Hermex Router is coming soon.
+    detail(
+        410,
+        "Local Nous Portal support has been removed. Hermex Router is coming soon; connect to a remote Hermes instance for Nous Portal.",
     )
 }

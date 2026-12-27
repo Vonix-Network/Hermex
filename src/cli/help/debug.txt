@@ -1,6 +1,6 @@
 usage: hermes debug [-h] {share,delete} ...
 
-Debug utilities for Hermes Agent. Use 'hermes debug share' to upload an allowlisted debug summary (versions, config key names, error counts; no log text) to a public paste, or 'hermes debug share --nous' to send full redacted logs to private Nous storage.
+Debug utilities for Hermex. Use 'hermex debug share' to upload an allowlisted debug summary (versions, config key names, error counts; no log text) to a public paste. Official Nous storage uploads (--nous) are disabled locally.
 
 positional arguments:
   {share,delete}

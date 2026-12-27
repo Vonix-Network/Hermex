@@ -1541,6 +1541,7 @@ pub struct Agent {
     tool_search: Option<ToolSearchConfig>,
     compaction: Mutex<CompactionRuntime>,
     api_timing: crate::stream_diag::ApiTimingState,
+    cache_miss: Mutex<crate::prompt_cache_miss::MissLedger>,
 }
 
 impl Agent {
@@ -1601,7 +1602,71 @@ impl Agent {
                 pending: BTreeMap::new(),
             }),
             api_timing: crate::stream_diag::ApiTimingState::new(),
+            cache_miss: Mutex::new(crate::prompt_cache_miss::MissLedger::new("main")),
         })
+    }
+
+    /// The local prompt-cache-miss ledger payload (None before any reply was observed).
+    pub fn prompt_cache_miss(&self) -> Option<serde_json::Value> {
+        self.cache_miss.lock().ok()?.payload()
+    }
+
+    /// Human-readable `/context` explanation of the last cache miss, when one was observed.
+    pub fn prompt_cache_miss_line(&self) -> Option<String> {
+        let payload = self.prompt_cache_miss();
+        crate::prompt_cache_miss::render_miss_line(payload.as_ref())
+    }
+
+    fn begin_miss_request(
+        &self,
+        session: &str,
+        route: &ProviderRoute,
+        tools: &[serde_json::Value],
+        system: Option<&str>,
+        messages: &[ProviderMessage],
+    ) {
+        let values: Vec<serde_json::Value> = messages
+            .iter()
+            .map(|message| {
+                serde_json::json!({
+                    "role": message.role.as_str(),
+                    "content": message.content,
+                    "parts": format!("{:?}", message.parts),
+                    "tool_calls": message
+                        .tool_calls
+                        .iter()
+                        .map(|call| call.id.clone())
+                        .collect::<Vec<_>>(),
+                    "tool_call_id": message.tool_call_id,
+                })
+            })
+            .collect();
+        let facts = crate::prompt_cache_miss::facts_for_request(
+            session,
+            &route.provider,
+            &route.model,
+            route.base_url.as_deref().unwrap_or(""),
+            "main",
+            tools,
+            system,
+            &values,
+            None,
+            None,
+        );
+        if let Ok(mut ledger) = self.cache_miss.lock() {
+            ledger.begin_request(facts);
+        }
+    }
+
+    fn observe_miss_response(&self, usage: &Usage) {
+        let read = usage.cached_tokens.unwrap_or(0);
+        let write = usage.cache_creation_tokens;
+        let prompt = usage.prompt_tokens.unwrap_or(0);
+        let reported = usage.cached_tokens.is_some() || usage.cache_creation_tokens.is_some();
+        let prompt_reported = usage.prompt_tokens.is_some();
+        if let Ok(mut ledger) = self.cache_miss.lock() {
+            ledger.observe_response(read, write, prompt, reported, prompt_reported, None);
+        }
     }
 
     /// Opt this agent into approval gating. Without it every call dispatches as
@@ -2138,6 +2203,7 @@ impl Agent {
         self.store.append_message(&session, "user", message)?;
         let transcript = provider_messages(&self.store.read_messages(&session)?)?;
         let provider = self.resolve_provider(&turn.route)?;
+        self.begin_miss_request(&session, &turn.route, &[], None, &transcript);
         let request = ProviderConversationRequest {
             model: &turn.route.model,
             messages: &transcript,
@@ -2163,6 +2229,7 @@ impl Agent {
                 false,
             )
         };
+        self.observe_miss_response(&response.usage);
         if !response.tool_calls.is_empty() {
             return Err(AppError::InvalidInput(
                 "provider returned tool calls on the text chat path; use chat with tools".into(),
@@ -2663,6 +2730,7 @@ impl Agent {
 
         loop {
             check_turn_stop(options)?;
+            self.begin_miss_request(session, route, &definitions, system, &messages);
             let request = ProviderToolCallingRequest {
                 model: &route.model,
                 messages: &messages,
@@ -2690,6 +2758,7 @@ impl Agent {
                 drop(timing_guard);
                 (response, false)
             };
+            self.observe_miss_response(&response.usage);
             self.api_timing.mark("headers");
             crate::stream_diag::turn_trace_begin("received", session);
             if saw_text_delta {

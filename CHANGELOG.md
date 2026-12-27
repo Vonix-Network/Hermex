@@ -54,6 +54,96 @@
   PowerShell 5.1) and `curl … | sh` one-liners on GitHub runners and asserts the installed
   `hermex --version`, Start Menu/CLI presence and isolated `.hermex` profile.
 
+- **Remote execution on this Windows PC works end to end**: remote agent `device="user"` flow
+  from Hermex Desktop to Homelab (`conn-2` / `murphy`) now authorizes and executes through the
+  local user-device lane without hanging the app. Fixes: Git Bash and `taskkill` are spawned via
+  `crate::util::hidden_command` (no console window / focus steal / Bitdefender window-hook
+  deadlock during authorize/exec), and `remote::ensure_tunnel` reuses live tunnels without holding
+  the initializer lock or probing HTTP on every remote API call. Live proof in
+  `docs/APP-FUNCTIONAL-SWEEP.md`: remote agent ran `echo HERMEX_REMOTE_DEVICE_OK` on this PC,
+  chat showed `Ran 1 command · 3.8s | Your computer | HERMEX_REMOTE_DEVICE_OK`, UI responsive for
+  24s+ afterward, heartbeat `healthy:true, reloads:0, stalls:0`. CLI `--version` front door now
+  reports `Hermex v1.1.1`.
+- **Local Nous cleanup completed for media and CLI help surfaces**: removed the local
+  `nous-fal`, `nous-portal` image providers and `nous-fal-video` video provider from
+  `src/media.rs` (no local Nous endpoints in media lists; remote Hermes keeps its own models);
+  CLI help for `portal`, `logout --provider` (only `openai-codex, xai-oauth`), `setup --portal`,
+  `proxy`, `cloud` and `debug` no longer advertises local Nous sign-in; bare `/skills` in the REPL
+  now runs the review/status subcommand instead of returning "Unknown command". `tests/media.rs`
+  updated (13/13) and the full app sweep is recorded in `docs/APP-FUNCTIONAL-SWEEP.md`.
+- **Hermex v1.1.1 runtime + desktop patch**: workspace/CLI/ACP version bumped to `1.1.1`
+  (`v1.1.1-rs` release target matching upstream Hermes 1.1.1).
+- **Local Nous Portal provider removed; Hermex Router "Coming soon" placeholder**:
+  no local Nous provider in catalog, model options, env keys, setup, auth, portal, cloud, proxy,
+  voice/STT lists or defaults; `assets/provider_catalog.json` no longer ships `nous`,
+  `config_defaults.yaml` drops the `nous:` block and official Nous URLs, `ProviderFamily`/device
+  flow drops Nous, `provider::runtime::removed_provider_message` fails closed with remote-Hermes
+  guidance for legacy `provider: nous` configs (other providers remain usable), and the web API
+  lists `id: hermex-router`, `name: Hermex Router`, `flow: coming_soon`, `available: false`,
+  `coming_soon: true` (no fake auth/flow); `/api/portal` and cloud return the coming-soon notice;
+  `/api/providers/oauth/nous*` and `/api/env` reject Nous with migration guidance. Desktop
+  onboarding/Providers show **Hermex Router — Coming soon** disabled in place of Nous Portal.
+  Remote Hermes instances still own/use Nous: bridge forwards remote `model.options` with
+  `provider: nous` unchanged. Tests: `tests/nous_removed.rs` 5/5, `provider_auth_flows` updated,
+  bridge test remote-Nous + remote-update intercept pass; evidence in
+  `docs/HERMEX-OFFICIAL-FETCH-AUDIT.md`.
+- **No silent official Hermes/Nous notification/update/announcement pulls** (`docs/HERMEX-OFFICIAL-FETCH-AUDIT.md`):
+  update notes repointed to `Vonix-Network/Hermex`; public capabilities catalog and plugin-catalog
+  fallback downloads disabled with visible error/flag; free-tier notices ignored; update links
+  repointed to Hermex releases; remote `/api/hermes/update*` calls intercepted (neutral disabled
+  response; no remote official update check); `model_catalog.url` cleared; added configurable
+  Hermex backend (`hermex.backend.base_url`, `HERMEX_BACKEND_URL`, separate `HERMEX_BACKEND_TOKEN`
+  / `hermex-backend-auth.json`) with `/api/hermex/backend/status`, `/api/hermex/notices`,
+  `/api/hermex/announcements` returning disabled/empty until configured. Renderer raw overlay
+  committed under `desktop/renderer-patches/` and applied in `desktop.yml`.
+- **Model selector fix (GPT-5.6 Luna + Refresh + fail-fast)**: gateway `model.options` (compat
+  handler) now returns the live Codex account catalog (`gpt-6-luna`, `gpt-5.6-luna`) via
+  `web_server::model_options_payload` (5-min cache, `refresh=1` bypass, configured-model fallback
+  with `models_error`); `config.set model` parses `<model> --provider <p> [--session]`, persists
+  default route, updates gateway provider config + live session model/provider. Gateway
+  `session.create`/`session.info` now carry model/provider (honoring desktop override hints) and
+  turns use the session's selected model; composer model pill uses catalog fallback instead of an
+  infinite spinner; model picker surfaces provider/query errors with Retry. Live: menu lists
+  GPT-6-luna + GPT-5.6-luna, selecting GPT-5.6-luna updates/persists the pill and a chat turn
+  succeeds with it, Refresh models repopulates the list; bad-auth home shows inline error + Retry
+  in 11ms with no spinner.
+- **No repeated desktop page reloads**: Tauri watchdog (`desktop/tauri/src/health.rs`) is now
+  diagnostics-only: it logs boot timeout/stall once (auto-reload disabled) and never calls
+  `window.reload()`, removing the 20s heartbeat stall → reload loop caused by slow remote APIs.
+  Unit test updated (`auto-reload disabled`). Live idle/use verification logged separately.
+- **Real Windows user-device execution (remote agents can run on this PC)**: `desktop/tauri/src/user_device.rs`
+  ports descriptor (Git Bash discovery on Windows), per-agent on/off settings in
+  `<HERMEX_HOME>/user-device.json`, 12h session grants bound to agent+session, bounded bash
+  execution (stdout+stderr, timeout 124, PID-tree cancel via taskkill), release; Tauri channels
+  `hermes:user-device:*`; bridge `userDevice` wired to real descriptor/authorize/exec/cancel/
+  release. Bridge live proof: descriptor `os=windows`, `shell_available=true`
+  (`...git-2.56.1+1-win32-x64\bin\bash.exe`), authorize grant, exec `echo WINDEV_BRIDGE_OK;
+  uname -a` → `WINDEV_BRIDGE_OK` + `MINGW64_NT-10.0-26300 ...`, exit 0.
+- **Desktop renderer upgraded to upstream Hermes v1.1.1**: built `apps/desktop` from the v1.1.1
+  source (`pnpm 12.15.0`, vite), applied `patch-renderer-ssh-flavor.mjs`, `patch-renderer-brand.mjs`
+  (5,855 labels rewritten, 0 remaining), and `embed-bridge.mjs`; replaced `renderer-dist` and
+  rebuilt the Tauri release. `.github/workflows/desktop.yml` now clones `v1.1.1`. Live launch of
+  the release exe with the v1.1.1 renderer verified New chat turn `V111OK` in 2s, `errors: []`.
+  This removes the v1.1.1 renderer pin residual (D24) from the parity matrix.
+- **Hermes v1.1.1 runtime deltas ported**: queued `delegate_task` fan-outs now honor
+  `delegation.max_concurrent_children`, `delegation.max_tasks_per_call`,
+  `delegation.max_cost_usd_per_call` and `fail_fast`; task `key`/`group` echo on result entries,
+  duplicate/blank keys fail closed, never-started tasks report `not_started: true` with the
+  fail-fast/cost reason, running siblings cancelled by fail-fast carry `cancel_requested_by`, and
+  the combined result carries the `fail_fast` trigger (`trigger_task_index`, `trigger_status`,
+  `trigger_key`, `trigger_goal`). New `src/native_video.rs` + `media_input::lookup_supports_video`/
+  `model.supports_video` attach real MP4s as `video_url` parts on chat-completions routes that
+  accept video (stable per-route replay bytes, size/re-encode budgeting, portable-group history),
+  and `recover_video_refused` retries frames on 413/media-part 400/422/404/415 and remembers the
+  refusing route. New `src/prompt_cache_miss.rs` ports the local content-free miss ledger
+  (expected/surprise classification, tools/system/history/route/scope/expiry causes, `/context`
+  line, child tally); `Agent` records requests/replies and exposes `prompt_cache_miss()`/
+  `prompt_cache_miss_line()`; gateway `session.stats`/`/context`/`/usage` carry
+  `prompt_cache_miss`. D7b saved-state compatibility gate added to `bundle_migration`
+  (feature markers, writer stamp, compatible/incompatible_upgrade/incompatible_downgrade/
+  unverified, refusal wording) and `hermex update --check-state-compat` (JSON report, exit 4 on
+  refusal) plus pre-update gate. Tests: `delegate_wave` 4/4, `native_video` 4/4,
+  `prompt_cache_miss` 3/3, `bundle_state_compat` (module + CLI exit-4 test).
 - **`v1.1.0-p9-rs` published and installed on this Windows host**: `build-release` (gate/Windows/
   Linux) and `desktop` workflows green; release published `2026-12-27T02:58:35Z` with unified
   Windows zip (34.2 MB). Installed p7 binary ran `hermex update --yes`: SHA-256

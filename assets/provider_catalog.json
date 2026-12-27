@@ -1,5 +1,5 @@
 {
-  "version": "hermes-agent 1.1.0",
+  "version": "hermes-agent 1.1.1",
   "generated_from": [
     "hermes_cli/provider_catalog.py#provider_catalog",
     "hermes_cli/auth.py#_REGISTRY_ROWS",
@@ -10,21 +10,6 @@
     "agent/usage_pricing.py#_SNAPSHOTS"
   ],
   "providers": [
-    {
-      "slug": "nous",
-      "label": "Nous Portal",
-      "auth_type": "oauth_device_code",
-      "api_mode": "chat_completions",
-      "base_url": "https://inference-api.nousresearch.com/v1",
-      "base_url_env_var": "",
-      "api_key_env_vars": [],
-      "default_model": "z-ai/glm-5.3",
-      "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": null},
-      "context_window": 1048576,
-      "pricing": null,
-      "source": "hermes_cli/auth.py#_REGISTRY_ROWS",
-      "metadata_sources": ["hermes_cli/auth_constants.py#DEFAULT_NOUS_INFERENCE_URL", "hermes_cli/models_catalog_static.py#_PROVIDER_MODELS", "hermes_cli/models_catalog_static.py#PREFERRED_SILENT_DEFAULT_MODEL", "agent/model_metadata.py#DEFAULT_CONTEXT_LENGTHS"]
-    },
     {
       "slug": "fireworks",
       "label": "Fireworks AI",

@@ -48,6 +48,20 @@ pub fn canonical_provider(provider: &str) -> String {
         .unwrap_or(lowered)
 }
 
+/// Clear migration guidance for local providers Hermex deliberately does not host.
+pub fn removed_provider_message(provider: &str) -> Option<&'static str> {
+    let canonical = canonical_provider(provider);
+    match canonical.as_str() {
+        "nous" | "nous-portal" | "nous_portal" | "nousresearch" | "nous-research" => Some(
+            "Nous Portal is not available in local Hermex. Connect to a remote Hermes instance that owns Nous Portal auth and models. (Hermex Router is coming soon.)",
+        ),
+        "hermex-router" | "hermex_router" => Some(
+            "Hermex Router is coming soon and is not available yet. Local Nous Portal support has been removed; use a remote Hermes instance for Nous Portal models.",
+        ),
+        _ => None,
+    }
+}
+
 /// Resolve a provider slug (or alias) to its catalog row.
 pub fn catalog_entry(provider: &str) -> Option<&'static catalog::ProviderEntry> {
     catalog::find(&canonical_provider(provider))
@@ -57,6 +71,9 @@ pub fn catalog_entry(provider: &str) -> Option<&'static catalog::ProviderEntry> 
 /// providers included).
 pub fn supports(provider: &str) -> bool {
     let canonical = canonical_provider(provider);
+    if removed_provider_message(&canonical).is_some() {
+        return false;
+    }
     matches!(canonical.as_str(), "mock" | "custom") || catalog::find(&canonical).is_some()
 }
 
@@ -86,6 +103,9 @@ pub fn default_base_url(provider: &str) -> Option<String> {
 /// Validate a route that the runtime (not the deterministic fixture registry)
 /// will serve. Hosted routes must be `https://`; plain `http://` stays loopback.
 pub fn validate_route(route: &ProviderRoute) -> Result<(), AppError> {
+    if let Some(message) = removed_provider_message(&route.provider) {
+        return Err(AppError::Provider(message.to_owned()));
+    }
     if !supports(&route.provider) {
         return Err(AppError::Provider(format!(
             "unsupported provider {:?}",
@@ -269,6 +289,9 @@ pub fn resolve_auth(
     base_url: &str,
 ) -> Result<ResolvedAuth, AppError> {
     let canonical = canonical_provider(provider);
+    if let Some(message) = removed_provider_message(&canonical) {
+        return Err(AppError::Provider(message.to_owned()));
+    }
     if canonical == CODEX_PROVIDER {
         let env = profile_environment(home);
         let oauth_http = HttpOAuthTransport;
@@ -398,6 +421,9 @@ pub fn build_provider(
     route: &ProviderRoute,
 ) -> Result<Box<dyn Provider>, AppError> {
     let canonical = canonical_provider(&route.provider);
+    if let Some(message) = removed_provider_message(&canonical) {
+        return Err(AppError::Provider(message.to_owned()));
+    }
     if canonical == "mock" {
         return Ok(Box::new(super::MockProvider));
     }

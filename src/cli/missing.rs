@@ -61,61 +61,15 @@ pub(crate) fn set_env_value(home: &ProfileHome, key: &str, value: &str) -> Resul
 }
 
 pub(crate) fn portal_base(home: &ProfileHome) -> String {
-    if let Ok(value) = std::env::var("HERMEX_PORTAL_URL") {
-        if !value.trim().is_empty() {
-            return value.trim_end_matches('/').to_owned();
-        }
-    }
-    let auth = read_json_file(&home.home.join("auth.json")).unwrap_or(Value::Null);
-    auth.pointer("/providers/nous/portal_base_url")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| {
-            crate::config::load(home, false).ok().and_then(|cfg| {
-                crate::config::get(&cfg, "portal.base_url")
-                    .and_then(serde_yaml::Value::as_str)
-                    .map(str::to_owned)
-            })
-        })
-        .unwrap_or_else(|| "https://portal.nousresearch.com".to_owned())
-        .trim_end_matches('/')
-        .to_owned()
+    let _ = home;
+    // Local Nous Portal support is removed; Hermex Router is coming soon.
+    String::new()
 }
 
 pub(crate) fn nous_token(home: &ProfileHome) -> Result<String, AppError> {
-    let auth = read_json_file(&home.home.join("auth.json")).unwrap_or(Value::Null);
-    for candidate in [
-        auth.pointer("/providers/nous/access_token"),
-        auth.pointer("/providers/nous/token"),
-        auth.pointer("/providers/nous/api_key"),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Some(token) = candidate.as_str().filter(|token| !token.trim().is_empty()) {
-            return Ok(token.to_owned());
-        }
-    }
-    if let Some(entry) = auth
-        .pointer("/credential_pool/nous")
-        .and_then(Value::as_array)
-        .and_then(|entries| entries.first())
-    {
-        for key in ["access_token", "token", "api_key"] {
-            if let Some(token) = entry.get(key).and_then(Value::as_str) {
-                if !token.trim().is_empty() {
-                    return Ok(token.to_owned());
-                }
-            }
-        }
-    }
-    for key in ["NOUS_API_KEY", "NOUS_ACCESS_TOKEN", "NOUS_TOKEN"] {
-        if let Some(token) = env_value(home, key) {
-            return Ok(token);
-        }
-    }
+    let _ = home;
     Err(AppError::InvalidInput(
-        "Nous Portal sign-in required. Run `hermex auth add nous --type oauth`.".into(),
+        "Hermex Router is coming soon. Local Nous Portal support has been removed; connect to a remote Hermes instance that owns Nous Portal auth and models.".into(),
     ))
 }
 

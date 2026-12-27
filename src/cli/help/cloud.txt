@@ -2,7 +2,7 @@ usage: hermes cloud [-h] {list,transfer,undo} ...
 
 List your Hermes Cloud agents, copy this computer's agents into one (beside
 the agents already there, or into a new one created for them), and undo that.
-Uses this install's Nous sign-in (hermes auth add nous).
+Hermex Cloud is coming soon; local Nous Portal sign-in is removed.
 
 positional arguments:
   {list,transfer,undo}

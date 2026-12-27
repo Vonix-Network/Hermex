@@ -188,10 +188,10 @@
         return await call('hermes:app:version');
       } catch {
         return {
-          version: '1.1.0',
-          appVersion: '1.1.0',
-          clientVersion: '1.1.0',
-          backendVersion: '1.1.0',
+          version: '1.1.1',
+          appVersion: '1.1.1',
+          clientVersion: '1.1.1',
+          backendVersion: '1.1.1',
           branding: 'Hermex by Zeryn Agents',
           channel: 'stable',
           electronVersion: '',
@@ -400,6 +400,34 @@
     const connectionId =
       typeof (request && request.connectionId) === 'string' ? request.connectionId.trim() : '';
     if (connectionId && connectionId !== 'local') {
+      const pathOnly = path.split('?')[0];
+      // Hermex: never ask a connected remote Hermes backend for its official Hermes update state
+      // (that pulls official Hermes releases/notifications). Backend updates are managed by
+      // Hermex Desktop releases instead.
+      if (pathOnly === '/api/hermes/update/check') {
+        return {
+          install_method: 'standalone',
+          current_version: '',
+          version: '',
+          latest_version: '',
+          behind: 0,
+          update_available: false,
+          applyable: false,
+          can_apply: false,
+          channel_selectable: false,
+          channel: 'stable',
+          update_command: null,
+          message: 'Official Hermes backend update checks are disabled in Hermex; update Hermex Desktop instead.',
+          commits_behind: 0,
+          commits: [],
+        };
+      }
+      if (pathOnly === '/api/hermes/update/active-work') {
+        return { active_work: [], count: 0 };
+      }
+      if (pathOnly === '/api/hermes/update' || pathOnly.startsWith('/api/hermes/update/')) {
+        throw new Error('Official Hermes backend updates are disabled in Hermex; update Hermex Desktop instead.');
+      }
       const entry = registryEntryFor(connectionId);
       if (entry && entry.kind === 'ssh') {
         const remoteStarted = Date.now();
@@ -1020,42 +1048,50 @@
     takeCrashRecoveryNotices: safeArray,
     launchId: 'hermex-desktop-local',
     userDevice: (() => {
-      const agents = {};
-      const descriptor = () => {
+      const fallbackDescriptor = () => {
         const ua = (typeof navigator !== 'undefined' && (navigator.userAgent || navigator.platform)) || '';
         const os = /Win/i.test(ua) ? 'windows' : /Mac/i.test(ua) ? 'macos' : 'linux';
         return {
-          device_id: 'hermex-desktop-local',
-          os,
-          os_version: '',
-          arch: '',
-          hostname: '',
-          username: '',
-          home: '',
-          shell: '',
-          shell_available: false,
-          cwd: '',
-          temp_dir: '',
-          computer_use: false
+          device_id: 'hermex-desktop-local', os, os_version: '', arch: '', hostname: '', username: '',
+          home: '', shell: '', shell_available: false, cwd: '', temp_dir: '', computer_use: false
         };
       };
-      const snapshot = () => ({ descriptor: descriptor(), agents: { ...agents } });
-      const unavailable = async () => ({ ok: false, message: 'Execution on this computer is not available in Hermex Desktop.' });
+      const fallbackState = { defaultMode: 'unset', agents: {}, descriptor: fallbackDescriptor() };
+      const bridgeCall = async (channel, payload) => {
+        let result = null;
+        try {
+          result = await call(channel, payload || {});
+        } catch (error) {
+          const message = String((error && (error.message || error)) || 'user-device bridge unavailable');
+          if (channel === 'hermes:user-device:state') return fallbackState;
+          if (channel === 'hermes:user-device:set-mode' || channel === 'hermes:user-device:forget-agent') return fallbackState;
+          return { ok: false, code: 4400, message };
+        }
+        if (result === null || result === undefined) {
+          if (channel === 'hermes:user-device:state') return fallbackState;
+          if (channel === 'hermes:user-device:set-mode' || channel === 'hermes:user-device:forget-agent') return fallbackState;
+          return { ok: false, code: 4400, message: 'user-device bridge returned no result' };
+        }
+        return result;
+      };
       return {
-        state: async () => snapshot(),
-        setMode: async (agent, mode) => {
-          if (agent && agent.profile) agents[JSON.stringify([agent.connectionId || 'local', agent.profile])] = mode;
-          return snapshot();
-        },
-        forgetAgent: async agent => {
-          if (agent && agent.profile) delete agents[JSON.stringify([agent.connectionId || 'local', agent.profile])];
-          return snapshot();
-        },
-        authorize: unavailable,
-        exec: unavailable,
-        cancel: unavailable,
-        release: unavailable,
-        onChanged: () => () => undefined
+        state: () => bridgeCall('hermes:user-device:state', {}),
+        setMode: (agent, mode, displayedTarget) => bridgeCall('hermes:user-device:set-mode', { agent, mode, displayedTarget }),
+        forgetAgent: (agent, renamedTo) => bridgeCall('hermes:user-device:forget-agent', { agent, renamedTo }),
+        authorize: (params, agent, consented) => bridgeCall('hermes:user-device:authorize', { params, agent, consented: Boolean(consented) }),
+        exec: (params, agent) => bridgeCall('hermes:user-device:exec', { params, agent }),
+        cancel: (params, agent) => bridgeCall('hermes:user-device:cancel', { params, agent }),
+        release: (params, agent) => bridgeCall('hermes:user-device:release', { params, agent }),
+        onChanged: callback => {
+          // Settings are read on demand; broadcast on a light poll so a second window/setting change is seen.
+          const timer = setInterval(() => {
+            bridgeCall('hermes:user-device:state', {}).then(state => {
+              try { callback(state); } catch {}
+            });
+          }, 5000);
+          if (timer && typeof timer.unref === 'function') timer.unref();
+          return () => clearInterval(timer);
+        }
       };
     })(),
     recycleBackend: async () => ({ ok: false }),

@@ -474,7 +474,8 @@ impl SessionUsageRoute {
                 && is_oauth_token(&self.credential);
         }
         if self.provider == "nous" {
-            return self.matches_portal(home);
+            // Local Nous Portal support is removed; never treat legacy credentials as a local route.
+            return false;
         }
         (self.provider == "openrouter" || self.provider == "openai-codex")
             && destination_bound(home, &self.provider, Some(&self.base_url), &self.credential)

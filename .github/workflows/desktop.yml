@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   renderer:
-    name: renderer (upstream v1.0.8 React UI)
+    name: renderer (upstream v1.1.1 React UI)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -34,9 +34,12 @@ jobs:
           path: repo
           persist-credentials: false
 
-      - name: Checkout upstream Hermes v1.0.8 (oracle)
+      - name: Checkout upstream Hermes v1.1.1 (oracle)
         run: |
-          git clone --depth 1 --branch v1.0.8 https://github.com/NousResearch/hermes-agent.git upstream
+          git clone --depth 1 --branch v1.1.1 https://github.com/NousResearch/hermes-agent.git upstream
+
+      - name: Apply renderer — Hermex source overlay (no official feeds, Hermex Router, model fallback/errors)
+        run: node repo/desktop/scripts/apply-renderer-patches.mjs "$GITHUB_WORKSPACE/upstream"
 
       - name: Patch renderer — Hermex/Hermes SSH target flavor toggle
         run: node repo/desktop/scripts/patch-renderer-ssh-flavor.mjs "$GITHUB_WORKSPACE/upstream"

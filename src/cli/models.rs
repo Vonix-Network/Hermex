@@ -384,7 +384,7 @@ pub fn clear_picker_cache(home: &ProfileHome) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(super) fn set_route(
+pub(crate) fn set_route(
     home: &ProfileHome,
     ignore_user_config: bool,
     route: &str,

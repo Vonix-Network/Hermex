@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **`v1.1.0-p6-rs` release published and verified on this Windows host**: tag `v1.1.0-p6-rs`
+  built `build-release` (Linux + Windows) and `desktop` (`attach-release` replaced
+  `hermex-windows-x64.zip` with the unified Tauri exe) green; published draft. The published
+  release zip (`sha256` verified) contains one 59,850,240-byte unified `hermex.exe` with no
+  separate desktop exe and no `WebView2Loader.dll` required (MSVC). Installed from the release
+  kit; CLI `P6OK`, desktop `P6UI` (~4s, `errors: []`). Reran `hermex update --yes`: downloaded and
+  SHA-256-verified the published archive, atomically replaced the binary (`.prev`, `update.log`),
+  stayed unified (size/hash unchanged), and post-update CLI `UPDATEDOK` (~4.1s) + desktop
+  `UPDATEDUI` (~4s) completed. Single-binary/installer/update parity row closed.
+- **Hermes upstream sync to v1.1.1 (`4f198968`)**: cloned and triaged the 275 commits since
+  v1.1.0; updated `parity/UPSTREAM-PIN.json`/matrix. Ported the new CLI surface: `hermex browser
+  profiles` with config-pinned browser/profile selection (`browser.real_profile_browser`,
+  `browser.real_profile_pin`, Local State profile names, last-used/in-use markers); captured
+  v1.1.1 `serve`, `resume`, and `browser` help fixtures via the frontdoor; removed the
+  v1.1.1-removed `secrets list` subcommand (unknown secret actions fail closed); aligned `serve`
+  default port to 9119. Remaining v1.1.1 commits are fixes/desktop-internal and media/delegation
+  behavior tracked by existing parity rows.
 - **Recorded CLI parity harness brand normalization (RB-02 ADR)**: `scripts/parity/diff-cli.py`
   now canonicalizes Hermex/Hermes product tokens, `.hermex`/`.hermes` paths, CRLF, and the stable
   `--version` header before comparing against oracle fixtures, and sets `HERMEX_HOME` alongside

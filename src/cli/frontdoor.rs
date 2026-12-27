@@ -89,6 +89,8 @@ fn command_help_raw(command: &str) -> Option<&'static str> {
         "profile" => include_str!("help/profile.txt"),
         "project" => include_str!("help/project.txt"),
         "proxy" => include_str!("help/proxy.txt"),
+        "resume" => include_str!("help/resume.txt"),
+        "serve" => include_str!("help/serve.txt"),
         "sessions" => include_str!("help/sessions.txt"),
         "setup" => include_str!("help/setup.txt"),
         "skills" => include_str!("help/skills.txt"),

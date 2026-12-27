@@ -84,9 +84,9 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 | Release workflow | PASS — build-release run `51446258913` (gate, Linux/Windows builds, `release`); desktop run `51446258808` (renderer v1.0.8, Tauri Windows, smoke, release attachment) PASS; windows-install-e2e run `51443803124` PASS |
 | Release assets | `hermes-agent-rs-linux-x64.tar.gz`, `hermex-windows-x64.zip`, `hermex-desktop-windows.zip` + `.sha256` each; all three SHA-256 files matched downloaded assets |
 | Release envelope | release binary measured in `parity/NON-FUNCTIONAL.json` (cap 24 MiB) |
-| Windows-host proof 2026-12-26 | `install.ps1` installed unified `hermex.exe` + `WebView2Loader.dll`; fresh profile Codex import + `FRESHOK` (~3.1s); installed desktop `FINALUI` (~4s, zero CDP errors); `hermex update --yes` atomic replacement verified; **published `v1.1.0-p4-rs` asset is pre-unification 27 MB CLI-only — publishing a new `v*-rs` release requires owner approval** |
+| Windows-host proof 2026-12-27 | Published `v1.1.0-p6-rs` unified Windows zip (59,850,240-byte `hermex.exe`, no WebView2Loader) installed from the release kit; CLI `P6OK`, desktop `P6UI` (~4s, zero errors); `hermex update --yes` stayed unified (same size/hash) and post-update CLI `UPDATEDOK` + desktop `UPDATEDUI` completed. Standing release approval recorded in `docs/RELEASE-READINESS.md` §C. |
 | Owner acceptance / release approval | **Standing approval granted** (Pargon, 26 Dec 2026 18:55 EST): builder may tag/publish new Hermex releases without asking; install released build on this Windows host and track upstream sync. Verbatim in `docs/RELEASE-READINESS.md` §C. |
-| Owner acceptance | NOT YET — final owner review and unified `v1.1.0-p5-rs` release publication in progress |
+| Owner acceptance | Published `v1.1.0-p6-rs` and installed/updated on this Windows host; upstream sync to Hermes v1.1.1 underway. |
 
 ## Open items
 

@@ -1,4 +1,4 @@
-usage: hermes browser [-h] {close-profile,export-signins} ...
+usage: hermes browser [-h] {close-profile,profiles,export-signins} ...
 
 Helpers for real-profile browsing (browser.use_real_profile). close-profile
 terminates the browser process tree holding your default profile so Hermes can
@@ -6,10 +6,12 @@ copy it — DESTRUCTIVE (unsaved tabs in that browser are lost). The agent runs
 this only after you approve closing the browser.
 
 positional arguments:
-  {close-profile,export-signins}
+  {close-profile,profiles,export-signins}
     close-profile       Close the browser locking your real profile (asks
                         nothing — run only with the user's explicit OK; loses
                         unsaved tabs)
+    profiles            List the browsers and profiles real-profile browsing
+                        can use
     export-signins      ==SUPPRESS==
 
 options:

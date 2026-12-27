@@ -153,7 +153,7 @@ fn stats(request: &Request) -> Response {
         let create_time = fs::metadata(format!("/proc/{pid}"))
             .ok()
             .and_then(|meta| meta.created().ok())
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
         let threads = fs::read_to_string(format!("/proc/{pid}/status"))

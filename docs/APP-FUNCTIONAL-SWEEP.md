@@ -148,6 +148,34 @@ and passing. Remote Hermes keeps its Nous account/models through the bridge unch
 - Tauri release builds (`cargo build --release --manifest-path desktop/tauri/Cargo.toml --features
   custom-protocol`) — exit 0 after user-device/remote fixes and after bridge version embed.
 
+## Published release and installed-binary verification
+
+- Tag `v1.1.1-rs` on commit `7fba9d2` (PR #33 + CI fixture fixes #34/#35); workflows
+  `build-release` (`52089245925`, gate + Linux + Windows) and `desktop` (`52089245861`, renderer +
+  Tauri + release attach) green.
+- Published release: `https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.1-rs`
+  (`2026-12-27T09:48:14Z`); assets `hermex-windows-x64.zip` 34,423,060 bytes SHA-256
+  `d0bd88e8254930361167e83ab14374a17386e0e435e376724d930b312b317264`,
+  `hermex-linux-x64.tar.gz` 24,467,675 bytes, `hermes-agent-rs-linux-x64.tar.gz`,
+  checksums + `SHA256SUMS`.
+- Installed via `%LOCALAPPDATA%\Programs\Hermex\hermex.exe update --yes`: SHA verified, atomic
+  replace 60,441,088 → 60,750,848 bytes (`hermex.exe.prev` kept). `hermex --version` →
+  `Hermex v1.1.1 (2026.9.24) · stable · upstream Hermes Agent 064c0c9df2d1`.
+- Installed binary live desktop (`HERMEX_HOME=%TEMP%\hermex-desktop-home`, CDP 9442): footer
+  `client v1.1.1-rs / backend v1.1.1`; `/api/model/options?explicit_only=1&refresh=1` returned
+  `openai-codex` `[gpt-6-luna, gpt-5.6-luna]`, `models_error:null`; OAuth ids
+  `["hermex-router","openai-codex","qwen-oauth","minimax-oauth","xai-oauth","anthropic","claude-code"]`;
+  `/api/portal` `coming_soon:true, provider:"hermex-router", portal_url:null`. Remote Homelab
+  `murphy` via `device="user"` ran `echo HERMEX_INSTALLED_V111_OK` → chat showed
+  `Ran 1 command · 5.4s · Your computer · HERMEX_INSTALLED_V111_OK`, UI responsive, heartbeat
+  `healthy:true, reloads:0, stalls:0`.
+- CI gate fixes folded in before the successful tag: `cargo fmt --all`, recorded parity version
+  header `v1.1.1`, private 0700 temp dirs for the new Linux tests, 1.1.1 packaging/catalog
+  expectations, `supports_video` fixture for v1.1.1 native video, updated release-workflow
+  checksum assertion. Local reruns: `agent_media_v104` 15/15, `bundle_state_compat` 6/6,
+  `nous_removed` 5/5, `provider_catalog` 6/6, `windows_packaging` 10/10, `packaging` 6/6
+  (Linux CI), plus successful gate `cargo test --all-targets --locked --no-fail-fast --jobs 1`.
+
 ## Untested (Pargon account / decision only)
 
 - Live third-party OAuth sign-in/authorization for Qwen, MiniMax, xAI, Anthropic, Claude Code and

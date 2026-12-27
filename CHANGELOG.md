@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **`v1.1.1-rs` published and installed on this Windows host**: `build-release` (Windows gate/
+  Linux/Windows) and `desktop` workflows green; draft release
+  `https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.1-rs` published
+  `2026-12-27T09:48:14Z` with unified Windows zip
+  (`hermex-windows-x64.zip`, 34,423,060 bytes, SHA-256
+  `d0bd88e8254930361167e83ab14374a17386e0e435e376724d930b312b317264`), Linux tar.gz
+  (24,467,675 bytes), `.sha256` files and combined `SHA256SUMS`. Installed p9 binary ran
+  `hermex update --yes`: SHA-256 verified, exe replaced atomically 60,441,088 → 60,750,848 bytes
+  (p9 kept as `hermex.exe.prev`), `hermex --version` → `Hermex v1.1.1 (2026.9.24) · stable ·
+  upstream Hermes Agent 064c0c9df2d1`. Installed-binary live desktop (single instance, CDP 9442):
+  footer `client v1.1.1-rs / backend v1.1.1`; `/api/model/options?explicit_only=1&refresh=1` →
+  `openai-codex` `[gpt-6-luna, gpt-5.6-luna]` with `models_error:null`;
+  `/api/providers/oauth` → `["hermex-router","openai-codex","qwen-oauth","minimax-oauth",
+  "xai-oauth","anthropic","claude-code"]` (no Nous); `/api/portal` → Hermex Router coming soon,
+  no portal URL. Remote Homelab agent (`murphy`, `conn-2`) ran `device="user"` `echo
+  HERMEX_INSTALLED_V111_OK`: chat showed `Ran 1 command · 5.4s · Your computer ·
+  HERMEX_INSTALLED_V111_OK`, UI stayed responsive; heartbeat `healthy:true, reloads:0, stalls:0`.
+  Full sweep: `docs/APP-FUNCTIONAL-SWEEP.md`.
 - **Windows Smart App Control: Authenticode signing wired into the release pipeline +
   installer PATH/signature polish**: `hermex.exe` is unsigned, and Windows 11 Smart App
   Control blocks unsigned apps on stock machines (`An Application Control policy has

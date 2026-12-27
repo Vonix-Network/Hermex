@@ -217,6 +217,22 @@ function Set-UserPathRaw([string]$Value) {
     $key.Close()
 }
 
+# Tell Explorer / new terminals that the user environment changed, so a Start-menu
+# PowerShell or cmd picks up the PATH entry without a sign-out. Writing the registry
+# directly (to keep REG_EXPAND_SZ) does not broadcast WM_SETTINGCHANGE by itself.
+function Send-EnvironmentBroadcast {
+    try {
+        if (-not ("Hermex.Win32.NativeMethods" -as [type])) {
+            Add-Type -Namespace Hermex.Win32 -Name NativeMethods -MemberDefinition @'
+[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+'@ -ErrorAction Stop
+        }
+        $result = [IntPtr]::Zero
+        [void][Hermex.Win32.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [IntPtr]::Zero, "Environment", 2, 5000, [ref]$result)
+    } catch { }
+}
+
 $userPath = Get-UserPathRaw
 $entries = @()
 if (-not [string]::IsNullOrWhiteSpace($userPath)) {
@@ -237,6 +253,7 @@ foreach ($entry in $entries) {
 if (-not $onPath) {
     $entries += $InstallDir
     Set-UserPathRaw ($entries -join ';')
+    Send-EnvironmentBroadcast
     Write-Host "Added $InstallDir to the user PATH (open a new shell to pick it up)."
 }
 
@@ -378,6 +395,24 @@ if ($Tray) {
     $shortcut.Description = "Hermex tray menu"
     $shortcut.Save()
     Write-Host "Created tray autostart shortcut $TrayStartupShortcut"
+}
+
+# Best effort: clear Mark-of-the-Web on files copied from a browser-downloaded kit
+# (no-op when there is no Zone.Identifier stream; does not affect Smart App Control,
+# which keys off the Authenticode signature, not MOTW).
+Get-ChildItem -LiteralPath $InstallDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+    try { Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue } catch { }
+}
+
+try {
+    $sig = Get-AuthenticodeSignature -LiteralPath $TargetExe
+    if ($sig.Status -eq "Valid" -and $sig.SignerCertificate) {
+        Write-Host "Signature: valid — $($sig.SignerCertificate.Subject)"
+    } else {
+        Write-Warning "hermex.exe is not Authenticode-signed ($($sig.Status)). Windows 11 Smart App Control on stock machines blocks unsigned apps; see docs/CODE-SIGNING.md."
+    }
+} catch {
+    Write-Warning "Could not read the Authenticode signature of ${TargetExe}: $($_.Exception.Message)"
 }
 
 Write-Host "Run '$TargetExe --version' to verify. Profile home: $ProfileDir"

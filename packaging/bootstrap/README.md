@@ -28,6 +28,11 @@ Both bootstraps do the same thing:
 3. Unpack the archive and run the installer script bundled **with that release**
    (`install.ps1` / `packaging/linux/install.sh`), so the install logic and the
    archive layout can never drift apart.
+   On Windows the bundled `install.ps1` is read from the extracted kit and run as an
+   **in-memory scriptblock** (the same mechanism as `irm … | iex`) — never invoked as
+   a `.ps1` file, so a stock `Restricted` execution policy needs no change.
+   `$PSScriptRoot` is injected right after its `param()` block pointing at the
+   extracted kit directory so helper files (skills, tray script, uninstall, …) resolve.
 4. Keep the existing install locations: `%LOCALAPPDATA%\Programs\Hermex` +
    `%USERPROFILE%\.hermex` on Windows, `~/.local/bin/hermex` +
    `~/.local/lib/hermex` + `~/.hermex` on Linux — an existing `~/.hermes` is

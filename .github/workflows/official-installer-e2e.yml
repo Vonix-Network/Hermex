@@ -38,14 +38,27 @@ jobs:
     env:
       HERMEX_INSTALLER_URL: ${{ inputs.windows_installer_url || 'https://hermex.vonix.network/installer' }}
     steps:
-      - name: Install with the official one-liner (irm ... | iex)
+      - name: Install with the official one-liner (irm ... | iex) under stock policy
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           Write-Host "PowerShell: $($PSVersionTable.PSVersion)"
+          # Emulate a stock Windows client: Process scope Restricted (the machine's
+          # default on Windows 10/11) so any invocation of a .ps1 file on disk is blocked.
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Restricted -Force
+          Get-ExecutionPolicy -List | Format-Table -AutoSize | Out-String | Write-Host
+          Write-Host "Effective policy: $(Get-ExecutionPolicy)"
+          $probe = Join-Path $env:TEMP 'hermex-policy-probe.ps1'
+          'Write-Output should-not-run' | Set-Content -LiteralPath $probe
+          $probeRan = $false
+          try { & $probe | ForEach-Object { $probeRan = $true } } catch { Write-Host "control: .ps1 file blocked -> $($_.Exception.Message)" }
+          Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+          if ($probeRan) { throw 'control failed: a .ps1 file on disk was not blocked under Process=Restricted' }
+          Write-Host 'control: invoking a .ps1 file on disk was blocked as expected'
           Write-Host "Running: irm $env:HERMEX_INSTALLER_URL | iex"
           if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.hermes')) { throw 'unexpected .hermes before install' }
           irm $env:HERMEX_INSTALLER_URL | iex
+          Write-Host "effective policy after install: $(Get-ExecutionPolicy)"
 
       - name: Verify installed Hermex
         shell: powershell

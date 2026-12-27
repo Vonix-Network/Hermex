@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`v1.1.0-p9-rs` published and installed on this Windows host**: `build-release` (gate/Windows/
+  Linux) and `desktop` workflows green; release published `2026-12-27T02:58:35Z` with unified
+  Windows zip (34.2 MB). Installed p7 binary ran `hermex update --yes`: SHA-256
+  `1d6cbed59fa9ed172f9917d9b89b4176d0f94170e3063a7b9afe64eb39fd13cb` verified, exe atomically
+  replaced 60,175,872 → 60,441,088 bytes (prev p7 kept), `update.log` `02:58:52Z`. Installed p9
+  desktop verified against Homelab Laptop: Agents page lists remote `default` + `murphy`, Test
+  `ok:true, gatewayOnline:true` in 997ms (Hermes Agent v1.1.1), remote WS `gateway.ready`, no
+  bridge diagnostic, normal close left remote owned serves at 0.
 - **Remote machines now report real gateway online state (Homelab Laptop fix)**:
   `POST /api/gateway-connections/{id}/test` no longer returns an unconditional 502 for every
   non-local connection. It now probes: local returns the app version; remote/cloud calls

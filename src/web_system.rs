@@ -1002,7 +1002,7 @@ fn gateway_connection_test(request: &Request, home: &ProfileHome, id: &str) -> R
                     &json!({
                         "detail": {
                             "message": format!(
-                                "SSH host is reachable, but the Hermes gateway is offline (state: {state})."
+                                "SSH host is reachable, but the gateway is offline (state: {state})."
                             ),
                             "kind": "gateway-offline",
                         }

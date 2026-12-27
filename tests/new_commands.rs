@@ -283,7 +283,16 @@ fn proxy_refuses_local_nous_and_lists_only_xai() {
         "{\"providers\":{\"nous\":{\"access_token\":\"nous-real-token\",\"inference_base_url\":\"http://127.0.0.1:1/v1\"}}}",
     )
     .unwrap();
-    let output = home.run(&["proxy", "start", "--provider", "nous", "--host", "127.0.0.1", "--port", "0"]);
+    let output = home.run(&[
+        "proxy",
+        "start",
+        "--provider",
+        "nous",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+    ]);
     assert!(!output.status.success(), "local Nous proxy must not start");
     let text = format!(
         "{}{}",

@@ -2128,12 +2128,7 @@ impl ProviderFamily {
     pub fn is_oauth(self) -> bool {
         matches!(
             self,
-            Self::Codex
-                | Self::Xai
-                | Self::Qwen
-                | Self::Minimax
-                | Self::OpenRouter
-                | Self::Copilot
+            Self::Codex | Self::Xai | Self::Qwen | Self::Minimax | Self::OpenRouter | Self::Copilot
         )
     }
 

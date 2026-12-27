@@ -102,22 +102,8 @@ pub fn default_base_url(provider: &str) -> Option<String> {
 
 /// Validate a route that the runtime (not the deterministic fixture registry)
 /// will serve. Hosted routes must be `https://`; plain `http://` stays loopback.
-pub fn validate_route(route: &ProviderRoute) -> Result<(), AppError> {
-    if let Some(message) = removed_provider_message(&route.provider) {
-        return Err(AppError::Provider(message.to_owned()));
-    }
-    if !supports(&route.provider) {
-        return Err(AppError::Provider(format!(
-            "unsupported provider {:?}",
-            canonical_provider(&route.provider)
-        )));
-    }
-    if route.model.trim().is_empty() {
-        return Err(AppError::Provider(
-            "provider route requires a non-empty model".into(),
-        ));
-    }
-    let Some(base_url) = route.base_url.as_deref() else {
+fn validate_base_url(base_url: Option<&str>) -> Result<(), AppError> {
+    let Some(base_url) = base_url else {
         return Ok(());
     };
     let trimmed = base_url.trim();
@@ -160,6 +146,48 @@ pub fn validate_route(route: &ProviderRoute) -> Result<(), AppError> {
     Err(AppError::Provider(
         "provider base URL must start with http:// or https://".into(),
     ))
+}
+
+pub fn validate_route(route: &ProviderRoute) -> Result<(), AppError> {
+    if let Some(message) = removed_provider_message(&route.provider) {
+        return Err(AppError::Provider(message.to_owned()));
+    }
+    if !supports(&route.provider) {
+        return Err(AppError::Provider(format!(
+            "unsupported provider {:?}",
+            canonical_provider(&route.provider)
+        )));
+    }
+    if route.model.trim().is_empty() {
+        return Err(AppError::Provider(
+            "provider route requires a non-empty model".into(),
+        ));
+    }
+    validate_base_url(route.base_url.as_deref())
+}
+
+/// Validate a named custom endpoint (`providers.<id>` in config.yaml or legacy sidecar). Its
+/// provider id is intentionally not in the hosted catalog.
+pub fn validate_custom_endpoint_route(route: &ProviderRoute) -> Result<(), AppError> {
+    if let Some(message) = removed_provider_message(&route.provider) {
+        return Err(AppError::Provider(message.to_owned()));
+    }
+    if route.model.trim().is_empty() {
+        return Err(AppError::Provider(
+            "provider route requires a non-empty model".into(),
+        ));
+    }
+    let Some(base_url) = route
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Err(AppError::Provider(
+            "custom provider requires a base URL".into(),
+        ));
+    };
+    validate_base_url(Some(base_url))
 }
 
 /// Profile `.env` values layered over the process environment.
@@ -223,9 +251,106 @@ fn read_stored_secret(home: &ProfileHome, provider: &str) -> Option<String> {
     None
 }
 
+fn custom_secret_from_entry(entry: &serde_json::Value, env: &MapEnvironment) -> Option<String> {
+    let id = entry
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if let Some(key_env) = entry
+        .get("key_env")
+        .or_else(|| entry.get("api_key_env"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if let Some(value) = env.get(key_env) {
+            if !value.trim().is_empty() {
+                return Some(value.trim().to_owned());
+            }
+        }
+    }
+    if let Some(value) = entry
+        .get("api_key")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(value.to_owned());
+    }
+    if !id.is_empty() {
+        let fallback = crate::custom_endpoints::default_key_env(id);
+        if let Some(value) = env.get(&fallback) {
+            if !value.trim().is_empty() {
+                return Some(value.trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn custom_headers_from_entry(entry: &serde_json::Value) -> Vec<(String, String)> {
+    entry
+        .get("extra_headers")
+        .and_then(serde_json::Value::as_object)
+        .map(|headers| {
+            headers
+                .iter()
+                .filter_map(|(name, value)| {
+                    value.as_str().map(|value| (name.clone(), value.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Named custom endpoint entry from the profile config / legacy sidecar.
+pub fn custom_provider_entry(home: &ProfileHome, provider: &str) -> Option<serde_json::Value> {
+    crate::custom_endpoints::provider_entry(home, provider)
+}
+
+/// Base URL for a route, covering named custom providers and the bare `custom` provider.
+pub fn configured_provider_base_url(home: &ProfileHome, provider: &str) -> Option<String> {
+    if let Some(entry) = custom_provider_entry(home, provider) {
+        if let Some(url) = entry
+            .get("base_url")
+            .and_then(serde_json::Value::as_str)
+            .filter(|url| !url.trim().is_empty())
+        {
+            return Some(url.trim().to_owned());
+        }
+    }
+    let canonical = canonical_provider(provider);
+    if canonical == "custom" {
+        if let Some(config_value) = model_config(home) {
+            if let Some(configured) = config_model_field(&config_value, "provider") {
+                if canonical_provider(&configured) == "custom" {
+                    if let Some(url) = config_model_field(&config_value, "base_url") {
+                        if let Some(entry) =
+                            crate::custom_endpoints::provider_entry_by_base_url(home, &url)
+                        {
+                            return entry
+                                .get("base_url")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                                .or(Some(url));
+                        }
+                        return Some(url);
+                    }
+                }
+            }
+        }
+    }
+    default_base_url(&canonical)
+}
+
 fn resolve_api_key(home: &ProfileHome, provider: &str, env: &MapEnvironment) -> Option<String> {
     let canonical = canonical_provider(provider);
     let entry = catalog::find(&canonical);
+    if let Some(custom) = custom_provider_entry(home, &canonical) {
+        if let Some(key) = custom_secret_from_entry(&custom, env) {
+            return Some(key);
+        }
+    }
     // Deployment-specific endpoint override.
     if canonical == "azure-foundry" {
         if let Some(value) = env.get("AZURE_FOUNDRY_API_KEY") {
@@ -258,6 +383,13 @@ fn resolve_api_key(home: &ProfileHome, provider: &str, env: &MapEnvironment) -> 
         let configured_provider =
             config_model_field(&config_value, "provider").map(|value| canonical_provider(&value));
         if configured_provider.as_deref() == Some(canonical.as_str()) {
+            if let Some(key_env) = config_model_field(&config_value, "key_env") {
+                if let Some(value) = env.get(&key_env) {
+                    if !value.trim().is_empty() {
+                        return Some(value.trim().to_owned());
+                    }
+                }
+            }
             if let Some(value) = config_model_field(&config_value, "api_key") {
                 return Some(value);
             }
@@ -335,6 +467,16 @@ pub fn resolve_auth(
         return Ok((api_key, extra));
     }
     let env = profile_environment(home);
+    let custom_entry = if canonical == "custom" {
+        crate::custom_endpoints::provider_entry_by_base_url(home, base_url)
+    } else {
+        custom_provider_entry(home, &canonical)
+    };
+    if let Some(entry) = custom_entry {
+        let key = custom_secret_from_entry(&entry, &env)
+            .or_else(|| resolve_api_key(home, &canonical, &env));
+        return Ok((key, custom_headers_from_entry(&entry)));
+    }
     let key = resolve_api_key(home, &canonical, &env);
     Ok((key, Vec::new()))
 }
@@ -388,6 +530,17 @@ fn provider_mode(provider: &str, config: Option<&serde_yaml::Value>) -> String {
                 return mode;
             }
         }
+        if let Some(entry) = crate::custom_endpoints::provider_entry_from_config(config, &canonical)
+        {
+            if let Some(mode) = entry
+                .get("api_mode")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|mode| !mode.is_empty())
+            {
+                return mode.to_owned();
+            }
+        }
     }
     api_mode_name(provider)
 }
@@ -411,6 +564,16 @@ fn resolve_base_url(home: &ProfileHome, route: &ProviderRoute) -> Option<String>
             }
         }
     }
+    if let Some(entry) = custom_provider_entry(home, &canonical) {
+        if let Some(url) = entry
+            .get("base_url")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            return Some(url.to_owned());
+        }
+    }
     default_base_url(&canonical)
 }
 
@@ -427,17 +590,52 @@ pub fn build_provider(
     if canonical == "mock" {
         return Ok(Box::new(super::MockProvider));
     }
-    if !supports(&canonical) {
+    let config_value = model_config(home);
+    let route_base_url = route
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            config_value
+                .as_ref()
+                .filter(|config| {
+                    config_model_field(config, "provider")
+                        .map(|provider| canonical_provider(&provider) == canonical)
+                        .unwrap_or(false)
+                })
+                .and_then(|config| config_model_field(config, "base_url"))
+        });
+    let named_custom = if canonical == "custom" {
+        route_base_url
+            .as_deref()
+            .and_then(|url| crate::custom_endpoints::provider_entry_by_base_url(home, url))
+    } else {
+        custom_provider_entry(home, &canonical)
+    };
+    let is_custom_endpoint = canonical == "custom" || named_custom.is_some();
+    if !supports(&canonical) && !is_custom_endpoint {
         return Err(AppError::Provider(format!(
             "unsupported provider {:?}",
             canonical
         )));
     }
-    let config_value = model_config(home);
-    let mode_name = provider_mode(&canonical, config_value.as_ref());
+    let mode_name = provider_mode(&canonical, config_value.as_ref()).to_owned();
+    let mode_name =
+        if mode_name.is_empty() || (canonical == "custom" && mode_name == "chat_completions") {
+            named_custom
+                .as_ref()
+                .and_then(|entry| entry.get("api_mode").and_then(serde_json::Value::as_str))
+                .map(str::trim)
+                .filter(|mode| !mode.is_empty())
+                .map(str::to_owned)
+                .unwrap_or(mode_name)
+        } else {
+            mode_name
+        };
     let base_url = resolve_base_url(home, route);
     let api_mode = ApiMode::from_str(&mode_name).unwrap_or(ApiMode::OpenAiChat);
-    let is_custom_endpoint = canonical == "custom";
     if is_custom_endpoint && route.base_url.is_none() && base_url.is_none() {
         return Err(AppError::Provider(
             "custom provider requires a base URL".into(),
@@ -456,13 +654,13 @@ pub fn build_provider(
     let loopback_http = base_url.starts_with("http://127.0.0.1")
         || base_url.starts_with("http://localhost")
         || base_url.starts_with("http://[::1]");
-    let needs_key = canonical != "custom"
+    let needs_key = !is_custom_endpoint
         && !matches!(api_mode, ApiMode::Ollama)
         && !matches!(auth_type, "none" | "aws_sdk" | "vertex")
         && !loopback_http;
     let (api_key, extra_headers) = if canonical == CODEX_PROVIDER
         || needs_key
-        || canonical == "custom"
+        || is_custom_endpoint
         || canonical == "azure-foundry"
         || matches!(auth_type, "aws_sdk" | "vertex")
     {
@@ -574,6 +772,31 @@ pub fn build_gateway_provider(
 pub fn configured_route(config_value: &serde_yaml::Value) -> Option<ProviderRoute> {
     let provider = config_model_field(config_value, "provider")?;
     let canonical = canonical_provider(&provider);
+    if let Some(custom) =
+        crate::custom_endpoints::provider_entry_from_config(config_value, &canonical)
+    {
+        let model = config_model_field(config_value, "default")
+            .or_else(|| config_model_field(config_value, "model"))
+            .or_else(|| {
+                custom
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })?;
+        let base_url = config_model_field(config_value, "base_url")
+            .or_else(|| {
+                custom
+                    .get("base_url")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .filter(|url| !url.trim().is_empty());
+        return Some(ProviderRoute {
+            provider: canonical,
+            model,
+            base_url,
+        });
+    }
     let entry = catalog::find(&canonical)?;
     let model = config_model_field(config_value, "default")
         .or_else(|| config_model_field(config_value, "model"))

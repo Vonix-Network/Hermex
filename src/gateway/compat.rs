@@ -97,6 +97,7 @@ pub(crate) fn is_compat_method(method: &str) -> bool {
             | "session.context_breakdown"
             | "session.control.read"
             | "session.model"
+            | "session.mutate"
             | "session.rewind"
             | "session.updated"
             | "shared_metrics.desktop_connections"
@@ -285,6 +286,7 @@ pub(crate) fn dispatch(
         "session.context_breakdown" => session_context_breakdown(state, &id, &params),
         "session.control.read" => session_control_read(state, &id, &params),
         "session.model" => session_model(state, &id, &params),
+        "session.mutate" => session_mutate(state, &id, &params),
         "session.rewind" => session_rewind(state, &id, &params),
         "session.updated" => session_updated(state, &id, &params),
         "shared_metrics.desktop_connections" => Ok(json!({"recorded": false})),
@@ -4307,6 +4309,262 @@ fn session_model(
         "operation": "model",
         "status": "applied",
     }))
+}
+
+fn session_mutation_unsupported(id: &JsonRpcId, operation: &str) -> JsonRpcResponse {
+    let message = format!("session mutation {operation:?} is not supported in this build");
+    error_response(
+        id.clone(),
+        -32601,
+        &message,
+        Some(json!({"reason": "unsupported_operation", "operation": operation})),
+    )
+}
+
+fn emit_session_info_event(guard: &mut GatewayState, session_id: &str) {
+    let info = guard
+        .sessions
+        .get(session_id)
+        .map(|session| guard.session_info_result(session))
+        .and_then(|info| serde_json::to_value(info).ok());
+    if let Some(info) = info {
+        guard.emit_session_event(session_id, "session.info", info, None);
+    }
+}
+
+/// Canonical `session.mutate` authority operations the desktop's wire adapter emits for model
+/// picks, reasoning changes, renames, archiving and workspace moves. Previously every canonical
+/// mutation returned `unsupported_host`, so switching to a newly added custom provider failed on
+/// the composer even though the endpoint was saved.
+fn session_mutate(
+    state: &Arc<Mutex<GatewayState>>,
+    id: &JsonRpcId,
+    params: &Map<String, Value>,
+) -> GapResult {
+    let operation = str_field(params, "operation").trim().to_ascii_lowercase();
+    if operation.is_empty() {
+        return Err(error_response(
+            id.clone(),
+            -32602,
+            "invalid params",
+            Some(json!({"reason": "invalid_params", "details": "operation is required"})),
+        ));
+    }
+    let session_id = params
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let payload = params
+        .get("payload")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut guard = lock_state(state, id)?;
+    let home = profile_home_from_config(&guard.config);
+    let mut receipt = Map::new();
+    if let Some(session_id) = &session_id {
+        receipt.insert("session_id".into(), json!(session_id));
+    }
+    receipt.insert("operation".into(), json!(operation));
+    match operation.as_str() {
+        "model" => {
+            let model = payload
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| dom_err(id.clone(), 4002, "model value required"))?;
+            let mut provider = payload
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    session_id
+                        .as_deref()
+                        .and_then(|sid| guard.sessions.get(sid))
+                        .and_then(|session| session.provider.clone())
+                })
+                .or_else(|| guard.provider_slug_for_profile())
+                .unwrap_or_default();
+            if let Some(rest) = provider.strip_prefix("custom:") {
+                provider = rest.to_owned();
+            }
+            let provider = crate::provider::runtime::canonical_provider(&provider);
+            if provider.is_empty() {
+                return Err(dom_err(
+                    id.clone(),
+                    4002,
+                    "model value must name a provider",
+                ));
+            }
+            crate::cli::models::set_route(&home, false, &format!("{provider}/{model}"))
+                .map_err(|error| dom_err(id.clone(), 4002, error.to_string()))?;
+            if let Some(provider_config) =
+                super::gateway_provider_config_for_route(&home, &provider, &model)
+            {
+                guard.config.provider = Some(provider_config);
+            } else if let Some(provider_config) = super::gateway_provider_config_for_home(&home) {
+                guard.config.provider = Some(provider_config);
+            }
+            let mut revision = 0u64;
+            let mut execution_generation = 0u64;
+            if let Some(session_id) = &session_id {
+                if let Some(session) = guard.sessions.get_mut(session_id) {
+                    session.model = Some(model.clone());
+                    session.provider = Some(provider.clone());
+                    session.revision = session.revision.saturating_add(1);
+                    session.last_active_at = unix_timestamp();
+                    revision = session.revision;
+                    execution_generation = session.execution_generation;
+                }
+            }
+            receipt.insert("model".into(), json!(model));
+            receipt.insert("provider".into(), json!(provider));
+            receipt.insert("status".into(), json!("applied"));
+            receipt.insert("revision".into(), json!(revision));
+            receipt.insert("execution_generation".into(), json!(execution_generation));
+            if let Some(session_id) = &session_id {
+                if guard.sessions.contains_key(session_id) {
+                    emit_session_info_event(&mut guard, session_id);
+                }
+            }
+            Ok(Value::Object(receipt))
+        }
+        "reasoning" => {
+            let effort = payload
+                .get("effort")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| dom_err(id.clone(), 4002, "reasoning effort required"))?;
+            let valid = matches!(
+                effort.as_str(),
+                "none"
+                    | "false"
+                    | "disabled"
+                    | "minimal"
+                    | "low"
+                    | "medium"
+                    | "high"
+                    | "xhigh"
+                    | "max"
+                    | "ultra"
+                    | "persistent"
+            );
+            if !valid {
+                return Err(dom_err(
+                    id.clone(),
+                    4002,
+                    format!("unknown reasoning effort: {effort}"),
+                ));
+            }
+            write_config_value(
+                &home,
+                "agent.reasoning_effort",
+                &Value::String(effort.clone()),
+            );
+            let mut revision = 0u64;
+            let mut execution_generation = 0u64;
+            if let Some(session_id) = &session_id {
+                if let Some(session) = guard.sessions.get_mut(session_id) {
+                    session.revision = session.revision.saturating_add(1);
+                    revision = session.revision;
+                    execution_generation = session.execution_generation;
+                }
+            }
+            receipt.insert("effort".into(), json!(effort));
+            receipt.insert("status".into(), json!("applied"));
+            receipt.insert("revision".into(), json!(revision));
+            receipt.insert("execution_generation".into(), json!(execution_generation));
+            if let Some(session_id) = &session_id {
+                if guard.sessions.contains_key(session_id) {
+                    emit_session_info_event(&mut guard, session_id);
+                }
+            }
+            Ok(Value::Object(receipt))
+        }
+        "rename" => {
+            let title = payload
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let session_id = session_id
+                .as_deref()
+                .ok_or_else(|| dom_err(id.clone(), 4001, "not_found"))?;
+            let (revision, execution_generation) = {
+                let session = guard
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| dom_err(id.clone(), 4001, "not_found"))?;
+                session.title = title.clone();
+                session.revision = session.revision.saturating_add(1);
+                (session.revision, session.execution_generation)
+            };
+            emit_session_info_event(&mut guard, session_id);
+            receipt.insert("title".into(), json!(title));
+            receipt.insert("status".into(), json!("applied"));
+            receipt.insert("revision".into(), json!(revision));
+            receipt.insert("execution_generation".into(), json!(execution_generation));
+            Ok(Value::Object(receipt))
+        }
+        "archive" => {
+            let archived = payload
+                .get("archived")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let session_id = session_id
+                .as_deref()
+                .ok_or_else(|| dom_err(id.clone(), 4001, "not_found"))?;
+            let (revision, execution_generation) = {
+                let session = guard
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| dom_err(id.clone(), 4001, "not_found"))?;
+                session.archived = archived;
+                session.revision = session.revision.saturating_add(1);
+                (session.revision, session.execution_generation)
+            };
+            emit_session_info_event(&mut guard, session_id);
+            receipt.insert("archived".into(), json!(archived));
+            receipt.insert("status".into(), json!("applied"));
+            receipt.insert("revision".into(), json!(revision));
+            receipt.insert("execution_generation".into(), json!(execution_generation));
+            Ok(Value::Object(receipt))
+        }
+        "workspace" => {
+            let cwd = payload
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let session_id = session_id
+                .as_deref()
+                .ok_or_else(|| dom_err(id.clone(), 4001, "not_found"))?;
+            let (revision, execution_generation) = {
+                let session = guard
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| dom_err(id.clone(), 4001, "not_found"))?;
+                session.cwd = cwd.clone();
+                session.revision = session.revision.saturating_add(1);
+                (session.revision, session.execution_generation)
+            };
+            emit_session_info_event(&mut guard, session_id);
+            receipt.insert("cwd".into(), json!(cwd));
+            receipt.insert("status".into(), json!("applied"));
+            receipt.insert("revision".into(), json!(revision));
+            receipt.insert("execution_generation".into(), json!(execution_generation));
+            Ok(Value::Object(receipt))
+        }
+        _ => Err(session_mutation_unsupported(id, &operation)),
+    }
 }
 
 fn session_updated(

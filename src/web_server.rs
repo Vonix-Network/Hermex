@@ -1451,7 +1451,9 @@ fn profile_env_path(home: &std::path::Path) -> std::path::PathBuf {
     home.join(".env")
 }
 
-fn read_profile_env(home: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+pub(crate) fn read_profile_env(
+    home: &std::path::Path,
+) -> std::collections::BTreeMap<String, String> {
     let mut map = std::collections::BTreeMap::new();
     let Ok(text) = std::fs::read_to_string(profile_env_path(home)) else {
         return map;
@@ -1471,7 +1473,7 @@ fn read_profile_env(home: &std::path::Path) -> std::collections::BTreeMap<String
     map
 }
 
-fn write_profile_env(
+pub(crate) fn write_profile_env(
     home: &std::path::Path,
     map: &std::collections::BTreeMap<String, String>,
 ) -> Result<(), String> {
@@ -1889,8 +1891,103 @@ fn model_option_from_env(
             }));
         }
     }
+    // Saved custom endpoints (providers.<id> in config.yaml, plus legacy custom-endpoints.json
+    // entries awaiting migration) are first-class picker rows. Without these the endpoint saved in
+    // Settings vanished from the model picker and could not be selected after restart.
+    for endpoint in crate::custom_endpoints::list_endpoints(home) {
+        let Some(slug) = endpoint
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        if !seen.insert(slug.to_ascii_lowercase()) {
+            continue;
+        }
+        let mut models: Vec<String> = endpoint
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(default_model) = endpoint
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if !models.iter().any(|existing| existing == default_model) {
+                models.insert(0, default_model.to_owned());
+            }
+        }
+        let is_current = endpoint
+            .get("is_current")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if is_current {
+            if let Some(current) = current_model
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                if !models.iter().any(|existing| existing == current) {
+                    models.push(current.to_owned());
+                }
+            }
+        }
+        let name = endpoint
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&slug)
+            .to_owned();
+        let mut row = json!({
+            "slug": slug,
+            "name": name,
+            "models": models,
+            "total_models": models.len(),
+            "is_current": is_current,
+            "auth_type": "api_key",
+            "authenticated": true,
+            "source": "custom_endpoint",
+        });
+        if let Some(object) = row.as_object_mut() {
+            if let Some(key_env) = endpoint
+                .get("key_env")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+            {
+                object.insert("key_env".into(), json!(key_env));
+            }
+            if let Some(base_url) = endpoint
+                .get("base_url")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+            {
+                object.insert("base_url".into(), json!(base_url));
+            }
+        }
+        providers.push(row);
+    }
+    let current_covered_by_custom = current_provider == Some("custom")
+        && providers
+            .iter()
+            .any(|row| row.get("is_current").and_then(Value::as_bool) == Some(true));
     if let Some(provider) = current_provider {
-        if !provider.is_empty() && seen.insert(provider.to_owned()) {
+        if !current_covered_by_custom
+            && !provider.is_empty()
+            && seen.insert(provider.to_ascii_lowercase())
+        {
             let canonical = crate::provider::runtime::canonical_provider(provider);
             let model = current_model.unwrap_or("").to_owned();
             let mut models: Vec<String> = if model.is_empty() {
@@ -1955,7 +2052,6 @@ fn model_default_for_provider(slug: &str) -> &'static str {
 }
 
 fn model_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
-    use crate::config_store::{ConfigLayer, ConfigStore, OnReadError};
     let home = &state.config.profile;
     let route = configured_provider_route(home);
     let current_provider = route.as_ref().map(|route| route.provider.clone());
@@ -2001,48 +2097,18 @@ fn model_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
                 Ok(body) => body,
                 Err(response) => return response,
             };
-            let Some(provider) = body.get("provider").and_then(Value::as_str) else {
-                return Response::error(400, "provider is required");
-            };
-            if let Some(message) = crate::provider::runtime::removed_provider_message(provider) {
-                return Response::error(400, message);
+            let scope = body
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("main")
+                .trim()
+                .to_ascii_lowercase();
+            if scope != "main" {
+                return Response::error(400, "scope must be 'main' or 'auxiliary'");
             }
-            let Some(model) = body.get("model").and_then(Value::as_str) else {
-                return Response::error(400, "model is required");
-            };
-            let store = ConfigStore::for_home(home.home.clone());
-            let mut raw = match store.read(ConfigLayer::Raw, OnReadError::Empty, false, true) {
-                Ok(value) => value,
-                Err(error) => return Response::error(500, &error.to_string()),
-            };
-            if !matches!(raw, serde_yaml::Value::Mapping(_)) {
-                raw = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
-            }
-            let mut json_value = serde_json::to_value(&raw).unwrap_or_else(|_| json!({}));
-            let Some(root) = json_value.as_object_mut() else {
-                return Response::error(500, "config root is not an object");
-            };
-            let model_section = root.entry("model".to_owned()).or_insert_with(|| json!({}));
-            if !model_section.is_object() {
-                *model_section = json!({});
-            }
-            if let Some(section) = model_section.as_object_mut() {
-                section.insert("provider".to_owned(), json!(provider));
-                section.insert("default".to_owned(), json!(model));
-            }
-            let new_raw = match serde_yaml::to_value(&json_value) {
-                Ok(value) => value,
-                Err(error) => return Response::error(500, &error.to_string()),
-            };
-            match crate::config::atomic_write(&store.config_path(), &new_raw) {
-                Ok(()) => {
-                    store.invalidate();
-                    Response::json(
-                        200,
-                        &json!({"ok": true, "provider": provider, "model": model}),
-                    )
-                }
-                Err(error) => Response::error(500, &error.to_string()),
+            match crate::web_model::set_main_model(home, &body) {
+                Ok(value) => Response::json(200, &value),
+                Err((status, message)) => Response::error(status, &message),
             }
         }
         _ => Response::error(404, "not found"),
@@ -2065,102 +2131,7 @@ fn query_param(path: &str, key: &str) -> Option<String> {
     None
 }
 
-fn custom_endpoint_shape(endpoint: &Value, current: &Value) -> Value {
-    let mut object = match endpoint.as_object() {
-        Some(object) => object.clone(),
-        None => serde_json::Map::new(),
-    };
-    let id = object
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("custom")
-        .to_owned();
-    object.insert("id".to_owned(), json!(id));
-    object.entry("name".to_owned()).or_insert_with(|| json!(id));
-    object
-        .entry("base_url".to_owned())
-        .or_insert_with(|| json!(""));
-    object
-        .entry("model".to_owned())
-        .or_insert_with(|| json!(""));
-    let models = object
-        .get("models")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    object.insert("models".to_owned(), json!(models));
-    let details = object
-        .get("model_details")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    object.insert("model_details".to_owned(), json!(details));
-    object.insert("is_current".to_owned(), json!(false));
-    if let (Some(base_url), Some(model)) = (
-        object.get("base_url").and_then(Value::as_str),
-        object.get("model").and_then(Value::as_str),
-    ) {
-        let current_base = current
-            .get("base_url")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let current_model = current.get("model").and_then(Value::as_str).unwrap_or("");
-        let is_current = !base_url.is_empty() && base_url == current_base && model == current_model;
-        object.insert("is_current".to_owned(), json!(is_current));
-    }
-    Value::Object(object)
-}
-
-fn custom_endpoints_file(home: &ProfileHome) -> std::path::PathBuf {
-    home.home.join("custom-endpoints.json")
-}
-
-fn load_custom_endpoints(home: &ProfileHome) -> Vec<Value> {
-    std::fs::read_to_string(custom_endpoints_file(home))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.as_array().cloned())
-        .unwrap_or_default()
-}
-
-fn save_custom_endpoints(home: &ProfileHome, endpoints: &[Value]) -> Result<(), String> {
-    let path = custom_endpoints_file(home);
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(endpoints).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, &path).map_err(|error| error.to_string())
-}
-
-fn custom_endpoints_current(home: &ProfileHome) -> Value {
-    match configured_provider_route(home) {
-        Some(route) => json!({
-            "base_url": route.base_url.unwrap_or_default(),
-            "model": route.model,
-            "provider": route.provider,
-        }),
-        None => json!({"base_url": "", "model": "", "provider": ""}),
-    }
-}
-
-fn custom_endpoints_payload(home: &ProfileHome) -> Value {
-    let current = custom_endpoints_current(home);
-    let endpoints: Vec<Value> = load_custom_endpoints(home)
-        .iter()
-        .map(|endpoint| custom_endpoint_shape(endpoint, &current))
-        .collect();
-    json!({"current": current, "endpoints": endpoints})
-}
-
 fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Response {
-    use crate::config_store::{ConfigLayer, ConfigStore, OnReadError};
     let home = &state.config.profile;
     let path = request.path.as_str();
     let suffix = path
@@ -2180,6 +2151,12 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
             .unwrap_or("")
             .trim()
             .to_owned();
+        let api_mode = body
+            .get("api_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         if base_url.is_empty() {
             return Response::json(
                 200,
@@ -2190,6 +2167,7 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
                     "models": [],
                     "model_details": [],
                     "resolved_base_url": "",
+                    "transport_checked": api_mode,
                 }),
             );
         }
@@ -2203,6 +2181,7 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
                     "models": [],
                     "model_details": [],
                     "resolved_base_url": base_url,
+                    "transport_checked": api_mode,
                 }),
             );
         }
@@ -2211,7 +2190,20 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(str::to_owned);
+            .map(str::to_owned)
+            .or_else(|| {
+                // An edit may leave the key blank; reuse the saved endpoint's key for the probe.
+                let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+                crate::custom_endpoints::provider_entry(home, id)
+                    .and_then(|entry| {
+                        let env_name = entry
+                            .get("key_env")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)?;
+                        read_profile_env(&home.home).get(&env_name).cloned()
+                    })
+                    .or_else(|| entry_api_key_fallback(home, &body))
+            });
         let trimmed = base_url.trim_end_matches('/').to_owned();
         let candidates = if trimmed.ends_with("/v1") {
             vec![format!("{trimmed}/models")]
@@ -2267,6 +2259,7 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
                             "models": models,
                             "model_details": details,
                             "resolved_base_url": trimmed,
+                            "transport_checked": if api_mode.is_empty() { "chat_completions" } else { api_mode.as_str() },
                         }),
                     );
                 }
@@ -2287,55 +2280,21 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
                 "models": [],
                 "model_details": [],
                 "resolved_base_url": trimmed,
+                "transport_checked": if api_mode.is_empty() { "chat_completions" } else { api_mode.as_str() },
             }),
         );
     }
     if suffix.is_empty() || suffix == "/" {
         match request.method.as_str() {
-            "GET" | "HEAD" => Response::json(200, &custom_endpoints_payload(home)),
+            "GET" | "HEAD" => Response::json(200, &crate::custom_endpoints::snapshot(home)),
             "POST" | "PUT" => {
                 let body = match oauth_json_body(request) {
                     Ok(body) => body,
                     Err(response) => return response,
                 };
-                let mut endpoints = load_custom_endpoints(home);
-                let id = body
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.trim().is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("custom-{}", endpoints.len() + 1));
-                let mut endpoint = match body.as_object() {
-                    Some(object) => object.clone(),
-                    None => return Response::error(400, "endpoint object is required"),
-                };
-                endpoint.insert("id".to_owned(), json!(id));
-                if let Some(api_key) = endpoint.remove("api_key") {
-                    if let Some(key) = api_key.as_str().filter(|key| !key.trim().is_empty()) {
-                        if let Ok(profile) = crate::home::ProfileHome::resolve(None) {
-                            let _ = profile;
-                        }
-                        let env_key = format!(
-                            "CUSTOM_ENDPOINT_{}_API_KEY",
-                            id.replace('-', "_").to_uppercase()
-                        );
-                        let mut env_map = read_profile_env(&home.home);
-                        env_map.insert(env_key, key.to_owned());
-                        let _ = write_profile_env(&home.home, &env_map);
-                    }
-                }
-                let endpoint = Value::Object(endpoint);
-                if let Some(existing) = endpoints
-                    .iter_mut()
-                    .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                {
-                    *existing = endpoint;
-                } else {
-                    endpoints.push(endpoint);
-                }
-                match save_custom_endpoints(home, &endpoints) {
-                    Ok(()) => Response::json(200, &custom_endpoints_payload(home)),
-                    Err(error) => Response::error(500, &error),
+                match crate::custom_endpoints::save_endpoint(home, &body) {
+                    Ok(payload) => Response::json(200, &payload),
+                    Err(error) => Response::error(400, &error),
                 }
             }
             _ => method_not_allowed(&request.method, "GET, POST, PUT"),
@@ -2345,67 +2304,30 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
             Some((id, action)) => (id, Some(action)),
             None => (rest, None),
         };
-        let id = id.to_owned();
         match (request.method.as_str(), action) {
-            ("DELETE", None) => {
-                let mut endpoints = load_custom_endpoints(home);
-                endpoints
-                    .retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
-                match save_custom_endpoints(home, &endpoints) {
-                    Ok(()) => Response::json(200, &custom_endpoints_payload(home)),
-                    Err(error) => Response::error(500, &error),
+            ("DELETE", None) => match crate::custom_endpoints::delete_endpoint(home, id) {
+                Ok(()) => {
+                    let mut payload = crate::custom_endpoints::snapshot(home);
+                    if let Some(object) = payload.as_object_mut() {
+                        object.insert("ok".into(), json!(true));
+                    }
+                    Response::json(200, &payload)
                 }
-            }
+                Err(error) => Response::error(500, &error),
+            },
             ("POST", Some("activate")) => {
-                let endpoints = load_custom_endpoints(home);
-                let Some(endpoint) = endpoints
-                    .iter()
-                    .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                else {
-                    return Response::error(404, "custom endpoint not found");
-                };
-                let base_url = endpoint
-                    .get("base_url")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                let model = endpoint
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                let store = ConfigStore::for_home(home.home.clone());
-                let mut raw = store
-                    .read(ConfigLayer::Raw, OnReadError::Empty, false, true)
-                    .unwrap_or_else(|_| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
-                if !matches!(raw, serde_yaml::Value::Mapping(_)) {
-                    raw = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
-                }
-                let mut json_value = serde_json::to_value(&raw).unwrap_or_else(|_| json!({}));
-                if let Some(root) = json_value.as_object_mut() {
-                    let model_section = root.entry("model".to_owned()).or_insert_with(|| json!({}));
-                    if !model_section.is_object() {
-                        *model_section = json!({});
+                match crate::custom_endpoints::activate_endpoint(home, id) {
+                    Ok(Some((provider, model))) => {
+                        let mut payload = crate::custom_endpoints::snapshot(home);
+                        if let Some(object) = payload.as_object_mut() {
+                            object.insert("ok".into(), json!(true));
+                            object.insert("provider".into(), json!(provider));
+                            object.insert("model".into(), json!(model));
+                        }
+                        Response::json(200, &payload)
                     }
-                    if let Some(section) = model_section.as_object_mut() {
-                        section.insert("provider".to_owned(), json!("custom"));
-                        section.insert("base_url".to_owned(), json!(base_url));
-                        section.insert("default".to_owned(), json!(model));
-                    }
-                }
-                let new_raw = match serde_yaml::to_value(&json_value) {
-                    Ok(value) => value,
-                    Err(error) => return Response::error(500, &error.to_string()),
-                };
-                match crate::config::atomic_write(&store.config_path(), &new_raw) {
-                    Ok(()) => {
-                        store.invalidate();
-                        Response::json(
-                            200,
-                            &json!({"ok": true, "provider": "custom", "model": model}),
-                        )
-                    }
-                    Err(error) => Response::error(500, &error.to_string()),
+                    Ok(None) => Response::error(404, "custom endpoint not found"),
+                    Err(error) => Response::error(500, &error),
                 }
             }
             _ => Response::error(404, "not found"),
@@ -2413,6 +2335,23 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
     } else {
         Response::error(404, "not found")
     }
+}
+
+fn entry_api_key_fallback(home: &ProfileHome, body: &Value) -> Option<String> {
+    let env = read_profile_env(&home.home);
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            body.get("name")
+                .and_then(Value::as_str)
+                .map(crate::custom_endpoints::slugify)
+        })?;
+    env.get(&crate::custom_endpoints::default_key_env(&id))
+        .cloned()
 }
 
 fn cron_jobs_route(request: &Request) -> Response {

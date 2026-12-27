@@ -1495,6 +1495,23 @@ pub fn resolve_route_with_base_url(
         ));
     }
     provider = runtime::canonical_provider(&provider);
+    let custom_entry = crate::custom_endpoints::provider_entry_from_config(config_value, &provider);
+    if let Some(entry) = &custom_entry {
+        if base_url.is_empty() {
+            base_url = entry
+                .get("base_url")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+        }
+        if model.is_empty() {
+            model = entry
+                .get("model")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+        }
+    }
     let model = if model.is_empty() {
         match registry.default_model(&provider) {
             Ok(default) => default.to_owned(),
@@ -1507,11 +1524,15 @@ pub fn resolve_route_with_base_url(
         model
     };
     let route = ProviderRoute {
-        provider,
+        provider: provider.clone(),
         model,
         base_url: (!base_url.is_empty()).then_some(base_url),
     };
-    if let Err(error) = registry.validate_route(&route) {
+    if custom_entry.is_some() {
+        runtime::validate_custom_endpoint_route(&route)?;
+    } else if provider == "custom" {
+        runtime::validate_route(&route)?;
+    } else if let Err(error) = registry.validate_route(&route) {
         if runtime::supports(&route.provider) {
             runtime::validate_route(&route)?;
         } else {

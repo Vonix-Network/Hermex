@@ -55,7 +55,8 @@ fn media_coercion_and_support_lookup() {
             "provider": "custom",
             "default": "my-model",
             "supports_audio": true,
-            "supports_vision": "yes"
+            "supports_vision": "yes",
+            "supports_video": true
         }
     });
     assert_eq!(

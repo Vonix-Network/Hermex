@@ -121,7 +121,28 @@ try {
     }
 
     Write-Host "Installing Hermex ..."
-    & $kitInstaller.FullName -Autostart:$Autostart -Tray:$Tray
+    # Run the bundled installer in memory. Stock Windows execution policy (Restricted)
+    # blocks invoking a .ps1 file from disk ("UnauthorizedAccess"), while in-memory
+    # scriptblocks — the same mechanism as `irm ... | iex` — run with no policy change.
+    # The installer finds its helper files via $PSScriptRoot, so insert an assignment
+    # right after its param block pointing at the extracted kit directory.
+    $kitDirPath = $kitInstaller.DirectoryName
+    $installerText = Get-Content -LiteralPath $kitInstaller.FullName -Raw
+    $tokens = $null
+    $parseErrors = $null
+    $installerAst = [System.Management.Automation.Language.Parser]::ParseInput($installerText, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors -and $parseErrors.Count -gt 0) {
+        throw "The bundled install.ps1 could not be parsed ($($parseErrors[0].Message)). Nothing was installed."
+    }
+    $rootLiteral = "'" + $kitDirPath.Replace("'", "''") + "'"
+    $rootAssignment = "`n`$PSScriptRoot = $rootLiteral`n"
+    if ($installerAst.ParamBlock) {
+        $at = $installerAst.ParamBlock.Extent.EndOffset
+        $installerText = $installerText.Substring(0, $at) + $rootAssignment + $installerText.Substring($at)
+    } else {
+        $installerText = $rootAssignment + $installerText
+    }
+    & ([scriptblock]::Create($installerText)) -Autostart:$Autostart -Tray:$Tray
 
     $installedExe = Join-Path $env:LOCALAPPDATA "Programs\Hermex\hermex.exe"
     if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {

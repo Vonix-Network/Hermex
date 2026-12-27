@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Official Windows one-liner works on stock execution policy**: on a fresh Windows
+  desktop the bootstrap threw `SecurityError UnauthorizedAccess` at line 61 when it
+  invoked the extracted `install.ps1` from disk — running a `.ps1` file is policy-gated,
+  while `irm … | iex` (in-memory) is not. `packaging/bootstrap/install.ps1` now reads the
+  bundled `install.ps1` text and executes it as an in-memory scriptblock (same mechanism
+  as the one-liner), inserting `$PSScriptRoot = '<extracted kit dir>'` right after its
+  `param()` block via the PowerShell AST so the installer still finds the helper files
+  shipped beside it. No execution-policy change is required from the user.
+  `official-installer-e2e` now sets `Set-ExecutionPolicy -Scope Process Restricted`, proves
+  a `.ps1` file invocation is blocked (control), then runs the real
+  `irm https://hermex.vonix.network/installer | iex` in the same process.
+
 - **Official one-command installers hosted on main (`packaging/bootstrap/`)**: the website
   route `https://hermex.vonix.network/installer` now pulls the latest installer bootstrap from
   `Vonix-Network/Hermex` main instead of carrying its own copy, so the install logic cannot go

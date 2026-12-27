@@ -3,8 +3,12 @@ name: official-installer-e2e
 on:
   workflow_dispatch:
     inputs:
-      installer_url:
-        description: "Installer bootstrap URL to exercise (defaults to the official live route)"
+      windows_installer_url:
+        description: "Windows bootstrap URL to exercise (defaults to the official live route)"
+        required: false
+        default: "https://hermex.vonix.network/installer"
+      linux_installer_url:
+        description: "Linux bootstrap URL to exercise (defaults to the official live route)"
         required: false
         default: "https://hermex.vonix.network/installer"
   pull_request:
@@ -32,7 +36,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      HERMEX_INSTALLER_URL: ${{ inputs.installer_url || 'https://hermex.vonix.network/installer' }}
+      HERMEX_INSTALLER_URL: ${{ inputs.windows_installer_url || 'https://hermex.vonix.network/installer' }}
     steps:
       - name: Install with the official one-liner (irm ... | iex)
         shell: powershell
@@ -82,7 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      HERMEX_INSTALLER_URL: ${{ inputs.installer_url || 'https://hermex.vonix.network/installer' }}
+      HERMEX_INSTALLER_URL: ${{ inputs.linux_installer_url || 'https://hermex.vonix.network/installer' }}
     steps:
       - name: Install with the official one-liner (curl ... | sh)
         run: |

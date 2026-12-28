@@ -179,17 +179,19 @@ def normalize_brand(text: str) -> str:
 
 
 _VERSION_HEADER_RE = re.compile(
-    r"^(?:Hermes|Hermex)(?: Agent)? (v\d+\.\d+\.\d+ \([^)]*\) · \S+ · )", re.M
+    r"^(?:Hermes|Hermex)(?: Agent)? v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)? (\([^)]*\) · \S+)",
+    re.M,
 )
 
 
 def normalize_version(text: str) -> str:
-    """Compare only the stable release header of `--version`.
+    """Compare only the stable release date/channel header of `--version`.
 
     Upstream prints Python/SDK/install-method lines that describe the Python
-    packaging; Hermex reports its own Rust install identity. The brand-neutral
-    version header (`v1.1.0 (2026.9.24) · stable · ...`) is the parity contract;
-    see parity/BRAND-NORMALIZATION.md.
+    packaging; Hermex reports its own Rust install identity. Local patch releases
+    carry their own version (e.g. `v1.1.2-rs` on the pinned v1.1.1 upstream), so
+    the brand-neutral date/channel header (`(2026.9.24) · stable`) is the parity
+    contract; see parity/BRAND-NORMALIZATION.md.
     """
     match = _VERSION_HEADER_RE.search(text)
     if match:

@@ -13,9 +13,10 @@ comparison with deliberately narrow rules implemented in `normalize_brand` and `
 2. **Line endings** — CRLF is folded to LF so Windows-host and Linux CI checkouts compare the same
    recorded text.
 3. **`--version` header only** — upstream reports Python/SDK/install-method lines; Hermex reports
-   its Rust install identity. Only the stable release header
-   `v<version> (<date>) · <channel>` is compared; the rest of the version block is intentionally
-   implementation-specific (D1/D12 + RB-02).
+   its Rust install identity. Local patch releases (for example `v1.1.2-rs` on the pinned v1.1.1
+   upstream) carry their own version string, so only the stable date/channel header
+   `(<date>) · <channel>` is compared; the version number/suffix and the rest of the version block
+   are intentionally implementation-specific (D1/D12 + RB-02).
 
 `HERMEX_HOME` and `HERMES_HOME` are both set to the same sandbox path by the harness so Hermex reads
 its canonical env var (no legacy deprecation notice on stderr) and the Python oracle sees its own

@@ -621,6 +621,11 @@ fn pty_echoes_input_and_resizes_a_live_shell() {
     )
     .expect("spawn pty shell");
     session.submit("printf 'RESULT-%s\\n' ok").expect("submit");
+    // `wait_for` returns as soon as the marker appears, which can be one PTY chunk before
+    // the command's trailing newline; wait for the line to complete before asserting it.
+    let _ = session
+        .wait_for("RESULT-ok\r\n", Duration::from_secs(5))
+        .or_else(|_| session.wait_for("RESULT-ok\n", Duration::from_secs(5)));
     let text = session
         .wait_for("RESULT-ok", Duration::from_secs(5))
         .expect("output");

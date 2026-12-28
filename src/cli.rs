@@ -921,6 +921,14 @@ pub enum ProfileCommand {
         #[arg(long = "all")]
         all_missing: bool,
     },
+    /// Manage a shell wrapper alias that runs `hermex -p <profile>`
+    Alias {
+        name: String,
+        #[arg(long)]
+        remove: bool,
+        #[arg(long = "name", value_name = "NAME")]
+        alias_name: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -1754,6 +1762,7 @@ fn profile_command(
                     | ProfileCommand::Import { .. }
                     | ProfileCommand::Rename { .. }
                     | ProfileCommand::Describe { .. }
+                    | ProfileCommand::Alias { .. }
             )
         )
     {
@@ -1873,6 +1882,11 @@ fn profile_command(
                 ))
             }
         }
+        ProfileCommand::Alias {
+            name,
+            remove,
+            alias_name,
+        } => profile_alias_command(home, &name, remove, alias_name.as_deref()),
         ProfileCommand::Describe {
             name,
             text,
@@ -1953,6 +1967,135 @@ fn profile_command(
             }
         }
     }
+}
+
+fn profile_wrapper_dir() -> Result<PathBuf, AppError> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            AppError::Config("cannot resolve the home directory for profile aliases".to_owned())
+        })?;
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            if std::env::var_os("HOME").is_none() || home == PathBuf::from(profile) {
+                return Ok(home.join(".local").join("bin"));
+            }
+        }
+    }
+    Ok(home.join(".local").join("bin"))
+}
+
+fn profile_wrapper_path(alias: &str) -> Result<PathBuf, AppError> {
+    let dir = profile_wrapper_dir()?;
+    #[cfg(windows)]
+    {
+        Ok(dir.join(format!("{alias}.bat")))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(dir.join(alias))
+    }
+}
+
+fn profile_wrapper_is_ours(path: &Path) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    use std::io::Read;
+    let mut buffer = [0u8; 8192];
+    let Ok(read) = file.read(&mut buffer) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&buffer[..read]);
+    text.contains("hermex -p") || text.contains("hermes -p")
+}
+
+fn profile_alias_command(
+    home: &ProfileHome,
+    name: &str,
+    remove: bool,
+    alias_name: Option<&str>,
+) -> Result<String, AppError> {
+    let alias = alias_name.unwrap_or(name).trim().to_ascii_lowercase();
+    validate_profile_name(&alias)?;
+    let wrapper = profile_wrapper_path(&alias)?;
+    if remove {
+        if !wrapper.is_file() || !profile_wrapper_is_ours(&wrapper) {
+            return Ok(format!("No alias '{}' found to remove.\n", alias));
+        }
+        fs::remove_file(&wrapper)?;
+        return Ok(format!("✓ Removed alias '{alias}'\n"));
+    }
+    let target = crate::profile_lifecycle::profile_home(&home.root, name)?;
+    if !target.home.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "Profile '{name}' does not exist. Create it with: hermex profile create {name}"
+        )));
+    }
+    if wrapper.is_file() && !profile_wrapper_is_ours(&wrapper) {
+        return Err(AppError::InvalidInput(format!(
+            "'{alias}' conflicts with an existing file ({})",
+            wrapper.display()
+        )));
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        let names: Vec<String> = if cfg!(windows) {
+            vec![
+                format!("{alias}.bat"),
+                format!("{alias}.cmd"),
+                format!("{alias}.exe"),
+                alias.clone(),
+            ]
+        } else {
+            vec![alias.clone()]
+        };
+        for dir in std::env::split_paths(&paths) {
+            for candidate_name in &names {
+                let candidate = dir.join(candidate_name);
+                if candidate.is_file() && candidate != wrapper {
+                    return Err(AppError::InvalidInput(format!(
+                        "'{alias}' conflicts with an existing command ({})",
+                        candidate.display()
+                    )));
+                }
+            }
+        }
+    }
+    if let Some(parent) = wrapper.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    #[cfg(windows)]
+    let contents = format!("@echo off\r\nhermex -p {} %*\r\n", target.name);
+    #[cfg(not(windows))]
+    let contents = format!(
+        "#!/bin/sh\nexec hermex -p {} \"$@\"\n",
+        shell_quote(&target.name)
+    );
+    fs::write(&wrapper, contents)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&wrapper)?.permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&wrapper, permissions)?;
+    }
+    let mut output = format!("✓ Alias created: {}\n", wrapper.display());
+    let in_path = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| dir == wrapper.parent().unwrap_or(Path::new("")))
+    });
+    if !in_path {
+        if let Some(parent) = wrapper.parent() {
+            output.push_str(&format!("⚠ {} is not in your PATH.\n", parent.display()));
+        }
+    }
+    Ok(output)
+}
+
+#[cfg(not(windows))]
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn sessions_command(

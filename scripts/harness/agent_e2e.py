@@ -822,6 +822,18 @@ def main() -> int:
             deleted.returncode == 0 and not (cli_profile_home / "profiles" / "renamedcli").exists(),
             f"rc={deleted.returncode} out={(deleted.stdout + deleted.stderr)[:200]}",
         )
+        alias_created = run_cli(binary, ["profile", "alias", "exportme", "--name", "workcli"], cli_profile_env, timeout=20)
+        alias_wrapper = user_home / ".local" / "bin" / ("workcli.bat" if os.name == "nt" else "workcli")
+        alias_created_file = alias_wrapper.is_file()
+        alias_content = alias_wrapper.read_text(encoding="utf-8", errors="replace") if alias_created_file else ""
+        alias_removed = run_cli(binary, ["profile", "alias", "exportme", "--name", "workcli", "--remove"], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "profile.alias.cli",
+            alias_created.returncode == 0 and alias_created_file
+            and "hermex -p exportme" in alias_content
+            and alias_removed.returncode == 0 and not alias_wrapper.exists(),
+            f"create_rc={alias_created.returncode} remove_rc={alias_removed.returncode} content={alias_content[:100]!r}",
+        )
         # Import a real upstream Hermes v1.1 profile tar.gz layout (standard gzip tar, one top-level dir).
         upstream_archive = temp_root / "upstream-hermes-profile.tar.gz"
         upstream_root = temp_root / "upstream-archive-src" / "upstreamprofile"

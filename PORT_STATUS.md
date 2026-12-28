@@ -140,8 +140,8 @@ owner-side proofs:
 - Live third-party OAuth accounts (Qwen/MiniMax/xAI/Anthropic/Claude Code/other Codex account)
   remain owner-account-only; OpenAI Codex is connected and exercised live.
 - L14-05 Container image runtime verification (D11) — no container runtime on the build host.
-- Profile subcommands not yet ported (non-owner): distribution `install`/`update`/`info`, wrapper
-  `alias`, identity `purge-identity`/`migrate-identity` retries, and foreign-session
+- Profile subcommands not yet ported (non-owner): distribution `install`/`update`/`info`,
+  identity `purge-identity`/`migrate-identity` retries, and foreign-session
   `sessions import` (`docs/MIGRATION-TO-HERMEX.md`).
 - L19/D24/D28/D29 desktop lane — Tauri ships the pinned upstream v1.1.1 renderer (Hermex overlay
   applied); a visual Electron-oracle pixel diff remains an owner-approved follow-up.

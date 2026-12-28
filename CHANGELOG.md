@@ -5,13 +5,15 @@
 - **CLI profile lifecycle parity + main-CI failure fixes**:
   `hermex profile` now exposes the previously advertised lifecycle actions: `show [profile]`,
   `delete <profile> -y`, `export <profile> [-o output]`, `import <archive> [--name NAME]`,
-  `rename <old> <new>`, and `describe <profile> [--text TEXT]` (read/set; `--auto` fails closed
+  `rename <old> <new>`, `describe <profile> [--text TEXT]` (read/set; `--auto` fails closed
   with the same "configured auxiliary model" guidance as the dashboard while auto-description is
-  not available). Export/import reuse the bounded, secret-scrubbing `profile_lifecycle`
+  not available), and `alias <profile> [--name NAME] [--remove]` (creates/removes a
+  `~/.local/bin` `hermex -p <profile>` wrapper with collision checks on Windows `.bat`/Unix).
+  Export/import reuse the bounded, secret-scrubbing `profile_lifecycle`
   implementation and accept a standard upstream Hermes v1.1.1 `tar.gz` profile layout. Shell
-  completion/help subcommand lists updated. Harness `config.migration` adds five live checks:
-  CLI export scrub/no-secret archive, CLI import restore, rename+describe, delete, and import of
-  a real upstream-format tar.gz profile. Also fixes the main-branch CI failures found on p5:
+  completion/help subcommand lists updated. Harness `config.migration` adds six live checks:
+  CLI export scrub/no-secret archive, CLI import restore, rename+describe, delete, alias
+  create/remove, and import of a real upstream-format tar.gz profile. Also fixes the main-branch CI failures found on p5:
   `packaging/windows/install.ps1` had a UTF-8 em dash inside a double-quoted string that Windows
   PowerShell 5.1 mis-decoded as a smart quote and failed to parse (ASCII `-` in all packaging PS1
   strings; parser verified and install smoke fixed); the legacy Linux runtime harness now checks

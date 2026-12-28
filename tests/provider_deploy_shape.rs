@@ -81,6 +81,42 @@ fn empty_tools_are_omitted_for_local_openai_compatible_requests() {
 }
 
 #[test]
+fn provider_override_does_not_inherit_another_providers_base_url() {
+    let config: serde_yaml::Value = serde_yaml::from_str(
+        r#"model:
+  provider: deploy
+  base_url: https://api.deploy.com/api/v1
+  default: deepseek-ai/deepseek-v4.1-flash-1214
+providers:
+  deploy:
+    api_mode: chat_completions
+    base_url: https://api.deploy.com/api/v1
+    model: deepseek-ai/deepseek-v4.1-flash-1214
+"#,
+    )
+    .expect("config yaml");
+    let overridden = hermes_agent_rs::provider::route_with_base_url(
+        &config,
+        Some("openai-codex"),
+        Some("gpt-5.6-luna"),
+        None,
+    )
+    .expect("codex route with deploy configured");
+    assert_eq!(overridden.provider, "openai-codex");
+    assert_eq!(overridden.model, "gpt-5.6-luna");
+    assert_eq!(
+        overridden.base_url, None,
+        "switching providers must not post Codex traffic to the configured Deploy endpoint"
+    );
+    let same = hermes_agent_rs::provider::route_with_base_url(&config, Some("deploy"), None, None)
+        .expect("configured named provider route");
+    assert_eq!(
+        same.base_url.as_deref(),
+        Some("https://api.deploy.com/api/v1")
+    );
+}
+
+#[test]
 fn non_empty_tools_are_preserved() {
     let (base, captured, handle) = capture_once();
     let provider = LocalOpenAiProvider::new(&base, "deepseek-ai/deepseek-v4.1-flash-1214");

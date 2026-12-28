@@ -1496,10 +1496,22 @@ pub fn resolve_route_with_base_url(
         .unwrap_or(&configured_model)
         .trim()
         .to_owned();
+    let provider_override_matches_configured = provider_override
+        .map(|value| {
+            runtime::canonical_provider(value) == runtime::canonical_provider(&configured_provider)
+        })
+        .unwrap_or(true);
     let mut base_url = base_url_override
-        .unwrap_or(&configured_base_url)
-        .trim()
-        .to_owned();
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_else(|| {
+            // `model.base_url` belongs to the configured provider; `--provider <other>` must
+            // resolve that provider's own default/endpoint instead of posting to the old one.
+            if provider_override_matches_configured {
+                configured_base_url.trim().to_owned()
+            } else {
+                String::new()
+            }
+        });
     // A configured or requested alias resolves to its own provider/model/endpoint
     // before route validation. An explicit --provider/--base-url still wins.
     if let Some(alias) = resolve_alias(config_value, &model) {

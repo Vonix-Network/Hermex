@@ -25,6 +25,17 @@
     routes Codex to its own device flow; added `HERMEX_CODEX_OAUTH_ISSUER` fixture seam (same
     pattern as `HERMEX_CODEX_BASE_URL`) and harness checks for start -> device poll -> token
     exchange -> stored tokens -> `logged_in:true` + `gpt-6-luna`/`gpt-5.6-luna` model listing.
+  - **Codex provider override leaked the configured Deploy base URL**: `resolve_route_with_base_url`
+    initialised `base_url` from `model.base_url` even when `--provider` selected a different
+    provider, so on Pargon's config (`model.provider: deploy`,
+    `base_url: https://api.deploy.com/api/v1`) `hermex chat --provider openai-codex -m gpt-5.6-luna`
+    posted Codex requests to Deploy and surfaced `provider returned HTTP status 404` (found in the
+    live proof, not the fixture). The configured `model.base_url` is now inherited only when the
+    override resolves to the configured provider (canonical match) or when `--base-url` is
+    explicit; named `providers.<id>` entries still resolve their own endpoint. Added regression
+    `provider_override_does_not_inherit_another_providers_base_url`; live
+    `chat --provider openai-codex -m gpt-5.6-luna` on a read-only operator-profile copy now
+    returns `CODEX_LIVE_OK` (exit 0) while the configured route stays Deploy.
   - **Remaining non-owner parity closed**: `profile install|update|info` (local directory and git
     URL distributions with manifest validation, version requirement checks, owned-payload merge,
     user-data preservation, preserved/forced config, cron jobs paused, env example generation);

@@ -715,6 +715,14 @@ Write-Output $out
     }
 
     let staged = temp.join("hermex.exe.new");
+    // GNU/MinGW desktop builds load WebView2Loader.dll from the executable directory (MSVC
+    // builds link it statically). Carry the installed loader next to the staged temp copy so
+    // its `--version` self-check works before the atomic swap into the install directory.
+    if let Some(loader) = exe.parent().map(|parent| parent.join("WebView2Loader.dll")) {
+        if loader.is_file() {
+            let _ = fs::copy(&loader, temp.join("WebView2Loader.dll"));
+        }
+    }
     ui.step_active(2, "Checking staged binary --version before swap...");
     let staged_version = match binary_version(&staged) {
         Some(version) if version_matches_remote(&version, &tag) => version,
@@ -848,7 +856,10 @@ Write-Output $out
         }
     };
     ui.step_progress(4, 1.0, "version and status verified");
-    ui.step_done(4, &format!("v{old_version} → v{new_version} · status OK"));
+    ui.step_done(
+        4,
+        &format!("Self-verified: v{old_version} → v{new_version} · status OK"),
+    );
 
     let finished_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     let log_dir = home.home.join("logs");
@@ -896,18 +907,7 @@ Write-Output $out
         &format!("v{new_version}"),
         &next,
     );
-    let mut output =
-        format!("→ Checking for updates...\n→ Latest release: {tag} (installed v{old_version})\n");
-    if !signed {
-        output.push_str(
-            "⚠ Release binary is not Authenticode-signed; SHA-256 matched the published sidecar.\n",
-        );
-    }
-    output.push_str(&format!(
-        "✓ Downloaded and verified SHA-256 {staged_hash}\n✓ Swapped atomically: v{old_version} → v{new_version}\n✓ Self-verified: new binary --version + status health check passed\n✓ Previous binary kept at {}\n",
-        prev.display()
-    ));
-    output.push_str(&format!("  Release archive SHA-256: {update_hash}\n"));
+    let mut output = format!("  Release archive SHA-256: {update_hash}\n");
     if !no_gateway_restart {
         output.push_str("↻ Gateway restart requested (recorded locally)\n");
     }

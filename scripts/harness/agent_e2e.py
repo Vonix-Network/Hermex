@@ -333,6 +333,23 @@ def api_request(base: str, token: str, method: str, path: str, body: Any = None,
             return error.code, raw, raw
 
 
+def copy_sibling_runtime_dlls(source_binary: str, destination: pathlib.Path) -> None:
+    """Copy runtime DLLs that GNU MinGW desktop builds load beside the executable.
+
+    MSVC release builds link statically and need none; locally built GNU Tauri binaries
+    load WebView2Loader.dll from their own directory, so temp fixture target copies need it
+    beside them to answer `--version` and serve requests.
+    """
+    source_dir = pathlib.Path(source_binary).resolve().parent
+    for name in ("WebView2Loader.dll",):
+        sibling = source_dir / name
+        if sibling.is_file():
+            try:
+                shutil.copy2(sibling, destination / name)
+            except OSError:
+                pass
+
+
 def patch_binary_version(binary_path: str, current_version: str, replacement: str) -> bytes:
     """Create a fixture executable whose `--version` reports a different version.
 
@@ -2008,6 +2025,7 @@ providers:
                         target = temp_root / f"upgrade-{label}" / "hermex.exe"
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(old_bytes)
+                        copy_sibling_runtime_dlls(binary, target.parent)
                         return target
 
                     # 1) First-try upgrade: one invocation swaps, verifies and logs old -> new.
@@ -2115,6 +2133,7 @@ providers:
                     target5 = temp_root / "upgrade-latest" / "hermex.exe"
                     target5.parent.mkdir(parents=True, exist_ok=True)
                     target5.write_bytes(main_bytes)
+                    copy_sibling_runtime_dlls(binary, target5.parent)
                     before_zip_requests = fixture.zip_requests
                     env5 = base_upgrade_env.copy()
                     env5["HERMEX_UPDATE_TARGET"] = str(target5)

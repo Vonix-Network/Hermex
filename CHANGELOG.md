@@ -94,10 +94,21 @@
       both stdin and non-stdin backends (fixes the Linux `ssh_workspace_sync` test flake).
     - `agent_e2e.py` switches stdout/stderr to UTF-8 with replacement encoding before printing
       reports so Windows cp1252 consoles cannot crash while reporting failures.
-    - Verification after these fixes: local release `agent_e2e.py --skip-desktop` passed 12/12
-      runnable surfaces / 201 checks with 0 failed (`update.install` 15/15 including all six
-      upgrade/rollback/no-op/TUI checks plus both installer TUI checks); targeted Rust tests
-      passed; the pinned Windows installer previous-release install passed locally.
+    - GNU/MinGW desktop builds load `WebView2Loader.dll` from the executable directory (the MSVC
+      CI release builds link it statically). The Windows updater now copies that sibling loader
+      into its temp staging directory before running the staged binary's `--version` check, and
+      the harness upgrade fixtures copy the sibling loader beside temp target executables so
+      locally built GNU binaries can run there; the swap still leaves the installed loader in
+      place.
+    - Plain/TUI `hermex upgrade` output prints one progress sequence plus the archive SHA-256
+      receipt (the old duplicate summary block is gone) and keeps the explicit `Self-verified`
+      line in the self-check step result.
+    - Verification after these fixes: local full `agent_e2e.py --cdp-port 9223` against the
+      rebuilt Tauri desktop binary passed **13/13 surfaces / 252 checks with 0 failed** (3
+      external-only owner-account/Azure-signing/WhatsApp notes); `update.install` 15/15
+      including all six upgrade/rollback/no-op/TUI checks plus both installer TUI checks;
+      `--skip-desktop` earlier passed 12/12 surfaces / 201 checks; targeted Rust tests passed;
+      the pinned Windows installer previous-release install passed locally.
 - **CLI profile lifecycle parity + main-CI failure fixes**:
   `hermex profile` now exposes the previously advertised lifecycle actions: `show [profile]`,
   `delete <profile> -y`, `export <profile> [-o output]`, `import <archive> [--name NAME]`,

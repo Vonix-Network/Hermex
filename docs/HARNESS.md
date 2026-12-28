@@ -54,20 +54,24 @@ by the `agent-e2e` job; it is never shipped in the release archive.
 - **cli.families**: every `--help` command family with a live action, expected exit code, and output
   sentinel (74 commands; deferred commands are checked in their dedicated surfaces).
 - **chat.providers**: persisted named custom provider round-trip with model and bearer auth header.
-- **providers.custom**: dashboard auth, health/status, model options + refresh, custom endpoint
-  local/remote scope + persistence across restart, remote error labels/logging, env round-trip,
-  core API shapes, and no `unsupported_host`.
+- **providers.custom**: dashboard auth, health/status, model options + refresh (including
+  signed-in `openai-codex` and every credentialed catalog/OAuth provider even when another route
+  is active), custom endpoint local/remote scope + persistence across restart, remote error
+  labels/logging, env round-trip, browser real-profile discovery, core API shapes, and no
+  `unsupported_host`.
 - **tools**: terminal, file write/read, memory, skill view, cron create, delegate transcript, web
   search fixture.
 - **sessions**: CLI create/list/export/resume; gateway `session.mutate` rename/model/reasoning/
   workspace/archive receipts + config persistence.
 - **gateway**: readiness, control-socket ticket (Windows named pipe), WebSocket streaming chat,
-  transcript resume, read methods, port release.
+  transcript resume, provider auth status/refresh RPCs, read methods, port release.
 - **messaging**: Telegram and Discord live loopback delivery (path/body/auth), Slack manifest.
-- **config.migration**: legacy `~/.hermes` copy/marker (`.env` excluded) and old config version
-  migration.
+- **config.migration**: legacy `~/.hermes` copy/marker (`.env` excluded), old config version
+  migration, and CLI profile lifecycle (scrubbed export, import, rename/describe, delete, and
+  import of a standard upstream Hermes-layout `tar.gz` profile).
 - **nous.router**: Hermex Router coming-soon, no local Nous provider, removed handoff, rejected env
-  write, cloud/portal placeholders, disabled official pulls/notices.
+  write, cloud/portal placeholders, disabled official pulls/notices; Codex/OAuth provider cards
+  remain listed and signed-in Codex Luna models stay selectable. 
 - **update.install**: update plan, state compat, uninstall summary/dry-run, version/layout.
 - **providers.deploy_tls**: local CA+leaf HTTPS fixture that returns Deploy's exact 400 HTML if a
   TLS close_notify arrives before the response; asserts no close_notify, expected request shape, and
@@ -86,7 +90,10 @@ on it before attaching the unified Windows archive.
 
 ## Desktop bridge contract check
 
-The bridge audit lane adds `scripts/desktop/audit-bridge-contract.mjs`; run it alongside:
+`scripts/harness/contract_inventory.mjs` against the pinned upstream v1.1.1 renderer reports
+328 bridge contracts across 194 roots, 227 HTTP contracts, 145 RPC contracts, and 0 known gaps.
+The bridge audit lane adds `scripts/desktop/audit-bridge-contract.mjs` (26 critical contracts);
+run it alongside:
 
 ```bash
 node scripts/desktop/audit-bridge-contract.mjs

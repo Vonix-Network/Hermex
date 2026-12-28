@@ -1217,7 +1217,7 @@ pub enum BrowserCommand {
     Profiles,
 }
 
-fn normalize_browser_name(raw: &str) -> Option<&'static str> {
+pub(crate) fn normalize_browser_name(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "chrome" | "google-chrome" | "google chrome" => Some("chrome"),
         "edge" | "microsoft-edge" => Some("edge"),
@@ -1228,7 +1228,7 @@ fn normalize_browser_name(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn windows_default_browser() -> Option<&'static str> {
+pub(crate) fn windows_default_browser() -> Option<&'static str> {
     if !cfg!(windows) {
         return None;
     }
@@ -1258,7 +1258,7 @@ fn windows_default_browser() -> Option<&'static str> {
     }
 }
 
-fn browser_profile_dir(name: &str) -> Option<PathBuf> {
+pub(crate) fn browser_profile_dir(name: &str) -> Option<PathBuf> {
     let env = |key: &str| std::env::var_os(key).map(PathBuf::from);
     let candidates: Vec<PathBuf> = if cfg!(windows) {
         let local = env("LOCALAPPDATA")?;
@@ -1355,7 +1355,7 @@ fn close_browser_profile(name: &str, dir: &Path) -> (bool, String) {
     }
 }
 
-const BROWSER_KEYS: &[(&str, &str)] = &[
+pub(crate) const BROWSER_KEYS: &[(&str, &str)] = &[
     ("chrome", "Google Chrome"),
     ("chromium", "Chromium"),
     ("brave", "Brave"),
@@ -1363,7 +1363,7 @@ const BROWSER_KEYS: &[(&str, &str)] = &[
     ("edge", "Microsoft Edge"),
 ];
 
-fn browser_label(key: &str) -> &'static str {
+pub(crate) fn browser_label(key: &str) -> &'static str {
     BROWSER_KEYS
         .iter()
         .find(|(candidate, _)| *candidate == key)
@@ -1371,7 +1371,7 @@ fn browser_label(key: &str) -> &'static str {
         .unwrap_or("Chromium")
 }
 
-fn browser_config_choice(
+pub(crate) fn browser_config_choice(
     config_value: &serde_yaml::Value,
 ) -> Result<(Option<String>, Option<String>), AppError> {
     let section = config_value.get("browser");
@@ -1402,7 +1402,7 @@ fn browser_config_choice(
     Ok((browser, pin))
 }
 
-fn browser_installed(name: &str) -> bool {
+pub(crate) fn browser_installed(name: &str) -> bool {
     let bins: &[&str] = match name {
         "chrome" => &["chrome", "google-chrome", "google-chrome-stable"],
         "edge" => &["msedge", "microsoft-edge", "microsoft-edge-stable"],
@@ -1455,13 +1455,14 @@ fn browser_installed(name: &str) -> bool {
     browser_profile_dir(name).is_some()
 }
 
-struct BrowserProfileRow {
-    directory: String,
-    name: String,
-    last_used: bool,
+#[derive(Clone)]
+pub(crate) struct BrowserProfileRow {
+    pub(crate) directory: String,
+    pub(crate) name: String,
+    pub(crate) last_used: bool,
 }
 
-fn browser_profile_rows(dir: &Path) -> Vec<BrowserProfileRow> {
+pub(crate) fn browser_profile_rows(dir: &Path) -> Vec<BrowserProfileRow> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };

@@ -3,8 +3,9 @@
 // Fails if any high-risk bridge contract regresses. Reports upstream bridge-root coverage info.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const bridgePath = path.join(root, 'desktop', 'bridge', 'desktop-bridge.js');
 const bridge = fs.readFileSync(bridgePath, 'utf8');
 const failures = [];
@@ -21,7 +22,7 @@ requireMatch('screenshot explicitly undefined (darwin-only upstream)', /screensh
 requireMatch('gatewayService explicitly undefined', /gatewayService:\s*undefined/);
 requireMatch('setNativeTheme sync void', /setNativeTheme:\s*\(\)\s*=>\s*undefined/);
 requireMatch('setTitleBarTheme sync void', /setTitleBarTheme:\s*\(\)\s*=>\s*undefined/);
-requireMatch('getAgentRoster returns DesktopAgentRoster', /getAgentRoster:\s*async\s*\(\)\s*=>\s*\{[\s\S]*?primaryConnectionId:\s*'local'[\s\S]*?sources:\s*\[[\s\S]*?agents/);
+requireMatch('getAgentRoster returns DesktopAgentRoster', /getAgentRoster:\s*(?:async\s*)?\(\)\s*=>\s*\{[\s\S]*?primaryConnectionId:[\s\S]*?sources[\s\S]*?agents:/);
 requireMatch('local connection config save/apply implemented', /saveConnectionConfig:\s*async\s*payload\s*=>\s*saveLocalConnectionConfig\(payload\)[\s\S]*?applyConnectionConfig:\s*async\s*payload\s*=>\s*saveLocalConnectionConfig\(payload\)/);
 if (bridge.includes("unsupported('Connection reconfiguration')")) {
   failures.push("save/applyConnectionConfig still throws unsupported('Connection reconfiguration')");
@@ -56,11 +57,16 @@ if (fs.existsSync(upstream)) {
   walk(upstream);
 }
 const criticalRoots = [
-  'api', 'getConnection', 'getConnectionFor', 'getGatewayWsUrl', 'getGatewayWsUrlFor',
+  'api',   'getConnection', 'getConnectionFor', 'getGatewayWsUrl', 'getGatewayWsUrlFor',
   'getConnectionConfig', 'saveConnectionConfig', 'applyConnectionConfig', 'zoom', 'quickEntry',
   'screenshot', 'gatewayService', 'getAgentRoster', 'windowControls', 'setNativeTheme',
   'setTitleBarTheme', 'presence', 'uiPreferences', 'onWindowStateChanged', 'notify',
+  'remoteOnlyBackend', 'getConnectionTarget', 'onAgentRosterChanged', 'onRemoteLogout',
+  'setPreviewSelectAllActive', 'onPreviewSelectAll',
 ];
+
+requireMatch('v1.1.1 remote-only connection target and roster/logout events', /remoteOnlyBackend:\s*false[\s\S]*?getConnectionTarget:\s*async\s*\(\)\s*=>\s*null[\s\S]*?onAgentRosterChanged:\s*\(\)\s*=>\s*\(\)\s*=>\s*undefined[\s\S]*?onRemoteLogout:\s*\(\)\s*=>\s*\(\)\s*=>\s*undefined/);
+requireMatch('v1.1.1 preview select-all menu bridge', /setPreviewSelectAllActive:\s*\(\)\s*=>\s*undefined[\s\S]*?onPreviewSelectAll:\s*\(\)\s*=>\s*\(\)\s*=>\s*undefined/);
 for (const name of criticalRoots) {
   const explicit = new RegExp(`(^|\\n)\\s*(?:${name}|'${name}'|"${name}"):`).test(bridge);
   const alias = new RegExp(`(?:function|const|let|var)\\s+${name}\\b`).test(bridge);

@@ -1227,7 +1227,13 @@
     assumeFreshInstall: false,
     localSkin: null,
     launchId: undefined,
+    remoteOnlyBackend: false,
     getEmbedHostOrigin: async () => 'http://tauri.localhost',
+    getConnectionTarget: async () => null,
+    onAgentRosterChanged: () => () => undefined,
+    onRemoteLogout: () => () => undefined,
+    setPreviewSelectAllActive: () => undefined,
+    onPreviewSelectAll: () => () => undefined,
     getAgentRoster: () => {
       if (agentRosterCached && Date.now() - agentRosterCachedAt < 5000) {
         return Promise.resolve(agentRosterCached);

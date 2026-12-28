@@ -2,9 +2,9 @@ import type { BackupTransferTranslations } from './types_backup_transfer'
 
 // Settings ▸ Backup & Transfer, composed by en.ts as `settings.backup`.
 export const enBackupTransfer: BackupTransferTranslations = {
-  intro: 'Save this agent to a file, or copy your agents into your Hermes Cloud machine.',
+  intro: 'Save this agent to a file, or copy your agents into your Hermex Cloud machine.',
   backupCommand: 'Back up this agent',
-  transferCommand: 'Transfer to Hermes Cloud',
+  transferCommand: 'Transfer to Hermex Cloud',
   backupTitle: 'Back up this agent',
   backupHelp:
     'One file with everything: every profile, settings, memory, skills, schedules, chat history and keys. Keep it private.',
@@ -15,19 +15,19 @@ export const enBackupTransfer: BackupTransferTranslations = {
   backupSaved: 'Saved.',
   backupKept: path => `Kept on the agent at ${path}`,
   backupFailed: 'The backup did not finish',
-  transferTitle: 'Transfer to Hermes Cloud',
+  transferTitle: 'Transfer to Hermex Cloud',
   transferHelp:
-    'Copy your agents into your Hermes Cloud machine. They join the agents already there; nothing there is replaced, and nothing on this computer changes.',
+    'Copy your agents into your Hermex Cloud machine. They join the agents already there; nothing there is replaced, and nothing on this computer changes.',
   signInTitle: 'Hermex Router is coming soon',
   signInHelp:
-    'Local Hermex Cloud sign-in is not available yet. Connect to a remote Hermes instance that owns Nous Portal and cloud machines.',
+    'Local Hermex Cloud sign-in is not available yet. Connect to a remote Hermex instance that owns Nous Portal and cloud machines.',
   signIn: 'Coming soon',
   allowAccessTitle: 'Hermex Router is coming soon',
   allowAccessHelp:
-    'Local Nous Portal sign-in is removed. Connect to a remote Hermes instance that owns Nous Portal and cloud machines.',
+    'Local Nous Portal sign-in is removed. Connect to a remote Hermex instance that owns Nous Portal and cloud machines.',
   allowAccess: 'Coming soon',
   signInWebappHelp:
-    'Hermex Router is coming soon. Local Nous Portal sign-in is removed; connect to a remote Hermes instance for Nous Portal.',
+    'Hermex Router is coming soon. Local Nous Portal sign-in is removed; connect to a remote Hermex instance for Nous Portal.',
   openProviders: 'Open Providers',
   pickOrg: 'Choose a team',
   chooseAgent: 'Choose the cloud machine',
@@ -39,7 +39,7 @@ export const enBackupTransfer: BackupTransferTranslations = {
   newAgentTitle: 'New cloud machine',
   machinesNotListed: 'Your cloud machines could not be listed yet.',
   newAgentHelp: 'Create one in the Nous Portal, then come back here.',
-  pitchTitle: 'Why move to Hermes Cloud?',
+  pitchTitle: 'Why move to Hermex Cloud?',
   pitchPoints: [
     'Always on: your agents keep working, answering and running scheduled jobs when this computer is asleep or off.',
     'Seamless on the mobile app: chat with the same agents, history included, from your phone.',

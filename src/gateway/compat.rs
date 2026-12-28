@@ -82,6 +82,8 @@ pub(crate) fn is_compat_method(method: &str) -> bool {
             | "plugins.list"
             | "plugins.manage"
             | "preview.restart"
+            | "provider.auth.refresh"
+            | "provider.auth.status"
             | "projects.add_folder"
             | "projects.create"
             | "projects.delete"
@@ -178,6 +180,7 @@ pub(crate) fn dispatch(
             | "projects.project_sessions"
             | "projects.tree"
             | "prompt.recheck_detached_hold"
+            | "provider.auth.status"
             | "rollback.list"
             | "session.context_breakdown"
             | "session.control.read"
@@ -267,6 +270,8 @@ pub(crate) fn dispatch(
         "plugins.list" => plugins_list(config),
         "plugins.manage" => plugins_manage(state, &params),
         "preview.restart" => preview_restart(state, &params),
+        "provider.auth.refresh" => provider_auth_refresh(config, &id, &params),
+        "provider.auth.status" => provider_auth_status(config),
         "projects.add_folder" => projects_add_folder(state, &params),
         "projects.create" => projects_create(state, &params),
         "projects.delete" => projects_delete(state, &params),
@@ -2750,6 +2755,198 @@ fn vault_list(config: &GatewayConfig, id: &JsonRpcId) -> GapResult {
             Ok(json!({"items": items}))
         }
         Err(error) => Err(dom_err(id, 5095, error.to_string())),
+    }
+}
+
+fn provider_auth_label(provider: &str) -> &'static str {
+    match provider {
+        "openai-codex" => "ChatGPT or Codex Subscription",
+        "anthropic" => "Anthropic Account",
+        "qwen-oauth" => "Qwen (legacy Qwen CLI login, discontinued)",
+        "minimax-oauth" => "MiniMax (OAuth)",
+        "xai-oauth" => "xAI Grok OAuth (SuperGrok / Premium+)",
+        "claude-code" => "Claude Code",
+        _ => "OAuth provider",
+    }
+}
+
+fn provider_auth_command(provider: &str) -> String {
+    match provider {
+        "qwen-oauth" => "hermex model".to_owned(),
+        _ => format!("hermex auth add {provider} --type oauth"),
+    }
+}
+
+fn provider_auth_store_row(store: &Value, provider: &str) -> Option<Value> {
+    if let Some(state) = store
+        .get("providers")
+        .and_then(|providers| providers.get(provider))
+    {
+        let token = ["/tokens/access_token", "/access_token", "/api_key"]
+            .iter()
+            .any(|pointer| {
+                state
+                    .pointer(pointer)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.trim().is_empty())
+            });
+        if token {
+            return Some(state.clone());
+        }
+    }
+    store
+        .get("credential_pool")
+        .and_then(|pool| pool.get(provider))
+        .and_then(Value::as_array)
+        .and_then(|rows| rows.first().cloned())
+}
+
+fn provider_auth_token_expired(row: &Value) -> bool {
+    let expires = row
+        .get("expires_at")
+        .or_else(|| row.get("expires_at_ms"))
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            row.get("tokens")
+                .and_then(|tokens| tokens.get("expires_at"))
+                .and_then(Value::as_f64)
+        });
+    let Some(expires) = expires else {
+        return false;
+    };
+    let seconds = if expires > 1_000_000_000_000.0 {
+        expires / 1000.0
+    } else {
+        expires
+    };
+    seconds <= gate_now_seconds() as f64
+}
+
+fn gate_now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn provider_auth_payload(
+    provider: &str,
+    status: &str,
+    reason: Option<&str>,
+    detail: Option<&str>,
+    profile: &str,
+) -> Value {
+    let mut payload = json!({
+        "provider": provider,
+        "provider_label": provider_auth_label(provider),
+        "status": status,
+        "cli_command": provider_auth_command(provider),
+        "checked_at": gate_now_seconds() as f64,
+    });
+    if let Some(reason) = reason {
+        payload["reason"] = json!(reason);
+    }
+    if let Some(detail) = detail {
+        payload["detail"] = json!(detail.chars().take(240).collect::<String>());
+    }
+    if !profile.is_empty() && profile != "default" {
+        payload["profile"] = json!(profile);
+    }
+    payload
+}
+
+fn provider_auth_health(home: &ProfileHome, provider: &str, profile: &str) -> Value {
+    let store: Value = std::fs::read_to_string(home.home.join("auth.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    let Some(row) = provider_auth_store_row(&store, provider) else {
+        return provider_auth_payload(provider, "absent", None, None, profile);
+    };
+    if provider_auth_token_expired(&row) {
+        provider_auth_payload(
+            provider,
+            "stale",
+            Some("expired_no_refresh"),
+            Some("The stored OAuth token has expired; refresh or sign in again."),
+            profile,
+        )
+    } else {
+        provider_auth_payload(provider, "healthy", None, None, profile)
+    }
+}
+
+fn watched_provider_auth() -> &'static [&'static str] {
+    &[
+        "openai-codex",
+        "anthropic",
+        "qwen-oauth",
+        "minimax-oauth",
+        "xai-oauth",
+        "claude-code",
+    ]
+}
+
+fn provider_auth_status(config: &GatewayConfig) -> GapResult {
+    let home = profile_home_from_config(config);
+    let providers: Vec<Value> = watched_provider_auth()
+        .iter()
+        .map(|provider| provider_auth_health(&home, provider, &config.profile_id))
+        .collect();
+    Ok(json!({"providers": providers}))
+}
+
+fn provider_auth_refresh(
+    config: &GatewayConfig,
+    id: &JsonRpcId,
+    params: &Map<String, Value>,
+) -> GapResult {
+    let provider = str_field(params, "provider").trim().to_ascii_lowercase();
+    if provider.is_empty() {
+        return Err(dom_err(id, 4002, "provider is required"));
+    }
+    if !watched_provider_auth().contains(&provider.as_str()) {
+        return Ok(json!({
+            "health": provider_auth_payload(&provider, "absent", None, None, &config.profile_id)
+        }));
+    }
+    let home = profile_home_from_config(config);
+    let store: Value = std::fs::read_to_string(home.home.join("auth.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    if provider_auth_store_row(&store, &provider).is_none() {
+        return Ok(json!({
+            "health": provider_auth_payload(&provider, "absent", None, None, &config.profile_id)
+        }));
+    }
+    match crate::provider::runtime::resolve_auth(&home, &provider, "") {
+        Ok((token, _)) => {
+            if token.is_some_and(|value| !value.trim().is_empty()) {
+                Ok(json!({
+                    "health": provider_auth_payload(&provider, "healthy", None, None, &config.profile_id)
+                }))
+            } else {
+                Ok(json!({
+                    "health": provider_auth_payload(
+                        &provider,
+                        "stale",
+                        Some("missing_tokens"),
+                        Some("No usable OAuth token found. Sign in again."),
+                        &config.profile_id,
+                    )
+                }))
+            }
+        }
+        Err(error) => Ok(json!({
+            "health": provider_auth_payload(
+                &provider,
+                "stale",
+                Some("refresh_rejected"),
+                Some(&error.to_string()),
+                &config.profile_id,
+            )
+        })),
     }
 }
 

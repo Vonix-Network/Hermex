@@ -21,7 +21,7 @@ mod auth;
 mod backup;
 mod cron;
 mod doctor;
-mod extras;
+pub(crate) mod extras;
 pub mod families;
 pub mod frontdoor;
 mod home_migrate;
@@ -877,9 +877,50 @@ pub struct ProfileArgs {
 #[derive(Debug, Subcommand)]
 pub enum ProfileCommand {
     List,
-    Use { name: String },
-    Create { name: String },
-    Show,
+    Use {
+        name: String,
+    },
+    Create {
+        name: String,
+    },
+    Show {
+        name: Option<String>,
+    },
+    /// Delete a named profile (requires --yes; the profile home is removed)
+    Delete {
+        name: String,
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+    /// Export a profile to a secret-scrubbed tar.gz archive
+    Export {
+        name: String,
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+    },
+    /// Import a profile from a tar.gz archive
+    Import {
+        archive: PathBuf,
+        #[arg(long = "name", value_name = "NAME")]
+        import_name: Option<String>,
+    },
+    /// Rename a named profile (for default, sets the presentation display name)
+    Rename {
+        old_name: String,
+        new_name: String,
+    },
+    /// Read or set a profile's description (--auto requires an auxiliary model)
+    Describe {
+        name: Option<String>,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        auto: bool,
+        #[arg(long)]
+        overwrite: bool,
+        #[arg(long = "all")]
+        all_missing: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -1706,18 +1747,37 @@ fn profile_command(
     if ignore_user_config
         && matches!(
             command,
-            Some(ProfileCommand::Create { .. } | ProfileCommand::Use { .. })
+            Some(
+                ProfileCommand::Create { .. }
+                    | ProfileCommand::Use { .. }
+                    | ProfileCommand::Delete { .. }
+                    | ProfileCommand::Import { .. }
+                    | ProfileCommand::Rename { .. }
+                    | ProfileCommand::Describe { .. }
+            )
         )
     {
         return Err(config_ignored_error());
     }
-    match command.unwrap_or(ProfileCommand::Show) {
-        ProfileCommand::Show => Ok(format!(
-            "name: {}\nhome: {}\nroot: {}\n",
-            home.name,
-            home.home.display(),
-            home.root.display()
-        )),
+    match command.unwrap_or(ProfileCommand::Show { name: None }) {
+        ProfileCommand::Show { name } => {
+            let target = match name {
+                Some(name) => crate::profile_lifecycle::profile_home(&home.root, &name)?,
+                None => home.clone(),
+            };
+            if !target.home.is_dir() {
+                return Err(AppError::InvalidInput(format!(
+                    "Profile '{}' does not exist.",
+                    target.name
+                )));
+            }
+            Ok(format!(
+                "name: {}\nhome: {}\nroot: {}\n",
+                target.name,
+                target.home.display(),
+                target.root.display()
+            ))
+        }
         ProfileCommand::Create { name } => {
             validate_profile_name(&name)?;
             let target = ProfileHome {
@@ -1768,6 +1828,130 @@ fn profile_command(
             Ok(format!("active profile: {name}\n"))
         }
         ProfileCommand::List => Ok(profile_list_output(home)?),
+        ProfileCommand::Delete { name, yes } => {
+            if !yes {
+                return Err(AppError::InvalidInput(
+                    "profile delete requires --yes (interactive confirmation is unavailable in this command)."
+                        .to_owned(),
+                ));
+            }
+            let path = crate::profile_lifecycle::delete_profile(&home.root, &name)?;
+            Ok(format!("Deleted profile '{name}' ({})\n", path.display()))
+        }
+        ProfileCommand::Export { name, output } => {
+            let output = match output {
+                Some(path) => path,
+                None => crate::profile_lifecycle::default_export_path(home, &name)?,
+            };
+            let path = crate::profile_lifecycle::export_profile(home, &name, &output)?;
+            Ok(format!("✓ Exported '{name}' to {}\n", path.display()))
+        }
+        ProfileCommand::Import {
+            archive,
+            import_name,
+        } => {
+            let profile = crate::profile_lifecycle::import_profile(
+                &home.root,
+                &archive,
+                import_name.as_deref(),
+            )?;
+            Ok(format!(
+                "✓ Imported profile '{}' at {}\n",
+                profile.name,
+                profile.home.display()
+            ))
+        }
+        ProfileCommand::Rename { old_name, new_name } => {
+            let renamed =
+                crate::profile_lifecycle::rename_profile(&home.root, &old_name, &new_name)?;
+            if old_name.trim() == "default" {
+                Ok(format!("Display name set: {new_name}\n"))
+            } else {
+                Ok(format!(
+                    "Profile renamed: {old_name} -> {new_name}\nPath: {}\n",
+                    renamed.home.display()
+                ))
+            }
+        }
+        ProfileCommand::Describe {
+            name,
+            text,
+            auto,
+            overwrite: _,
+            all_missing,
+        } => {
+            if all_missing && !auto {
+                return Err(AppError::InvalidInput(
+                    "profile describe: --all requires --auto".to_owned(),
+                ));
+            }
+            if all_missing && (name.is_some() || text.is_some()) {
+                return Err(AppError::InvalidInput(
+                    "profile describe: --all is mutually exclusive with a profile name / --text"
+                        .to_owned(),
+                ));
+            }
+            if name.is_none() && !all_missing {
+                return Err(AppError::InvalidInput(
+                    "profile describe: profile name is required (or --all --auto)".to_owned(),
+                ));
+            }
+            if text.is_some() && auto {
+                return Err(AppError::InvalidInput(
+                    "profile describe: --text is mutually exclusive with --auto".to_owned(),
+                ));
+            }
+            if auto {
+                return Err(AppError::InvalidInput(
+                    "Auto-description requires a configured auxiliary model.".to_owned(),
+                ));
+            }
+            let name = name.expect("validated profile name");
+            let target = crate::profile_lifecycle::profile_home(&home.root, &name)?;
+            if !target.home.is_dir() {
+                return Err(AppError::InvalidInput(format!(
+                    "Error: profile '{name}' not found"
+                )));
+            }
+            let meta_path = target.home.join("profile.yaml");
+            let mut meta = fs::read_to_string(&meta_path)
+                .ok()
+                .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
+                .unwrap_or_else(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+            if !meta.is_mapping() {
+                meta = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+            }
+            let meta_map = meta.as_mapping_mut().expect("mapping");
+            if let Some(text) = text {
+                meta_map.insert(
+                    serde_yaml::Value::String("description".to_owned()),
+                    serde_yaml::Value::String(text.clone()),
+                );
+                meta_map.insert(
+                    serde_yaml::Value::String("description_auto".to_owned()),
+                    serde_yaml::Value::Bool(false),
+                );
+                config::atomic_write(&meta_path, &meta)?;
+                return Ok(format!("Description updated for '{name}'.\n"));
+            }
+            let description = meta_map
+                .get(serde_yaml::Value::String("description".to_owned()))
+                .and_then(serde_yaml::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if description.is_empty() {
+                Ok(format!("(no description set for '{name}')\n"))
+            } else {
+                let auto = meta_map
+                    .get(serde_yaml::Value::String("description_auto".to_owned()))
+                    .and_then(serde_yaml::Value::as_bool)
+                    .unwrap_or(false);
+                Ok(format!(
+                    "{}{description}\n",
+                    if auto { "[auto] " } else { "" }
+                ))
+            }
+        }
     }
 }
 

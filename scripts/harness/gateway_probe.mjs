@@ -157,7 +157,12 @@ socket.addEventListener('open', async () => {
         }
         continue;
       }
-      const reply = await rpc(method, { sessionless: method.startsWith('onboarding.') || method.startsWith('shared_metrics.') || method.startsWith('free_tier.') ? true : undefined });
+      const reply = await rpc(
+        method,
+        method === 'provider.auth.refresh'
+          ? { provider: 'xai-oauth' }
+          : { sessionless: method.startsWith('onboarding.') || method.startsWith('shared_metrics.') || method.startsWith('free_tier.') ? true : undefined }
+      );
       if (reply && Object.prototype.hasOwnProperty.call(reply, 'result')) {
         out.results[method] = { ok: true, result: reply.result };
       } else {

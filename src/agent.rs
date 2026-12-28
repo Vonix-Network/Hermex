@@ -560,23 +560,12 @@ struct PendingManualCompaction {
     focus_topic: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct SessionCompactionState {
     compressor: CompressorState,
     reasoning_items: Vec<Value>,
     anchor_message_id: Option<i64>,
     generation: u64,
-}
-
-impl Default for SessionCompactionState {
-    fn default() -> Self {
-        Self {
-            compressor: CompressorState::default(),
-            reasoning_items: Vec::new(),
-            anchor_message_id: None,
-            generation: 0,
-        }
-    }
 }
 
 struct CompactionRuntime {
@@ -2341,6 +2330,7 @@ impl Agent {
     ///   row, persisted atomically with its assistant tool-call row;
     /// - no follow-up provider request is made after cancellation;
     /// - an over-limit provider round is refused before any row is written.
+    ///
     /// Resolve the provider for one turn: loopback fixtures and `mock` keep the
     /// deterministic registry contract, while real hosted/custom routes resolve
     /// through the profile-aware runtime catalog (catalog api modes, TLS, OAuth).
@@ -2706,6 +2696,7 @@ impl Agent {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_tool_turn(
         &self,
         session: &str,
@@ -3475,12 +3466,14 @@ fn check_turn_stop(options: &AgentToolOptions) -> Result<(), AppError> {
     check_turn_deadline(options)
 }
 
+#[allow(dead_code)]
 fn remaining_turn_time(options: &AgentToolOptions) -> Option<Duration> {
     options
         .deadline
         .map(|deadline| deadline.saturating_duration_since(Instant::now()))
 }
 
+#[allow(dead_code)]
 fn deadline_tool_result() -> String {
     json!({
         "error": "tool not executed: turn deadline expired before dispatch",
@@ -3489,6 +3482,7 @@ fn deadline_tool_result() -> String {
     .to_string()
 }
 
+#[allow(dead_code)]
 fn skipped_tool_result() -> String {
     json!({
         "error": "tool not executed: turn cancelled before dispatch",

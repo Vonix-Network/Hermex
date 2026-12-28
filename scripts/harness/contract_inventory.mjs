@@ -67,7 +67,7 @@ for (const source of sources(upstream)) {
     if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
       const value = ts.isTemplateExpression(node)
         ? node.head.text + node.templateSpans.map(span =>
-          (/^(suffix|qs|querySuffix)$/.test(span.expression.getText(file)) && !span.literal.text
+          (/^(suffix|qs|querySuffix|query|undo)$/.test(span.expression.getText(file)) && !span.literal.text
             ? '' : '{param}') + span.literal.text).join('')
         : node.text;
       if (value.startsWith('/api/')) discover('http', value.split('?')[0], file, node);
@@ -107,6 +107,7 @@ const dynamicPaths = [
   '/api/providers/custom-endpoints/validate',
   '/api/providers/oauth/{param}/start',
   '/api/providers/oauth/sessions/{param}',
+  '/api/skills/hub/{param}',
   '/api/ws'
 ];
 const available = {

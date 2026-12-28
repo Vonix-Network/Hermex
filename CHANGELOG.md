@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- **CLI profile lifecycle parity + main-CI failure fixes**:
+  `hermex profile` now exposes the previously advertised lifecycle actions: `show [profile]`,
+  `delete <profile> -y`, `export <profile> [-o output]`, `import <archive> [--name NAME]`,
+  `rename <old> <new>`, and `describe <profile> [--text TEXT]` (read/set; `--auto` fails closed
+  with the same "configured auxiliary model" guidance as the dashboard while auto-description is
+  not available). Export/import reuse the bounded, secret-scrubbing `profile_lifecycle`
+  implementation and accept a standard upstream Hermes v1.1.1 `tar.gz` profile layout. Shell
+  completion/help subcommand lists updated. Harness `config.migration` adds five live checks:
+  CLI export scrub/no-secret archive, CLI import restore, rename+describe, delete, and import of
+  a real upstream-format tar.gz profile. Also fixes the main-branch CI failures found on p5:
+  `packaging/windows/install.ps1` had a UTF-8 em dash inside a double-quoted string that Windows
+  PowerShell 5.1 mis-decoded as a smart quote and failed to parse (ASCII `-` in all packaging PS1
+  strings; parser verified and install smoke fixed); the legacy Linux runtime harness now checks
+  the current `Hermex v1.1.1`/`4f19896848cf` version and the canonical custom-endpoint activation
+  response; the bridge audit accepts the cached `getAgentRoster()` return shape and resolves its
+  repo path with `fileURLToPath` on Windows; the brand audit now counts only standalone
+  product-visible brand words (not code identifiers, package aliases or compatibility keys) and
+  product copy in cloud/onboarding/backup settings, tool messages, OAuth CLI hints and plugin
+  diagnostics was rebranded to Hermex; cross-platform clippy warnings in touched files were
+  removed. Verification: full `agent_e2e.py --skip-desktop` passed 12 runnable surfaces with 0
+  failed checks (`providers.custom 28/0`, `config.migration 12/0`, `nous.router 10/0`); live
+  profile CLI export/import/delete/rename/describe and upstream-format import passed on this
+  machine. Additional v1.1.1 desktop/renderer parity closed against the pinned upstream source:
+  desktop bridge now exposes `remoteOnlyBackend` (false, full Desktop), `getConnectionTarget`,
+  `onAgentRosterChanged`, `onRemoteLogout`, `setPreviewSelectAllActive`, and `onPreviewSelectAll`;
+  bridge contract audit now enforces 26 critical contracts including these roots. Added
+  `GET /api/tools/browser/real-profile` (read-only Chromium browser/profile candidate discovery for
+  the picker, reusing the shared browser helpers; harness check `api.browser.real-profile`) and
+  gateway RPCs `provider.auth.status` / `provider.auth.refresh` (OAuth health snapshots and
+  token refresh/status for Codex/Anthropic/Qwen/MiniMax/xAI/Claude Code; harness check
+  `gateway.provider-auth.status-refresh`). `scripts/harness/contract_inventory.mjs` now normalizes
+  query-suffix templates (`query`/`undo`) and recognizes the dynamic skills-hub route; against the
+  pinned upstream v1.1.1 renderer source it reports **328 bridge contracts across 194 roots, 227
+  HTTP contracts, 145 RPC contracts, 0 known gaps** (previously 6 bridge, 5 HTTP, 2 RPC gaps).
 - **OpenAI Codex + all provider support restored in the picker (no feature removals)**:
   A signed-in `openai-codex` subscription now remains in `/api/model/options` with its
   account models (`gpt-6-luna`, `gpt-5.6-luna`, etc.) even when another route — for example the

@@ -40,10 +40,106 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     match rest {
         "terminal/backends" => Some(terminal_backends_get(request, &profile)),
         "terminal/backend" => Some(terminal_backend_put(request, &profile)),
+        "browser/real-profile" => Some(browser_real_profile(request, &profile)),
         "computer-use/status" => Some(computer_use_status(request, &profile)),
         "computer-use/permissions/grant" => Some(computer_use_grant(request, &profile)),
         _ => None,
     }
+}
+
+/// Read-only discovery for the desktop real-profile browser picker
+/// (`GET /api/tools/browser/real-profile`). Never launches a browser or copies credentials.
+fn browser_real_profile(request: &Request, home: &ProfileHome) -> Response {
+    if let Err(response) = require_method(request, &["GET"]) {
+        return response;
+    }
+    let config_value = crate::config::load(home, false).unwrap_or(serde_yaml::Value::Null);
+    let (pinned_browser, pinned_profile, mut error) =
+        match crate::cli::extras::browser_config_choice(&config_value) {
+            Ok((browser, pin)) => (browser, pin, None),
+            Err(caught) => (None, None, Some(caught.to_string())),
+        };
+    let detected = crate::cli::extras::windows_default_browser().map(str::to_owned);
+    let active = pinned_browser.clone().or_else(|| detected.clone());
+    let mut browsers = Vec::new();
+    let mut rows_by_key = std::collections::BTreeMap::new();
+    for (key, _) in crate::cli::extras::BROWSER_KEYS {
+        let dir = crate::cli::extras::browser_profile_dir(key);
+        let rows = dir
+            .as_deref()
+            .map(crate::cli::extras::browser_profile_rows)
+            .unwrap_or_default();
+        let profiles: Vec<Value> = rows
+            .iter()
+            .map(|row| {
+                json!({
+                    "directory": row.directory,
+                    "name": row.name,
+                    "last_used": row.last_used,
+                })
+            })
+            .collect();
+        browsers.push(json!({
+            "key": key,
+            "label": crate::cli::extras::browser_label(key),
+            "installed": crate::cli::extras::browser_installed(key),
+            "has_profile": dir.is_some(),
+            "is_system_default": detected.as_deref() == Some(*key),
+            "data_dir": dir.as_ref().map(|value| value.to_string_lossy().to_string()).unwrap_or_default(),
+            "profiles": profiles,
+        }));
+        rows_by_key.insert((*key).to_owned(), rows);
+    }
+    let active_rows = active
+        .as_deref()
+        .and_then(|key| rows_by_key.get(key))
+        .cloned()
+        .unwrap_or_default();
+    let resolved_profile = pinned_profile
+        .clone()
+        .filter(|pin| active_rows.iter().any(|row| row.directory == *pin))
+        .or_else(|| {
+            active_rows
+                .iter()
+                .find(|row| row.last_used)
+                .map(|row| row.directory.clone())
+        })
+        .or_else(|| active_rows.first().map(|row| row.directory.clone()));
+    if error.is_none() {
+        if let Some(pin) = pinned_profile.as_deref() {
+            if let Some(active_key) = active.as_deref() {
+                if !active_rows.iter().any(|row| row.directory == pin) {
+                    error = Some(format!(
+                        "browser.real_profile_pin is set to '{pin}' but that profile directory does not exist for {active_key}; list profiles with: hermex browser profiles."
+                    ));
+                }
+            } else {
+                error = Some(format!(
+                    "browser.real_profile_pin is set to '{pin}' but no active browser was resolved."
+                ));
+            }
+        }
+    }
+    let supported = cfg!(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux"
+    ));
+    Response::json(
+        200,
+        &json!({
+            "supported": supported,
+            "platform": std::env::consts::OS,
+            "detected_default": detected,
+            "detected_unsupported_channel": false,
+            "resolved_browser": active.filter(|key| key != "unsupported"),
+            "resolved_profile": resolved_profile,
+            "pinned_browser": pinned_browser,
+            "pinned_profile": pinned_profile,
+            "error": error,
+            "browsers": browsers,
+        }),
+    )
 }
 
 fn toolsets(request: &Request, home: &ProfileHome, tail: &str) -> Response {

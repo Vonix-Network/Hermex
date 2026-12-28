@@ -59,7 +59,7 @@ fn spawn(home: &ProfileHome, name: &str, args: &[&str]) -> Response {
         Ok(Some(pid)) => Response::json(200, &json!({"ok": true, "pid": pid, "name": name})),
         Ok(None) => detail(
             503,
-            "Hermes CLI is not installed or configured for this profile.",
+            "Hermex CLI is not installed or configured for this profile.",
         ),
         Err(error) if error.starts_with("Unknown action:") => detail(404, error),
         Err(error) => detail(500, error),
@@ -138,7 +138,7 @@ fn import_upload(request: &Request, profile: &ProfileHome) -> Response {
         ),
         Ok(None) => detail(
             503,
-            "Hermes CLI is not installed or configured for this profile.",
+            "Hermex CLI is not installed or configured for this profile.",
         ),
         Err(error) => detail(500, error),
     }
@@ -214,7 +214,7 @@ fn ops_route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
                 }
                 Ok(None) => detail(
                     503,
-                    "Hermes CLI is not installed or configured for this profile.",
+                    "Hermex CLI is not installed or configured for this profile.",
                 ),
                 Err(error) => detail(500, error),
             }
@@ -1101,7 +1101,7 @@ fn update_route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
                 }
                 Ok(None) => detail(
                     503,
-                    "Hermes CLI is not installed or configured for this profile.",
+                    "Hermex CLI is not installed or configured for this profile.",
                 ),
                 Err(error) => detail(500, error),
             }
@@ -1190,7 +1190,7 @@ fn gateway_lifecycle(request: &Request, home: &ProfileHome, path: &str) -> Respo
         Ok(Some(pid)) => Response::json(200, &json!({"ok": true, "pid": pid, "name": name})),
         Ok(None) => detail(
             503,
-            "Hermes CLI is not installed or configured for this profile.",
+            "Hermex CLI is not installed or configured for this profile.",
         ),
         Err(error) => detail(500, error),
     }

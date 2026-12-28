@@ -4,7 +4,7 @@
 Starts an installed or built Hermex binary in an isolated temporary profile, then exercises:
 - CLI surfaces (version/help/tools/config) and profile isolation
 - dashboard auth + HTML
-- REST API contract shapes used by the upstream Hermes v1.1.0 desktop renderer
+- REST API contract shapes used by the upstream Hermes v1.1.1 desktop renderer
   (config, env, model, providers/oauth, custom endpoints, sessions, cron, profiles, skills, tools,
   logs, analytics)
 - profile write/read round trips and clean shutdown / port release
@@ -270,7 +270,7 @@ def main() -> int:
         print("\n=== CLI / profile ===")
         result = run_cli(binary, env, ["--version"])
         check("--version succeeds", result.returncode == 0, result.stderr.strip()[:180])
-        check("--version mentions Hermes v1.1.0", "Hermes Agent v1.1.0" in result.stdout, result.stdout.splitlines()[0] if result.stdout else "")
+        check("--version mentions Hermex v1.1.1", "Hermex v1.1.1" in result.stdout and "4f19896848cf" in result.stdout, result.stdout.splitlines()[0] if result.stdout else "")
 
         result = run_cli(binary, env, ["--help"])
         check("--help succeeds", result.returncode == 0 and len(result.stdout) > 2000, f"{len(result.stdout)} chars")
@@ -432,7 +432,9 @@ def main() -> int:
                       and row.get("models") == ["harness-model"] for row in saved["endpoints"]))
         status, active, _ = api.request("POST", "/api/providers/custom-endpoints/harness-endpoint/activate")
         check("custom endpoint activation returns selected model",
-              status == 200 and active == {"ok": True, "provider": "custom", "model": "harness-model"})
+              status == 200 and isinstance(active, dict) and active.get("ok") is True
+              and active.get("provider") == "harness-endpoint" and active.get("model") == "harness-model",
+              f"status={status} body={str(active)[:200]}")
         status, deleted, _ = api.request("DELETE", "/api/providers/custom-endpoints/harness-endpoint")
         check("custom endpoint delete removes saved row",
               status == 200 and isinstance(deleted, dict) and deleted.get("endpoints") == [])

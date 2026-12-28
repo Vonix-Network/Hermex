@@ -234,9 +234,9 @@ function Invoke-ScriptInSandbox {
 }
 
 function Assert-FileHash([string]$Path, [string]$ExpectedHash, [string]$Message) {
-    Assert-Condition (Test-Path -LiteralPath $Path -PathType Leaf) "$Message — file exists ($Path)"
+    Assert-Condition (Test-Path -LiteralPath $Path -PathType Leaf) "$Message - file exists ($Path)"
     $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
-    Assert-Condition ($actual -eq $ExpectedHash) "$Message — SHA-256 matches"
+    Assert-Condition ($actual -eq $ExpectedHash) "$Message - SHA-256 matches"
 }
 
 function Test-ScheduledTaskExists([string]$Name) {

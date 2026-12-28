@@ -18,7 +18,9 @@ use crate::tools::ToolError;
 use chrono::Utc;
 use serde_json::{json, Map, Value};
 use std::collections::hash_map::DefaultHasher;
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};

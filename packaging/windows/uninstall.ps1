@@ -7,7 +7,7 @@ Removes the Scheduled Task HermexGateway, Startup-folder shortcuts, Start Menu
 shortcuts, removes %LOCALAPPDATA%\Programs\Hermex from the user PATH, deletes
 the install directory (hermex.exe and hermex-desktop.exe, helper scripts and the
 bundled skills copy), and leaves %USERPROFILE%\.hermex intact unless -Purge is
-supplied — that profile home holds the seeded `.hermex\skills` tree and every
+supplied - that profile home holds the seeded `.hermex\skills` tree and every
 user-edited skill.
 
 .PARAMETER Purge

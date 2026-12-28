@@ -363,11 +363,7 @@ pub struct WebServer {
 
 impl WebServer {
     pub fn new(mut config: WebServerConfig) -> Self {
-        if config
-            .token
-            .as_deref()
-            .map_or(true, |token| token.is_empty())
-        {
+        if config.token.as_deref().is_none_or(|token| token.is_empty()) {
             config.token = Some(generate_token());
         }
         if config.max_connections == 0 {
@@ -875,11 +871,10 @@ fn parse_head(head: &[u8]) -> Result<ParsedHead, RequestFailure> {
                 return Err(RequestFailure::new(400, "transfer-encoding is unsupported"))
             }
             "connection" => connection_value = Some(value.to_ascii_lowercase()),
-            "expect" => {
-                if value.eq_ignore_ascii_case("100-continue") {
-                    expect_continue = true;
-                }
+            "expect" if value.eq_ignore_ascii_case("100-continue") => {
+                expect_continue = true;
             }
+            "expect" => {}
             _ => {}
         }
         headers.push((name, value.to_owned()));
@@ -1268,14 +1263,14 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
             .await;
             return;
         }
-        if parsed.expect_continue && parsed.content_length > 0 {
-            if conn
+        if parsed.expect_continue
+            && parsed.content_length > 0
+            && conn
                 .write_all(b"HTTP/1.1 100 Continue\r\n\r\n", state.config.read_timeout)
                 .await
                 .is_err()
-            {
-                return;
-            }
+        {
+            return;
         }
         let body = match conn
             .read_body(parsed.content_length, state.config.read_timeout)
@@ -1366,7 +1361,7 @@ fn authenticate(state: &ServerState, headers: &[(String, String)]) -> AuthKind {
     AuthKind::Missing
 }
 
-fn bearer_token<'a>(headers: &'a [(String, String)]) -> Option<&'a str> {
+fn bearer_token(headers: &[(String, String)]) -> Option<&str> {
     let value = headers
         .iter()
         .find(|(name, _)| name == "authorization")
@@ -1756,9 +1751,10 @@ fn status_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
     )
 }
 
-static CODEX_MODELS_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, Vec<String>)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+type CodexModelsCache =
+    std::sync::Mutex<std::collections::BTreeMap<String, (std::time::Instant, Vec<String>)>>;
+static CODEX_MODELS_CACHE: std::sync::LazyLock<CodexModelsCache> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
 
 fn codex_models_for_home(home: &ProfileHome, refresh: bool) -> Result<Vec<String>, String> {
     let (token, _) = crate::provider::runtime::resolve_auth(home, "openai-codex", "")
@@ -2335,6 +2331,7 @@ fn model_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
     }
 }
 
+#[allow(dead_code)]
 fn query_param(path: &str, key: &str) -> Option<String> {
     let (_, query) = path.split_once('?')?;
     for pair in query.split('&') {
@@ -2994,28 +2991,28 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
         }),
         json!({
             "id": "openai-codex", "name": "ChatGPT or Codex Subscription", "flow": "device_code",
-            "cli_command": "hermes auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
+            "cli_command": "hermex auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
             "status": {"logged_in": false}
         }),
         json!({
             "id": "qwen-oauth", "name": "Qwen (legacy Qwen CLI login, discontinued)", "flow": "external",
-            "cli_command": "hermes model", "docs_url": "https://github.com/QwenLM/qwen-code",
+            "cli_command": "hermex model", "docs_url": "https://github.com/QwenLM/qwen-code",
             "status": {"logged_in": false}, "completion": "saved_model"
         }),
         json!({
             "id": "minimax-oauth", "name": "MiniMax (OAuth)", "flow": "device_code",
-            "cli_command": "hermes auth add minimax-oauth", "docs_url": "https://www.minimax.io",
+            "cli_command": "hermex auth add minimax-oauth", "docs_url": "https://www.minimax.io",
             "status": {"logged_in": false}
         }),
         json!({
             "id": "xai-oauth", "name": "xAI Grok OAuth (SuperGrok / Premium+)", "flow": "device_code",
-            "cli_command": "hermes auth add xai-oauth",
+            "cli_command": "hermex auth add xai-oauth",
             "docs_url": "https://hermes-agent.nousresearch.com/docs/guides/xai-grok-oauth",
             "status": {"logged_in": false}
         }),
         json!({
             "id": "anthropic", "name": "Anthropic Account", "flow": "external",
-            "cli_command": "hermes auth add anthropic",
+            "cli_command": "hermex auth add anthropic",
             "docs_url": "https://docs.claude.com/en/api/getting-started",
             "status": {"logged_in": false}
         }),
@@ -3048,7 +3045,7 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
             "id": provider_id.clone(),
             "name": name,
             "flow": "external",
-            "cli_command": format!("hermes auth add {provider_id}"),
+            "cli_command": format!("hermex auth add {provider_id}"),
             "docs_url": "",
             "status": {"logged_in": false},
         });
@@ -3343,7 +3340,7 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
         if request.method != "GET" {
             return method_not_allowed(&request.method, "GET");
         }
-        let detail = format!("{provider_id} has no sign-in Hermes can run");
+        let detail = format!("{provider_id} has no sign-in Hermex can run");
         if cli_login_profile(provider_id).is_none() {
             return oauth_detail(400, detail);
         }
@@ -3362,7 +3359,7 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
         if request.method != "DELETE" {
             return method_not_allowed(&request.method, "DELETE");
         }
-        let detail = format!("{provider_id} has no sign-in Hermes can run");
+        let detail = format!("{provider_id} has no sign-in Hermex can run");
         if cli_login_profile(provider_id).is_none() {
             return oauth_detail(400, detail);
         }
@@ -3393,7 +3390,7 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
         let Some(profile) = cli_login_profile(provider_id) else {
             let detail = if registered_external_profile(provider_id).is_some() {
                 format!(
-                    "{provider_id} uses an external CLI; run `hermes auth add {provider_id}` manually"
+                    "{provider_id} uses an external CLI; run `hermex auth add {provider_id}` manually"
                 )
             } else {
                 format!("Unknown provider {provider_id}")
@@ -3675,7 +3672,7 @@ fn disconnect_oauth_provider(
     };
     if !disconnectable {
         let hint = if provider_id == "claude-code" {
-            "Managed outside Hermes — run the disconnect command to remove it."
+            "Managed outside Hermex — run the disconnect command to remove it."
         } else {
             "Managed by that provider's CLI; remove it there."
         };
@@ -3828,6 +3825,7 @@ const IMPLEMENTED_DESKTOP_ROUTE_TEMPLATES: &[&str] = &[
     "/api/mcp/servers",
     "/api/mcp/servers/{param}/auth",
     "/api/mcp/servers/{param}/enabled",
+    "/api/mcp/servers/{param}/test",
     "/api/mcp/servers/{param}/test{param}",
     "/api/mcp/servers/{param}/tools",
     "/api/memory/providers/{param}/config",
@@ -3872,6 +3870,7 @@ const IMPLEMENTED_DESKTOP_ROUTE_TEMPLATES: &[&str] = &[
     "/api/profiles/{param}/soul",
     "/api/providers/oauth/{param}/accounts",
     "/api/providers/oauth/{param}/accounts/{param}",
+    "/api/providers/oauth/{param}/poll/{param}",
     "/api/providers/oauth/{param}/poll/{param}{param}",
     "/api/providers/oauth/{param}/submit",
     "/api/providers/oauth/{param}{param}",
@@ -3891,6 +3890,7 @@ const IMPLEMENTED_DESKTOP_ROUTE_TEMPLATES: &[&str] = &[
     "/api/skills/hub/uninstall",
     "/api/skills/hub/update",
     "/api/skills/hub/updates",
+    "/api/tools/browser/real-profile",
     "/api/tools/computer-use/permissions/grant",
     "/api/tools/computer-use/status",
     "/api/tools/terminal/backend",
@@ -4509,7 +4509,7 @@ fn internal_error(error: AppError) -> Response {
         AppError::UnsupportedEffect(_) => "unsupported-effect",
         AppError::Exit { .. } => "exit",
     };
-    eprintln!("hermes web: request failed ({category})");
+    eprintln!("hermex web: request failed ({category})");
     Response::error(500, "internal server error")
 }
 
@@ -4795,9 +4795,7 @@ pub(crate) fn parse_multipart(body: &[u8], boundary: &str) -> Option<UploadField
             let mut filename = None;
             let mut part_type = None;
             for line in headers.split("\r\n") {
-                let Some((name, value)) = line.split_once(':') else {
-                    return None;
-                };
+                let (name, value) = line.split_once(':')?;
                 if name.eq_ignore_ascii_case("content-disposition") {
                     filename = disposition_filename(value);
                 } else if name.eq_ignore_ascii_case("content-type") {
@@ -4876,15 +4874,13 @@ struct BusSession {
     sender: broadcast::Sender<(u64, Arc<SseEvent>)>,
 }
 
+type EventReplay = (
+    Vec<(u64, Arc<SseEvent>)>,
+    broadcast::Receiver<(u64, Arc<SseEvent>)>,
+);
+
 impl EventBus {
-    fn subscribe(
-        &self,
-        session: &str,
-        last_event_id: Option<u64>,
-    ) -> (
-        Vec<(u64, Arc<SseEvent>)>,
-        broadcast::Receiver<(u64, Arc<SseEvent>)>,
-    ) {
+    fn subscribe(&self, session: &str, last_event_id: Option<u64>) -> EventReplay {
         let mut sessions = self.sessions.lock().expect("event bus mutex poisoned");
         let entry = sessions
             .entry(session.to_owned())

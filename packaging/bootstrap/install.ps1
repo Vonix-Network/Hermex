@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Hermex one-command installer for Windows x64 — official bootstrap.
+# Hermex one-command installer for Windows x64 - official bootstrap.
 
 .DESCRIPTION
 Downloads the latest Hermex release from GitHub, verifies the published SHA-256 of
@@ -15,7 +15,7 @@ script from Vonix-Network/Hermex main), or run this file directly:
 
   irm https://raw.githubusercontent.com/Vonix-Network/Hermex/main/packaging/bootstrap/install.ps1 | iex
 
-  # opt-in flags (a piped script takes no arguments — set env vars instead):
+  # opt-in flags (a piped script takes no arguments - set env vars instead):
   $env:HERMEX_INSTALL_TRAY = "1"; irm https://hermex.vonix.network/installer | iex
   $env:HERMEX_INSTALL_AUTOSTART = "1"; irm https://hermex.vonix.network/installer | iex
   $env:HERMEX_INSTALL_VERSION = "v1.1.1-rs"; irm https://hermex.vonix.network/installer | iex
@@ -123,7 +123,7 @@ try {
     Write-Host "Installing Hermex ..."
     # Run the bundled installer in memory. Stock Windows execution policy (Restricted)
     # blocks invoking a .ps1 file from disk ("UnauthorizedAccess"), while in-memory
-    # scriptblocks — the same mechanism as `irm ... | iex` — run with no policy change.
+    # scriptblocks - the same mechanism as `irm ... | iex` - run with no policy change.
     # The installer finds its helper files via $PSScriptRoot, so insert an assignment
     # right after its param block pointing at the extracted kit directory.
     $kitDirPath = $kitInstaller.DirectoryName
@@ -168,7 +168,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wPa
     try {
         $sig = Get-AuthenticodeSignature -LiteralPath $installedExe
         if ($sig.Status -eq "Valid" -and $sig.SignerCertificate) {
-            Write-Host "Signature: valid — $($sig.SignerCertificate.Subject)"
+            Write-Host "Signature: valid - $($sig.SignerCertificate.Subject)"
         } else {
             Write-Warning "hermex.exe is not Authenticode-signed ($($sig.Status)). Windows 11 Smart App Control on stock machines blocks unsigned apps; see docs/CODE-SIGNING.md."
         }

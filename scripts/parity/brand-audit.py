@@ -26,8 +26,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-CAP = re.compile(r"Hermes")
-LOWER = re.compile(r"(?<![A-Za-z0-9_])hermes(?![A-Za-z0-9_])")
+# Product-visible brand words only: code identifiers such as `HermesConnection`,
+# package aliases (`@hermes/shared`) and compatibility keys (`hermes-desktop-...`)
+# are not user-facing brand copy.
+CAP = re.compile(r"(?<![A-Za-z0-9_])Hermes(?![A-Za-z0-9_])")
+LOWER = re.compile(r"(?<![A-Za-z0-9_@/.-])hermes(?![A-Za-z0-9_@/.-])")
 
 ALLOW_PREFIXES = (
     "parity/",
@@ -158,6 +161,7 @@ def scan() -> tuple[dict[str, int], list[tuple[str, int, int]]]:
 def self_test() -> int:
     cases = [
         ("src/x.rs", "Hermes Agent", (1, 0)),
+        ("src/x.rs", "HermesConnection + @hermes/shared + hermes-desktop-key", (0, 0)),
         ("src/x.rs", "HERMES_HOME + hermex + HERMES_X", (0, 0)),
         ("src/x.rs", "run hermes --version; ~/.hermes", (0, 1)),
         ("LICENSE", "Hermes Agent", (0, 0)),

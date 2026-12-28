@@ -283,7 +283,7 @@ impl PluginScope {
 }
 
 /// One `oauth:` entry of a plugin manifest (`hermes_cli/plugin_oauth.py`). Holds variable names,
-/// never their values; Hermes signs in, stores and refreshes the grant.
+/// never their values; Hermex signs in, stores and refreshes the grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OAuthClient {
     pub id: String,
@@ -744,7 +744,7 @@ fn oauth_hermes_owned_env(name: &str) -> bool {
     }) {
         return true;
     }
-    // Core-owned platform / gateway / Hermes variables (`OPTIONAL_ENV_VARS`,
+    // Core-owned platform / gateway / Hermex variables (`OPTIONAL_ENV_VARS`,
     // `_EXTRA_ENV_KEYS`, setup-hidden env). Provider credentials above come from the catalog.
     name.starts_with("HERMES_")
         || matches!(
@@ -854,7 +854,7 @@ pub fn parse_oauth_clients(manifest: &Value) -> (Vec<OAuthClient>, Vec<String>) 
                 ));
             } else if truthy && name_str.is_some_and(oauth_hermes_owned_env) {
                 entry_problems.push(format!(
-                    "{where_}.{field}: {} is a variable Hermes uses itself; declare the plugin's own",
+                    "{where_}.{field}: {} is a variable Hermex uses itself; declare the plugin's own",
                     name_str.unwrap_or("")
                 ));
             }
@@ -1020,7 +1020,7 @@ pub struct PluginManifest {
     pub requires_env: Vec<String>,
     /// Optional environment variables the plugin reads when present (`optional_env`).
     pub optional_env: Vec<String>,
-    /// Provider ids whose sign-in Hermes attaches for this plugin (`requires_auth`).
+    /// Provider ids whose sign-in Hermex attaches for this plugin (`requires_auth`).
     pub requires_auth: Vec<String>,
     pub provides_browser_providers: Vec<String>,
     pub provides_web_providers: Vec<String>,
@@ -1066,7 +1066,7 @@ impl PluginManifest {
             .iter()
             .map(|client| {
                 format!(
-                    "Signs in to {} at {} for {} with `hermes auth add {}:{}` (Hermes stores and refreshes the token; the plugin never receives it)",
+                    "Signs in to {} at {} for {} with `hermes auth add {}:{}` (Hermex stores and refreshes the token; the plugin never receives it)",
                     client.id,
                     client.idp_hosts(),
                     client.hosts.join(", "),
@@ -1096,14 +1096,14 @@ impl PluginManifest {
     }
 
     /// Catalog admission on top of the `oauth:` shape (`plugin_oauth.oauth_admission_problems`):
-    /// client variables must be declared, ids must not shadow a Hermes sign-in provider, and a
+    /// client variables must be declared, ids must not shadow a Hermex sign-in provider, and a
     /// plugin named `custom` cannot declare OAuth clients.
     pub fn oauth_admission_problems(&self, plugin_dir: &Path) -> Vec<String> {
         let mut problems = self.oauth_problems.clone();
         for client in &self.oauth {
             if crate::provider::plugin::CORE_SIGN_IN_PROVIDERS.contains(&client.id.as_str()) {
                 problems.push(format!(
-                    "oauth id {} is a Hermes sign-in provider; pick another id",
+                    "oauth id {} is a Hermex sign-in provider; pick another id",
                     python_repr(&client.id)
                 ));
             }
@@ -1172,7 +1172,7 @@ impl PluginManifest {
             for url in &urls {
                 if text.contains(url) {
                     warnings.push(format!(
-                        "oauth: {relative} names the token URL {url}; Hermes refreshes the grant, so the plugin should not call it"
+                        "oauth: {relative} names the token URL {url}; Hermex refreshes the grant, so the plugin should not call it"
                     ));
                 }
             }
@@ -4742,7 +4742,7 @@ pub const VERDICT_HOST: &str = "host";
 pub const VERDICT_IN_PROCESS: &str = "in_process";
 pub const VERDICT_PORTABLE: &str = "portable";
 
-/// Top-level packages that are Hermes's own process state when imported by a plugin.
+/// Top-level packages that are Hermex's own process state when imported by a plugin.
 pub const HERMES_PACKAGES: &[&str] = &[
     "agent",
     "tools",
@@ -4779,7 +4779,7 @@ pub const HOST_UNSUPPORTED_CTX_METHODS: &[(&str, &str)] = &[
     ),
     (
         "register_browser_page_backend",
-        "browser-vault fill scripts carry credentials that stay in the Hermes process",
+        "browser-vault fill scripts carry credentials that stay in the Hermex process",
     ),
     (
         "register_platform",
@@ -4815,7 +4815,7 @@ pub const HOST_UNSUPPORTED_CTX_METHODS: &[(&str, &str)] = &[
     ),
     (
         "fork_session",
-        "the returned handle tracks a fork thread of the live session agent in the Hermes process",
+        "the returned handle tracks a fork thread of the live session agent in the Hermex process",
     ),
     (
         "post_card",
@@ -4897,7 +4897,7 @@ pub fn audit_plugin_dir(plugin_dir: &Path, manifest: Option<&PluginManifest>) ->
         .unwrap_or("");
     if kind == "platform" {
         reasons.push(
-            "kind 'platform': gateway platform adapters run in the Hermes process".to_owned(),
+            "kind 'platform': gateway platform adapters run in the Hermex process".to_owned(),
         );
     }
     let dashboard = plugin_dir.join("dashboard");
@@ -5361,7 +5361,7 @@ fn scan_python_source(
             if lhs.contains('.') {
                 if let Some(resolved) = resolve_chain_text(&lhs, &aliases) {
                     reasons.push(format!(
-                        "{relative}:{line_number} patches {resolved} (a Hermes module attribute; the host's copy is not the one Hermes runs)"
+                        "{relative}:{line_number} patches {resolved} (a Hermex module attribute; the host's copy is not the one Hermex runs)"
                     ));
                 }
             }
@@ -5408,7 +5408,7 @@ fn scan_python_source(
                         {
                             if let Some(owner) = resolve_chain(&arg_segments, &aliases) {
                                 reasons.push(format!(
-                                    "{relative}:{line_number} setattr() on {owner} (patches a Hermes module)"
+                                    "{relative}:{line_number} setattr() on {owner} (patches a Hermex module)"
                                 ));
                             }
                         }
@@ -5453,7 +5453,7 @@ fn scan_python_source(
                                 && matches!(attr, "register" | "register_provider"));
                             if direct && !model_provider_contract {
                                 reasons.push(format!(
-                                    "{relative}:{line_number} calls {target}() directly instead of through ctx (registers in the host, not in Hermes)"
+                                    "{relative}:{line_number} calls {target}() directly instead of through ctx (registers in the host, not in Hermex)"
                                 ));
                             }
                         }
@@ -6488,14 +6488,14 @@ impl PluginContributionRegistry {
                     );
                 if !admitted {
                     let rule = if kind == ProviderKind::LoginBackend {
-                        "password-manager login backends are accepted only from plugins bundled with Hermes or installed from the Hermes plugin catalog at tier verified or official (published by the password-manager vendor itself or by Nous)"
+                        "password-manager login backends are accepted only from plugins bundled with Hermex or installed from the Hermex plugin catalog at tier verified or official (published by the password-manager vendor itself or by Nous)"
                     } else {
-                        "browser page backends (which carry browser_vault fill scripts) are accepted only from plugins bundled with Hermes or installed from the Hermes plugin catalog at tier verified or official"
+                        "browser page backends (which carry browser_vault fill scripts) are accepted only from plugins bundled with Hermex or installed from the Hermex plugin catalog at tier verified or official"
                     };
                     let detail = match contributor.catalog_tier.as_deref() {
                         Some(tier) => format!("{rule}; catalog entry is tier {tier}"),
                         None => format!(
-                            "{rule}; this plugin was not installed from the Hermes plugin catalog (a local directory or Git URL install)"
+                            "{rule}; this plugin was not installed from the Hermex plugin catalog (a local directory or Git URL install)"
                         ),
                     };
                     self.warn(format!(

@@ -407,7 +407,7 @@ Get-ChildItem -LiteralPath $InstallDir -File -ErrorAction SilentlyContinue | For
 try {
     $sig = Get-AuthenticodeSignature -LiteralPath $TargetExe
     if ($sig.Status -eq "Valid" -and $sig.SignerCertificate) {
-        Write-Host "Signature: valid — $($sig.SignerCertificate.Subject)"
+        Write-Host "Signature: valid - $($sig.SignerCertificate.Subject)"
     } else {
         Write-Warning "hermex.exe is not Authenticode-signed ($($sig.Status)). Windows 11 Smart App Control on stock machines blocks unsigned apps; see docs/CODE-SIGNING.md."
     }

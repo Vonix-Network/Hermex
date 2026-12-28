@@ -240,8 +240,8 @@ fn image_selection(context: &ToolContext) -> Option<String> {
 /// Oracle `selection_error` wording for the `image_gen` section.
 fn image_selection_error(selection: &str, failure: &str) -> String {
     format!(
-        "image_gen is configured to use {selection} (set via hermes tools), but {failure}. \
-         Run 'hermes tools' to change it."
+        "image_gen is configured to use {selection} (set via hermex tools), but {failure}. \
+         Run 'hermex tools' to change it."
     )
 }
 
@@ -259,8 +259,8 @@ fn image_no_backend_message() -> String {
      Missing requirements:\n  - FAL_KEY environment variable is not set\n\n\
      To enable image generation, do one of:\n  \
      1. Get a free API key at https://fal.ai and set FAL_KEY=<your-key> (then restart the session)\n  \
-     3. Configure a different image_gen provider via `hermes tools` → Image Generation \
-     (run `hermes plugins list` to see installed backends)"
+     3. Configure a different image_gen provider via `hermex tools` → Image Generation \
+     (run `hermex plugins list` to see installed backends)"
         .to_owned()
 }
 
@@ -279,12 +279,12 @@ fn handle_image_generate(context: &ToolContext, arguments: &Value) -> Result<Val
                 configured(context, "image_gen.provider").unwrap_or_else(|| selected.to_owned());
             format!(
                 "image_gen.provider='{name}' is set but no plugin registered that name. \
-                 Run `hermes plugins list` to see available image gen backends."
+                 Run `hermex plugins list` to see available image gen backends."
             )
         }
         Some("nous") => image_selection_error(
             "nous",
-            "Local Nous Portal support has been removed. Hermex Router is coming soon; connect to a remote Hermes instance for Nous Portal models.",
+            "Local Nous Portal support has been removed. Hermex Router is coming soon; connect to a remote Hermex instance for Nous Portal models.",
         ),
         Some("fal") if !fal_key => image_selection_error("fal", "FAL_KEY is not set"),
         _ if fal_key => "an image provider credential is configured (FAL_KEY), but this build \
@@ -326,7 +326,7 @@ fn handle_video_generate(context: &ToolContext, arguments: &Value) -> Result<Val
     let Some(provider) = configured_provider else {
         return Err(provider_unavailable(
             "video_generate",
-            "No video generation backend is configured. Run `hermes tools` → Video \
+            "No video generation backend is configured. Run `hermex tools` → Video \
              Generation to enable one (xAI, FAL, OpenRouter, or DeepInfra).",
         ));
     };
@@ -335,8 +335,8 @@ fn handle_video_generate(context: &ToolContext, arguments: &Value) -> Result<Val
             "video_generate",
             format!(
                 "video_gen.provider='{provider}' is set but no plugin registered that name. \
-                 Run `hermes plugins list` to see installed video gen backends, or \
-                 `hermes tools` → Video Generation to pick one."
+                 Run `hermex plugins list` to see installed video gen backends, or \
+                 `hermex tools` → Video Generation to pick one."
             ),
         ));
     }
@@ -381,7 +381,7 @@ fn handle_video_generate(context: &ToolContext, arguments: &Value) -> Result<Val
                 format!("{key}: {reason}.")
             } else {
                 format!(
-                    "The configured video model does not take {key}. Leave it out, or pick a model that does in `hermes tools` → Video Generation."
+                    "The configured video model does not take {key}. Leave it out, or pick a model that does in `hermex tools` → Video Generation."
                 )
             };
             return Err(invalid(message));
@@ -469,13 +469,13 @@ fn run_xai_video_tool(
         return Err(provider_unavailable(
             &format!("xai_video_{op}"),
             "xAI video edit/extend tools require `video_gen.provider` to be configured as \
-             `xai` via `hermes tools` -> Video Generation",
+             `xai` via `hermex tools` -> Video Generation",
         ));
     }
     if xai_credential_source(context).is_none() {
         return Err(provider_unavailable(
             &format!("xai_video_{op}"),
-            "No xAI credentials found. Sign in via `hermes auth add xai-oauth` (SuperGrok / \
+            "No xAI credentials found. Sign in via `hermex auth add xai-oauth` (SuperGrok / \
              Premium+) or set XAI_API_KEY from https://console.x.ai/.",
         ));
     }
@@ -898,58 +898,58 @@ const TTS_BLOCKED_PROC_SUFFIXES: &[&str] = &[
 const TTS_READ_DENIED_DIRS: &[(&str, &str, &str)] = &[
     (
         "mcp-tokens",
-        "is the Hermes MCP token directory and cannot be read directly.",
-        "is a Hermes MCP token file and cannot be read directly.",
+        "is the Hermex MCP token directory and cannot be read directly.",
+        "is a Hermex MCP token file and cannot be read directly.",
     ),
     (
         "browser-profile",
-        "is the Hermes real-profile browser snapshot directory (copied cookies/logins) and cannot be read directly.",
-        "is inside the Hermes real-profile browser snapshot (copied cookies/logins) and cannot be read directly.",
+        "is the Hermex real-profile browser snapshot directory (copied cookies/logins) and cannot be read directly.",
+        "is inside the Hermex real-profile browser snapshot (copied cookies/logins) and cannot be read directly.",
     ),
     (
         "vault",
-        "is the Hermes credential vault directory and cannot be read directly (secrets are filled server-side by browser_vault).",
-        "is inside the Hermes credential vault (encrypted secrets + local key) and cannot be read directly (browser_vault resolves them server-side).",
+        "is the Hermex credential vault directory and cannot be read directly (secrets are filled server-side by browser_vault).",
+        "is inside the Hermex credential vault (encrypted secrets + local key) and cannot be read directly (browser_vault resolves them server-side).",
     ),
     (
         "webapp",
-        "is the Hermes Webapp sign-in directory and cannot be read directly.",
-        "is a Hermes Webapp sign-in file (the browser credential or its sign-in records) and cannot be read directly.",
+        "is the Hermex Webapp sign-in directory and cannot be read directly.",
+        "is a Hermex Webapp sign-in file (the browser credential or its sign-in records) and cannot be read directly.",
     ),
     (
         "pairing",
-        "is a Hermes credential store directory and cannot be read directly.",
-        "is inside a Hermes credential store and cannot be read directly.",
+        "is a Hermex credential store directory and cannot be read directly.",
+        "is inside a Hermex credential store and cannot be read directly.",
     ),
     (
         "platforms/pairing",
-        "is a Hermes credential store directory and cannot be read directly.",
-        "is inside a Hermes credential store and cannot be read directly.",
+        "is a Hermex credential store directory and cannot be read directly.",
+        "is inside a Hermex credential store and cannot be read directly.",
     ),
     (
         "whatsapp/session",
-        "is a Hermes credential store directory and cannot be read directly.",
-        "is inside a Hermes credential store and cannot be read directly.",
+        "is a Hermex credential store directory and cannot be read directly.",
+        "is inside a Hermex credential store and cannot be read directly.",
     ),
     (
         "platforms/whatsapp/session",
-        "is a Hermes credential store directory and cannot be read directly.",
-        "is inside a Hermes credential store and cannot be read directly.",
+        "is a Hermex credential store directory and cannot be read directly.",
+        "is inside a Hermex credential store and cannot be read directly.",
     ),
     (
         "matrix/store",
-        "is a Hermes credential store directory and cannot be read directly.",
-        "is inside a Hermes credential store and cannot be read directly.",
+        "is a Hermex credential store directory and cannot be read directly.",
+        "is inside a Hermex credential store and cannot be read directly.",
     ),
     (
         "platforms/matrix/store",
-        "is a Hermes credential store directory and cannot be read directly.",
-        "is inside a Hermes credential store and cannot be read directly.",
+        "is a Hermex credential store directory and cannot be read directly.",
+        "is inside a Hermex credential store and cannot be read directly.",
     ),
     (
         "backend_migration",
-        "is a Hermes credential store directory and cannot be read directly.",
-        "is inside a Hermes credential store and cannot be read directly.",
+        "is a Hermex credential store directory and cannot be read directly.",
+        "is inside a Hermex credential store and cannot be read directly.",
     ),
 ];
 
@@ -1044,7 +1044,7 @@ fn tts_read_block_error(
             .any(|home| resolved.starts_with(home.join("skills").join(".hub")));
         if skills_hub {
             Some(
-                "is an internal Hermes cache file and cannot be read directly to prevent \
+                "is an internal Hermex cache file and cannot be read directly to prevent \
                  prompt injection. Use the skills_list or skill_view tools instead."
                     .to_owned(),
             )
@@ -1057,7 +1057,7 @@ fn tts_read_block_error(
             });
             if credential {
                 Some(format!(
-                    "is a Hermes credential store and cannot be read directly. Provider tools \
+                    "is a Hermex credential store and cannot be read directly. Provider tools \
                      consume these credentials through internal channels.{TTS_DID_SUFFIX}"
                 ))
             } else {
@@ -1138,7 +1138,7 @@ fn tts_output_has_media_directive(value: &str) -> bool {
     false
 }
 
-/// `(hermes_homes, guard_homes)`: the profile home (plus the Hermes root above
+/// `(hermes_homes, guard_homes)`: the profile home (plus the Hermex root above
 /// a named profile) and, for the OS-home credential guards, `$HOME`.
 fn tts_guard_homes(context: &ToolContext) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     fn push_unique(list: &mut Vec<std::path::PathBuf>, path: std::path::PathBuf) {
@@ -1527,7 +1527,7 @@ fn handle_x_search(context: &ToolContext, arguments: &Value) -> Result<Value, To
     }
     Err(provider_unavailable(
         "x_search",
-        "No xAI credentials available. Run `hermes auth add xai-oauth` to sign in with your \
+        "No xAI credentials available. Run `hermex auth add xai-oauth` to sign in with your \
          SuperGrok subscription, or set XAI_API_KEY",
     ))
 }
@@ -1578,7 +1578,7 @@ pub(super) fn register_media_tools(registry: &mut ToolRegistry) -> Result<(), Re
 
     registry.register(
         "video_generate",
-        "Generate video from text, a still image or reference images (configured model). Pass `image_url` to animate an image or `reference_image_urls` for reference-to-video. Source-video edits and audio-driven avatars are available only when listed below for the configured model. The backend and model family are user-configured via `hermes tools` → Video Generation; the agent does not pick them. Long-running generations may take 30 seconds to several minutes — the call blocks until the video is ready. Returns the result in the `video` field — either an HTTP URL or an absolute file path; reference it in your response using the current platform's file-delivery convention.",
+        "Generate video from text, a still image or reference images (configured model). Pass `image_url` to animate an image or `reference_image_urls` for reference-to-video. Source-video edits and audio-driven avatars are available only when listed below for the configured model. The backend and model family are user-configured via `hermex tools` → Video Generation; the agent does not pick them. Long-running generations may take 30 seconds to several minutes — the call blocks until the video is ready. Returns the result in the `video` field — either an HTTP URL or an absolute file path; reference it in your response using the current platform's file-delivery convention.",
         ToolSchema::new()
             .property_documented(
                 "prompt",

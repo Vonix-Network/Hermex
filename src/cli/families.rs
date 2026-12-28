@@ -934,7 +934,7 @@ fn subcommands_for(command: &str) -> Option<&'static str> {
         "model" => "show set",
         "models" => "list",
         "plugins" => "list inspect",
-        "profile" => "list use create show",
+        "profile" => "list use create show delete export import rename describe",
         "project" => "list create show switch",
         "secrets" => "bitwarden onepassword",
         "sessions" => "list path browse export repair",

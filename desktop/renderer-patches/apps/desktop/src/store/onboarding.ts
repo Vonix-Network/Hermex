@@ -55,7 +55,7 @@ import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResp
 type PkceStart = Extract<OAuthStartResponse, { flow: 'pkce' }>
 type DeviceStart = Extract<OAuthStartResponse, { flow: 'device_code' }>
 
-/** Hermes runs the provider CLI's own sign-in: the page it opened, a code the user pastes back, and what the
+/** Hermex runs the provider CLI's own sign-in: the page it opened, a code the user pastes back, and what the
  *  CLI said to the last code. `opened` is the page the app opened (null until the CLI printed one). Which account
  *  and which backend session it is live only in `$cliSignInAttempt`. */
 export interface CliLoginFlow {
@@ -148,7 +148,7 @@ export interface DesktopOnboardingState {
   localEndpoint: boolean
   /** True when the backend still owes this user the one-time free-tier
    *  introduction AND the free tier is what carries inference. It makes the
-   *  overlay show its "Hermes is ready" screen once even though the app is
+   *  overlay show its "Hermex is ready" screen once even though the app is
    *  configured. The backend's `notice_pending` flag is the only source of
    *  truth — there is no renderer latch — so an ack clears it everywhere. */
   freeTierReady: boolean
@@ -372,7 +372,7 @@ export function settleLocalRuntimeNotice(runtime: RuntimeReadinessResult) {
 // The Webapp has no Local models pane (the flag is Electron-only), so there the way forward it can
 // offer is another model, and the sentence must not send the user to a pane they cannot open.
 const WEBAPP_LOCAL_RUNTIME_DOWN =
-  "The local model server isn't running. Install or start the runtime in the Hermes desktop app or run `hermes model` in a terminal, or choose another model."
+  "The local model server isn't running. Install or start the runtime in the Hermex desktop app or run `hermes model` in a terminal, or choose another model."
 
 // Desktop has the pane, so its notice names it next to the button that opens it.
 const DESKTOP_LOCAL_RUNTIME_DOWN =
@@ -395,7 +395,7 @@ function keepConfiguredWithLocalRuntimeDown(reason: string) {
 }
 
 function notifyReady(provider: string) {
-  notify({ kind: 'success', title: 'Hermes is ready', message: `${provider} connected.` })
+  notify({ kind: 'success', title: 'Hermex is ready', message: `${provider} connected.` })
 }
 
 // Human-friendly labels for tools auto-routed through the Nous Tool Gateway,
@@ -664,7 +664,7 @@ async function completeWithModelConfirm(
         return
       }
 
-      onFail(error instanceof Error ? error.message : 'Hermes could not save the selected model.')
+      onFail(error instanceof Error ? error.message : 'Hermex could not save the selected model.')
 
       return
     }
@@ -735,8 +735,8 @@ function providerResolutionFailure(reason: null | string) {
   const detail = reason?.trim()
 
   return detail
-    ? `Connected, but Hermes still cannot resolve a usable provider. ${detail}`
-    : 'Connected, but Hermes still cannot resolve a usable provider.'
+    ? `Connected, but Hermex still cannot resolve a usable provider. ${detail}`
+    : 'Connected, but Hermex still cannot resolve a usable provider.'
 }
 
 /** Re-read the OAuth provider list into the onboarding cache. Exported so a
@@ -886,7 +886,7 @@ export function startManualProviderOAuth(providerId: string, profile?: ProfileSc
     notify({
       kind: 'info',
       title: 'Hermex Router is coming soon',
-      message: 'Local Nous Portal support has been removed. Connect to a remote Hermes instance that owns Nous Portal auth and models.'
+      message: 'Local Nous Portal support has been removed. Connect to a remote Hermex instance that owns Nous Portal auth and models.'
     })
     return
   }
@@ -903,7 +903,7 @@ export function startManualProviderOAuth(providerId: string, profile?: ProfileSc
   }
 }
 
-/** Where a Hermes Cloud sign-in lands: the Nous login is the install's (one grant every profile
+/** Where a Hermex Cloud sign-in lands: the Nous login is the install's (one grant every profile
  *  shares), held by the gateway that owns Cloud machines -- this computer's on Desktop, the serving
  *  one in the Webapp -- under its default profile, whichever connection the window shows. `authHost`:
  *  that default is this machine's own even under a remote override for it, the one the pass mint reads. */
@@ -913,7 +913,7 @@ export const CLOUD_NOUS_SIGN_IN_SCOPE = {
   profile: 'default'
 } as const
 
-/** Sign in to Nous again for Hermes Cloud (a login the portal refuses machines to). Its success is
+/** Sign in to Nous again for Hermex Cloud (a login the portal refuses machines to). Its success is
  *  heard like every Nous sign-in's (lib/cloud-signin.ts). */
 export function startCloudNousSignIn() {
   startManualProviderOAuth('nous', CLOUD_NOUS_SIGN_IN_SCOPE)
@@ -1052,7 +1052,7 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
         kind: 'info',
         title: 'Runtime not ready',
         message:
-          'Hermes Desktop could not verify the running backend on startup. Some features may be unavailable until the gateway is reachable.'
+          'Hermex Desktop could not verify the running backend on startup. Some features may be unavailable until the gateway is reachable.'
       })
     }
 
@@ -1152,7 +1152,7 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
     notify({
       kind: 'info',
       title: 'Hermex Router is coming soon',
-      message: 'Local Nous Portal support has been removed. Connect to a remote Hermes instance that owns Nous Portal auth and models.'
+      message: 'Local Nous Portal support has been removed. Connect to a remote Hermex instance that owns Nous Portal auth and models.'
     })
     return
   }
@@ -1167,7 +1167,7 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   endCliAttempt()
 
   if (provider.flow === 'external') {
-    // Its CLI is not installed where Hermes runs: stop at the pick with the install sentence, nothing saved.
+    // Its CLI is not installed where Hermex runs: stop at the pick with the install sentence, nothing saved.
     if (provider.cli_missing) {
       setFlow({ status: 'error', provider, message: provider.cli_missing })
 
@@ -1688,7 +1688,7 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
       provider,
       message:
         reason?.trim() ||
-        `Hermes still cannot reach ${provider.name}. Run \`${provider.cli_command}\` in a terminal first.`
+        `Hermex still cannot reach ${provider.name}. Run \`${provider.cli_command}\` in a terminal first.`
     })
   )
 }
@@ -1873,7 +1873,7 @@ export async function saveOnboardingLocalEndpoint(
     if (!runtime.ready) {
       const detail = (runtime.reason ?? '').trim()
 
-      return { ok: false, message: detail || `Saved, but Hermes still cannot reach ${resolvedUrl}.` }
+      return { ok: false, message: detail || `Saved, but Hermex still cannot reach ${resolvedUrl}.` }
     }
 
     notifyReady('Local / custom endpoint')

@@ -35,9 +35,9 @@ stronger isolation, a local dashboard, a Tauri desktop app, and parity evidence 
 instead of claimed. It installs **beside** a normal Hermes installation without collisions —
 separate binary name, install directory, profile home, shortcuts, and scheduled-task identity.
 
-> **Current pin:** upstream Hermes **v1.1.0**
-> (commit [`064c0c9d`](parity/UPSTREAM-PIN.json)) · **Latest Hermex release:**
-> [`v1.1.0-rs`](https://github.com/Vonix-Network/Hermex/releases/latest) ·
+> **Current pin:** upstream Hermes **v1.1.1**
+> (commit [`4f19896848cf`](parity/UPSTREAM-PIN.json)) · **Latest Hermex release:**
+> [`releases/latest`](https://github.com/Vonix-Network/Hermex/releases/latest) ·
 > **Status:** full Hermex Desktop + backend release line — see
 > [Parity and status](#parity-and-status) for verified scope and remaining open items.
 
@@ -158,7 +158,7 @@ bridge socket, the ConPTY helper, and the dashboard port (`HERMEX_STATE_DIR`,
 
 ## Hermex Desktop
 
-`hermex-desktop.exe` is the Hermex Desktop product: the pinned upstream Hermes v1.0.8
+`hermex.exe` is the unified Hermex Desktop + backend product: the pinned upstream Hermes v1.1.1
 React/TypeScript renderer embedded in a **Tauri v2** Rust shell. It starts the Hermex web
 server and gateway in-process on loopback, maps the renderer's `window.hermesDesktop`
 bridge to Rust/Tauri commands, and uses only the isolated Hermex profile. The window is
@@ -187,26 +187,28 @@ tracked in [`desktop/ACCEPTANCE.md`](desktop/ACCEPTANCE.md) and
 Hermex is developed against a **pinned upstream oracle**, not against memory:
 
 - **Pin:** [`parity/UPSTREAM-PIN.json`](parity/UPSTREAM-PIN.json) — currently Hermes
-  v1.1.0, commit `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`.
-- **Recorded CLI corpus:** replays **18/18** against the v1.1.0 oracle
-  ([`parity/`](parity/)).
+  v1.1.1, commit `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`.
+- **Recorded CLI corpus:** replays **18/18** against its recorded oracle cases
+  ([`parity/`](parity/)); v1.1.1 parity evidence is tracked in `docs/PARITY-MATRIX.md` and
+  `docs/APP-FUNCTIONAL-SWEEP.md`.
 - **Plan of record:** [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md) — every lane and item,
   closed only with reachable code, deterministic tests, a green gate, and recorded
   evidence. [`PORT_STATUS.md`](PORT_STATUS.md) is the port ledger;
   [`PORT-DECISIONS.md`](PORT-DECISIONS.md) records the architecture decisions (identity,
   isolation, dashboard, desktop, automation).
-- **Known gaps are written down:** the remaining v1.0.6–v1.1.0 backend delta items,
-  desktop shell completeness, Windows-host install proof, container runtime proof, and
-  code signing are tracked openly in the checklist and
-  [`docs/RELEASE-READINESS.md`](docs/RELEASE-READINESS.md) rather than hidden.
+- **Known gaps are written down:** remaining owner-account/owner-decision items (third-party
+  OAuth accounts, Azure Artifact Signing, production backup replay, visual Electron-oracle diff)
+  and platform limits (no container runtime on the build host) are tracked openly in
+  [`PORT_STATUS.md`](PORT_STATUS.md), [`docs/PARITY-MATRIX.md`](docs/PARITY-MATRIX.md), and
+  [`docs/MIGRATION-TO-HERMEX.md`](docs/MIGRATION-TO-HERMEX.md) rather than hidden.
 
 ### Release naming
 
 | Situation | Tag | Meaning |
 | --- | --- | --- |
-| Upstream release port | `v1.1.0-rs` | Rust port of upstream Hermes v1.1.0 |
-| Local patch on that upstream | `v1.1.0-p1-rs`, `v1.1.0-p2-rs`, … | Hermex fixes between upstream releases |
-| Next upstream release | `v1.1.1-rs` | Patch counter resets |
+| Upstream release port | `v1.1.1-rs` and local patches `v1.1.1-pN-rs` | Rust port of upstream Hermes v1.1.1 |
+| Historical upstream | `v1.1.0-rs`, `v1.1.0-pN-rs` | Earlier upstream pin |
+| Next upstream release | next upstream `v*-rs` | Patch counter resets |
 
 The `-rs` suffix marks the Rust port; `-pN` never represents a new upstream version.
 Release assets publish only after both the build matrix and the full test gate pass in

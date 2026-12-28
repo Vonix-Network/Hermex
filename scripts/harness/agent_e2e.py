@@ -23,6 +23,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -770,6 +771,78 @@ def main() -> int:
         migrated_text = (old_config_profile / "config.yaml").read_text(encoding="utf-8") if (old_config_profile / "config.yaml").exists() else ""
         migration_surface.check("config.migrate.v1-to-current", cm.returncode == 0 and "_config_version: 59" in migrated_text and (old_config_profile / "config.yaml.bak").is_file(), (cm.stdout + cm.stderr)[:250])
 
+        # Profile lifecycle CLI parity: create -> scrub/export -> import -> rename -> describe -> delete
+        cli_profile_home = temp_root / "cli-profile-home"
+        cli_profile_env = exec_env(user_home, cli_profile_home, decoy)
+        created = run_cli(binary, ["profile", "create", "exportme"], cli_profile_env, timeout=20)
+        source_profile = cli_profile_home / "profiles" / "exportme"
+        (source_profile / "config.yaml").write_text(
+            "model:\n  provider: mockcustom\n  default: demo-model\nproviders:\n  lab:\n    api_key: sk-live-PLANTEDCLI123\n    base_url: https://lab.example/v1\n",
+            encoding="utf-8",
+        )
+        (source_profile / "SOUL.md").write_text("CLI_PROFILE_SOUL\n", encoding="utf-8")
+        (source_profile / "skills" / "cli-demo").mkdir(parents=True, exist_ok=True)
+        (source_profile / "skills" / "cli-demo" / "SKILL.md").write_text("---\nname: cli-demo\ndescription: demo\n---\nCLI_SKILL_BODY\n", encoding="utf-8")
+        (source_profile / ".env").write_text("OPENAI_API_KEY=sk-env-PLANTEDCLI123\n", encoding="utf-8")
+        (source_profile / "auth.json").write_text('{"access_token":"PLANTEDCLI-token"}\n', encoding="utf-8")
+        cli_archive = temp_root / "cli-exportme.tar.gz"
+        exported = run_cli(binary, ["profile", "export", "exportme", "-o", str(cli_archive)], cli_profile_env, timeout=30)
+        archive_bytes = cli_archive.read_bytes() if cli_archive.is_file() else b""
+        migration_surface.check(
+            "profile.export.cli",
+            created.returncode == 0 and exported.returncode == 0 and cli_archive.is_file()
+            and b"PLANTEDCLI" not in archive_bytes,
+            f"create_rc={created.returncode} export_rc={exported.returncode} out={(exported.stdout + exported.stderr)[:240]}",
+        )
+        imported = run_cli(binary, ["profile", "import", str(cli_archive), "--name", "importedcli"], cli_profile_env, timeout=30)
+        imported_profile = cli_profile_home / "profiles" / "importedcli"
+        imported_config = (imported_profile / "config.yaml").read_text(encoding="utf-8") if (imported_profile / "config.yaml").is_file() else ""
+        imported_skill = imported_profile / "skills" / "cli-demo" / "SKILL.md"
+        migration_surface.check(
+            "profile.import.cli",
+            imported.returncode == 0 and "demo-model" in imported_config and "PLANTEDCLI" not in imported_config
+            and imported_skill.is_file() and "CLI_SKILL_BODY" in imported_skill.read_text(encoding="utf-8")
+            and not (imported_profile / "auth.json").exists()
+            and (imported_profile / ".env").is_file() and "PLANTEDCLI" not in (imported_profile / ".env").read_text(encoding="utf-8"),
+            f"rc={imported.returncode} out={(imported.stdout + imported.stderr)[:260]}",
+        )
+        renamed = run_cli(binary, ["profile", "rename", "importedcli", "renamedcli"], cli_profile_env, timeout=20)
+        described = run_cli(binary, ["profile", "describe", "renamedcli", "--text", "Harness profile role"], cli_profile_env, timeout=20)
+        described_read = run_cli(binary, ["profile", "describe", "renamedcli"], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "profile.rename.describe.cli",
+            renamed.returncode == 0 and (cli_profile_home / "profiles" / "renamedcli").is_dir()
+            and described.returncode == 0 and described_read.returncode == 0
+            and "Harness profile role" in described_read.stdout,
+            f"rename_rc={renamed.returncode} describe_rc={described.returncode} read={(described_read.stdout + described_read.stderr)[:200]}",
+        )
+        deleted = run_cli(binary, ["profile", "delete", "renamedcli", "--yes"], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "profile.delete.cli",
+            deleted.returncode == 0 and not (cli_profile_home / "profiles" / "renamedcli").exists(),
+            f"rc={deleted.returncode} out={(deleted.stdout + deleted.stderr)[:200]}",
+        )
+        # Import a real upstream Hermes v1.1 profile tar.gz layout (standard gzip tar, one top-level dir).
+        upstream_archive = temp_root / "upstream-hermes-profile.tar.gz"
+        upstream_root = temp_root / "upstream-archive-src" / "upstreamprofile"
+        (upstream_root / "skills" / "upstream-skill").mkdir(parents=True, exist_ok=True)
+        (upstream_root / "config.yaml").write_text("model:\n  provider: mockcustom\n  default: upstream-model\n", encoding="utf-8")
+        (upstream_root / "SOUL.md").write_text("UPSTREAM_SOUL_BODY\n", encoding="utf-8")
+        (upstream_root / "skills" / "upstream-skill" / "SKILL.md").write_text("UPSTREAM_SKILL_BODY\n", encoding="utf-8")
+        (upstream_root / ".env").write_text("OPENAI_API_KEY=sk-upstream-secret\n", encoding="utf-8")
+        with tarfile.open(upstream_archive, "w:gz") as archive:
+            archive.add(upstream_root, arcname="upstreamprofile", recursive=True)
+        upstream_import = run_cli(binary, ["profile", "import", str(upstream_archive), "--name", "fromhermes"], cli_profile_env, timeout=30)
+        fromhermes = cli_profile_home / "profiles" / "fromhermes"
+        migration_surface.check(
+            "profile.import.upstream-hermes-tar",
+            upstream_import.returncode == 0 and (fromhermes / "SOUL.md").is_file()
+            and "UPSTREAM_SOUL_BODY" in (fromhermes / "SOUL.md").read_text(encoding="utf-8")
+            and (fromhermes / "skills" / "upstream-skill" / "SKILL.md").is_file()
+            and "upstream-model" in (fromhermes / "config.yaml").read_text(encoding="utf-8"),
+            f"rc={upstream_import.returncode} out={(upstream_import.stdout + upstream_import.stderr)[:240]}",
+        )
+
         # ------------------------------------------------------------ Providers / dashboard API
         print("[stage] providers/dashboard", flush=True)
         # Deterministic Codex subscription fixture: even when a custom endpoint is the active
@@ -947,6 +1020,14 @@ def main() -> int:
             provider_surface.check("api.skills", status == 200 and isinstance(skills_body, list) and len(skills_body) >= 40, f"{len(skills_body) if isinstance(skills_body, list) else None} skills")
             status, toolsets_body, raw = api_request(base, token, "GET", "/api/tools/toolsets")
             provider_surface.check("api.toolsets", status == 200 and isinstance(toolsets_body, list), raw[:180])
+            status, browser_profile, raw = api_request(base, token, "GET", "/api/tools/browser/real-profile")
+            provider_surface.check(
+                "api.browser.real-profile",
+                status == 200 and isinstance(browser_profile, dict) and isinstance(browser_profile.get("supported"), bool)
+                and isinstance(browser_profile.get("platform"), str) and isinstance(browser_profile.get("browsers"), list)
+                and all(isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("profiles"), list) for row in browser_profile.get("browsers", [])),
+                raw[:260],
+            )
             status, logs_body, raw = api_request(base, token, "GET", "/api/logs")
             provider_surface.check("api.logs", status == 200 and isinstance(logs_body.get("lines"), list), raw[:180])
             status, analytics, raw = api_request(base, token, "GET", "/api/analytics/usage?days=7")
@@ -1210,7 +1291,7 @@ def main() -> int:
             if ticket:
                 probe_env = gateway_env.copy()
                 probe_env.update({"HERMEX_PROBE_PROMPT": "hello gateway", "HERMEX_PROBE_WORKSPACE": str(temp_root)})
-                methods = ["__chat_smoke", "__session_mutations", "onboarding.state", "free_tier.status", "billing.state", "subscription.state", "i18n.languages", "i18n.catalog", "vault.list"]
+                methods = ["__chat_smoke", "__session_mutations", "onboarding.state", "free_tier.status", "billing.state", "subscription.state", "i18n.languages", "i18n.catalog", "vault.list", "provider.auth.status", "provider.auth.refresh"]
                 probe_res = subprocess.run(["node", str(HARNESS / "gateway_probe.mjs"), f"ws://127.0.0.1:{gateway_port}/api/ws", ticket, *methods], env=probe_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=50)
                 probe_json = None
                 try:
@@ -1225,6 +1306,17 @@ def main() -> int:
                 terminal = chat_smoke.get("terminal", {}).get("payload", {}) if isinstance(chat_smoke.get("terminal"), dict) else {}
                 resumed = chat_smoke.get("resumed", {}) if isinstance(chat_smoke.get("resumed"), dict) else {}
                 gateway_surface.check("gateway.chat-smoke.streaming", types and types[0] == "message.start" and "message.delta" in types and types[-1] == "message.complete" and terminal.get("status") == "complete" and terminal.get("text") == "HARNESS_CHAT_OK", {"types": types, "terminal": terminal})
+                provider_auth_status = (results.get("provider.auth.status") or {}).get("result", {}) if isinstance(results.get("provider.auth.status"), dict) else {}
+                provider_auth_refresh = (results.get("provider.auth.refresh") or {}).get("result", {}) if isinstance(results.get("provider.auth.refresh"), dict) else {}
+                auth_rows = provider_auth_status.get("providers", []) if isinstance(provider_auth_status, dict) else []
+                refresh_health = provider_auth_refresh.get("health", {}) if isinstance(provider_auth_refresh, dict) else {}
+                gateway_surface.check(
+                    "gateway.provider-auth.status-refresh",
+                    isinstance(auth_rows, list) and len(auth_rows) >= 1
+                    and all(isinstance(row, dict) and isinstance(row.get("provider"), str) and row.get("status") in ("healthy", "stale", "absent") and isinstance(row.get("cli_command"), str) for row in auth_rows)
+                    and isinstance(refresh_health, dict) and refresh_health.get("provider") == "xai-oauth" and refresh_health.get("status") in ("healthy", "stale", "absent"),
+                    {"providers": auth_rows[:3], "refresh": refresh_health},
+                )
                 resumed_messages = resumed.get("messages", []) if isinstance(resumed, dict) else []
                 gateway_surface.check("gateway.chat-smoke.resume-transcript", len(resumed_messages) >= 2 and resumed_messages[0].get("role") == "user" and resumed_messages[-1].get("role") == "assistant", str(resumed)[:240])
                 mutations = (results.get("__session_mutations") or {}).get("result", {}) if isinstance(results.get("__session_mutations"), dict) else {}

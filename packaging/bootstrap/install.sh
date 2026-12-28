@@ -31,24 +31,36 @@ if [ -z "${HERMEX_NO_TUI:-}" ] && [ "${HERMEX_FORCE_TUI:-}" = "1" ]; then
 elif [ -t 1 ] && [ -z "${CI:-}" ] && [ -z "${HERMEX_NO_TUI:-}" ] && [ -z "${NO_COLOR:-}" ]; then
     TUI=1
 fi
-TUI_STEPS=("Resolve release" "Download archive" "Verify checksum" "Unpack and install Hermex" "Self-verify installation")
-TUI_STATES=(pending pending pending pending pending)
-TUI_DETAILS=("" "" "" "" "")
+# POSIX sh state (the bootstrap is piped into dash on Debian/Ubuntu; no bash arrays).
+TUI_S0=pending; TUI_S1=pending; TUI_S2=pending; TUI_S3=pending; TUI_S4=pending
+TUI_D0=""; TUI_D1=""; TUI_D2=""; TUI_D3=""; TUI_D4=""
+tui_label() {
+    case "$1" in
+        0) printf '%s' "Resolve release" ;;
+        1) printf '%s' "Download archive" ;;
+        2) printf '%s' "Verify checksum" ;;
+        3) printf '%s' "Unpack and install Hermex" ;;
+        4) printf '%s' "Self-verify installation" ;;
+    esac
+}
 tui_render() {
     [ "$TUI" = 1 ] || return 0
     if [ -t 1 ]; then printf '\033[2J\033[H'; fi
     printf '\n=== HERMEX  Installer ===\n'
     printf '  Hermex for Linux | official one-command installer\n'
-    local i=0 marker
-    while [ "$i" -lt "${#TUI_STEPS[@]}" ]; do
-        case "${TUI_STATES[$i]}" in
+    local i=0 marker state detail label
+    while [ "$i" -lt 5 ]; do
+        eval "state=\${TUI_S$i}"
+        eval "detail=\${TUI_D$i}"
+        case "$state" in
             active) marker="[>]" ;;
             done) marker="[ok]" ;;
             failed) marker="[!!]" ;;
             *) marker="[ ]" ;;
         esac
-        printf '  %s %02d. %s\n' "$marker" "$((i + 1))" "${TUI_STEPS[$i]}"
-        if [ -n "${TUI_DETAILS[$i]}" ]; then printf '         %s\n' "${TUI_DETAILS[$i]}"; fi
+        label=$(tui_label "$i")
+        printf '  %s %02d. %s\n' "$marker" "$((i + 1))" "$label"
+        if [ -n "$detail" ]; then printf '         %s\n' "$detail"; fi
         i=$((i + 1))
     done
     printf '  Keyboard: Ctrl+C cancels before installation starts.\n'
@@ -56,8 +68,8 @@ tui_render() {
 tui_step() {
     local idx="$1" state="$2" detail="${3:-}"
     [ "$TUI" = 1 ] || return 0
-    TUI_STATES[$idx]="$state"
-    TUI_DETAILS[$idx]="$detail"
+    eval "TUI_S$idx=\$state"
+    eval "TUI_D$idx=\$detail"
     tui_render
 }
 tui_progress() {

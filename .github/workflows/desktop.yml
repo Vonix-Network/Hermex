@@ -18,6 +18,11 @@ on:
       - 'scripts/harness/renderer-chat-driver.test.mjs'
       - 'scripts/harness/stream-fixture.mjs'
       - 'scripts/harness/stream-fixture.test.mjs'
+      - 'scripts/harness/agent_e2e.py'
+      - 'scripts/harness/desktop_e2e.mjs'
+      - 'scripts/harness/control_probe.mjs'
+      - 'scripts/harness/gateway_probe.mjs'
+      - 'scripts/harness/run-agent-e2e.sh'
       - '.github/workflows/desktop.yml'
 
 permissions:
@@ -250,7 +255,9 @@ jobs:
           $config | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $overridePath -Encoding utf8
           Push-Location "desktop/tauri"
           try {
-            tauri build --no-bundle --config $overridePath
+            # Release builds keep devtools disabled unless this test-only binary explicitly
+            # enables the feature; the production artifacts above never carry it.
+            tauri build --no-bundle --config $overridePath --features tauri/devtools
             if ($LASTEXITCODE -ne 0) { throw "FAIL: CDP test build exited $LASTEXITCODE" }
           } finally {
             Pop-Location
@@ -259,6 +266,13 @@ jobs:
           Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $testDir | Out-Null
           Copy-Item -LiteralPath "desktop/tauri/target/release/hermex-desktop.exe" -Destination "$testDir/hermex-desktop.exe" -Force
+
+      - name: Upload CDP test executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermex-desktop-cdp-test
+          path: dist/hermex-desktop-cdp-test/*
+          if-no-files-found: error
 
       - name: Smoke packaged desktop launch (Windows)
         shell: pwsh
@@ -274,10 +288,50 @@ jobs:
             -ExePath dist/hermex-desktop-cdp-test/hermex-desktop.exe `
             -CdpPort 9223
 
+  agent-e2e:
+    name: Agent end-to-end coverage (Windows)
+    needs: [desktop-windows]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Download CDP test executable
+        uses: actions/download-artifact@v4
+        with:
+          name: hermex-desktop-cdp-test
+          path: dist/hermex-desktop-cdp-test
+
+      - name: Run full Hermex agent E2E harness
+        shell: pwsh
+        run: |
+          python -u scripts/harness/agent_e2e.py `
+            --binary dist/hermex-desktop-cdp-test/hermex-desktop.exe `
+            --cdp-port 9223 `
+            --json-out agent-e2e-report.json
+
+      - name: Upload agent E2E report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-e2e-report
+          path: agent-e2e-report.json
+          if-no-files-found: warn
+
   attach-release:
     name: Attach desktop archive to release (tags)
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [renderer, desktop-windows]
+    needs: [renderer, desktop-windows, agent-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:

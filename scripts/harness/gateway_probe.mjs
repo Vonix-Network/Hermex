@@ -68,6 +68,51 @@ function rpc(method, params = {}) {
 socket.addEventListener('open', async () => {
   try {
     for (const method of methods) {
+      if (method === '__session_mutations') {
+        try {
+          const created = await rpc('session.create', { source: 'desktop', title: 'harness-mutations', profile: 'default', cols: 96, fast: false });
+          if (!created || !created.result) {
+            out.results[method] = { ok: false, error: created && created.error ? created.error : 'session.create failed' };
+            continue;
+          }
+          const sessionId = created.result.session_id || created.result.id;
+          let revision = created.result.info && typeof created.result.info.revision === 'number' ? created.result.info.revision : 0;
+          const operations = [
+            ['rename', { title: 'Harness Renamed' }],
+            ['model', { provider: 'mockcustom', model: 'mock-model-1' }],
+            ['reasoning', { effort: 'high' }],
+            ['workspace', { cwd: process.env.HERMEX_PROBE_WORKSPACE || '.' }],
+            ['archive', { archived: true }]
+          ];
+          const receipts = [];
+          for (let index = 0; index < operations.length; index++) {
+            const [operation, payload] = operations[index];
+            const result = await rpc('session.mutate', {
+              session_id: sessionId,
+              request_id: `harness-mutation-${index}`,
+              expected_revision: revision,
+              expected_generation: 0,
+              operation,
+              payload
+            });
+            if (!result || !Object.prototype.hasOwnProperty.call(result, 'result')) {
+              out.results[method] = { ok: false, error: result && result.error ? result.error : `${operation} failed`, receipts };
+              receipts.length = -1;
+              break;
+            }
+            receipts.push({ operation, result: result.result });
+            const next = result.result && result.result.revision;
+            if (typeof next === 'number') revision = next;
+          }
+          if (receipts.length === -1) continue;
+          const info = await rpc('session.info', { session_id: sessionId });
+          const resumed = await rpc('session.resume', { session_id: sessionId });
+          out.results[method] = { ok: true, result: { session_id: sessionId, receipts, info: info && info.result, resumed: resumed && resumed.result } };
+        } catch (error) {
+          out.results[method] = { ok: false, error: String(error && error.message || error) };
+        }
+        continue;
+      }
       if (method === '__chat_smoke') {
         try {
           const capabilities = await rpc('client.capabilities', { server_requests: true });

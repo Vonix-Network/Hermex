@@ -1266,9 +1266,22 @@ impl LocalOpenAiProvider {
                 }),
             )
         })?;
-        let mut stream =
-            HttpStream::establish(endpoint.secure, tcp, &endpoint.host, self.timeout, None)
-                .map_err(provider_tls_error)?;
+        let pinned_tls = if endpoint.secure {
+            std::env::var_os("HERMEX_PROVIDER_CA_BUNDLE")
+                .map(std::path::PathBuf::from)
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|pem| crate::tls::TlsClient::from_pem_roots(&pem).ok())
+        } else {
+            None
+        };
+        let mut stream = HttpStream::establish(
+            endpoint.secure,
+            tcp,
+            &endpoint.host,
+            self.timeout,
+            pinned_tls.as_ref(),
+        )
+        .map_err(provider_tls_error)?;
         stream
             .set_read_timeout(Some(self.timeout))
             .map_err(|error| ProviderError::from_io("read timeout setup", error))?;
@@ -1293,9 +1306,15 @@ impl LocalOpenAiProvider {
         stream
             .write_all(&body)
             .map_err(|error| ProviderError::from_io("request body write", error))?;
-        stream
-            .shutdown(std::net::Shutdown::Write)
-            .map_err(|error| ProviderError::from_io("request shutdown", error))?;
+        // The request is fully framed by Content-Length/Connection: close. Do not half-close
+        // TLS with close_notify before reading the response: Deploy's HTTPS front proxy rejects
+        // that as `400 Bad request` ("Your browser sent an invalid request."). Plain HTTP local
+        // fixtures still close the write side so their EOF-read servers finish promptly.
+        if !endpoint.secure {
+            stream
+                .shutdown(std::net::Shutdown::Write)
+                .map_err(|error| ProviderError::from_io("request shutdown", error))?;
+        }
         if mode == CompletionMode::Streaming {
             if let Some(sink) = sink {
                 let mut reader = BufReader::new(stream);

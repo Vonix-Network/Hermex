@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- **Deploy HTTPS chat works again (no HTTP 400) + full agent E2E harness + responsive remote loading**:
+  Deploy's HTTPS front proxy returns `400 Bad request` HTML whenever a client sends TLS
+  `close_notify` before reading the response. `LocalOpenAiProvider::send_json` now only half-closes
+  plain HTTP; HTTPS keeps the TLS connection open until the response is read (request body shape
+  was already valid: model/messages/stream/tools). Added explicit `HERMEX_PROVIDER_CA_BUNDLE` PEM
+  trust for the loopback regression fixture and a full agent harness (`scripts/harness/agent_e2e.py`,
+  `scripts/harness/desktop_e2e.mjs`, `control_probe.mjs`) covering every CLI family, persisted
+  named custom provider chat, Deploy TLS close-notify fixture, live Telegram/Discord fixtures,
+  sessions/gateway mutations, tools, migration, Nous absent/Hermex Router coming soon,
+  update/install, hidden single-instance desktop UI, and isolation proof. Named custom providers
+  (`providers.<id>`) now resolve for CLI chat through the profile-aware provider runtime (including
+  loopback fixtures) instead of failing in the static registry as `unsupported provider`. Fixed
+  `ToolRuntime::production_for_home` to pass the resolved filesystem workspace root
+  (`HERMES_WORKSPACE` or cwd) instead of `None`, so `read_file`/`write_file` no longer fail closed
+  on every CLI tool turn. Recent chats now stale-while-revalidate in both classic and portal
+  sidebars: cached rows stay visible, refresh on chat-route return, window focus/visibility, and a
+  throttled visible poll; profile avatars sync; one refresh stays in flight so slow drops cannot
+  pile up. Desktop bridge remote calls have bounded timeouts, roster caching/single-flight, and
+  stale-roster fallback; remote tunnel initialization is per-connection with failure cooldown,
+  readiness/health/HTTP timeouts are bounded, and blocking network/process bridge calls run on the
+  blocking pool instead of the async runtime. The event-drain poll only runs while the live listener
+  is unavailable. Verification on Windows: full `agent_e2e.py` run **13/13 surfaces PASS**, 0 failed
+  checks, only the three owner/deployment EXTERNAL checks (third-party OAuth accounts, Azure signing
+  secrets, live WhatsApp/Meta accounts); desktop UI **51/51** checks including route-return SWR and
+  hung-remote reopen responsiveness; Deploy TLS fixture **3/3** (`close_notify:false`, expected
+  request shape, gateway `DEPLOY_TLS_OK`); and a real live Deploy round-trip on a read-only copy of
+  the operator profile with `chat --provider deploy` returned `DEPLOY_LIVE_OK` (exit 0, zero HTTP
+  400 responses). CI desktop workflow now builds a devtools CDP test executable, uploads it, runs
+  `agent-e2e` on windows-latest, and gates tag release attachment on it.
+- **Remote-load UI freeze investigation**: Pargon's running `hermex.exe desktop` (PID 9132) showed
+  repeating 20s+ renderer heartbeat stalls (`stalls=2`, `reloads=0`), multi-minute slow
+  `/api/profiles` bridge calls (up to 295s), a busy main message loop, and OS `Responding=False`
+  around 19:15 EST; no second Hermex process, no profile/port collision, and no harness instance
+  touched the operator profile or PID. The backlog drained and the window became responsive again
+  by ~19:17:43 without a restart. The fix bounds remote tunnel locks/timeouts, coalesces/caps remote
+  roster and bridge calls, offloads blocking work off the async runtime, and keeps cached UI
+  responsive; harness regression reopens with a silent/hung SSH connection and requires CDP
+  responsiveness, heartbeat, and cached rows within tight latency bounds. Pargon's currently
+  running instance still has the old binary loaded until he chooses to relaunch; nothing was killed
+  or restarted.
 - **Remote custom-provider errors stay labelled remote and are logged locally**: failed provider
   turns now format the error with the named provider, endpoint URL and `remote`/`local` scope
   (for example `remote provider "deploy" (https://api.deploy.com/api/v1) returned HTTP status

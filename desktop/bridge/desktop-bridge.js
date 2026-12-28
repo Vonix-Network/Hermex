@@ -27,6 +27,17 @@
     };
   }
 
+  function withCallTimeout(promise, ms, message) {
+    const limit = Math.max(1, Number(ms) || 0);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(message || `Desktop bridge call timed out after ${limit}ms`)), limit);
+      Promise.resolve(promise).then(
+        value => { clearTimeout(timer); resolve(value); },
+        error => { clearTimeout(timer); reject(error); }
+      );
+    });
+  }
+
   function emit(channel, payload) {
     const map = listeners.get(channel);
     if (!map) return;
@@ -57,11 +68,13 @@
   }
   const drainTimer = typeof setInterval === 'function' ? setInterval(() => {
     attachLiveEvents();
+    // Once Tauri's event listener is attached there is no reason to poll the
+    // bridge eight times a second; keep only a slow safety drain.
+    if (liveEventsAttached) return;
     call('hermes:events:drain').then(events => {
-      // Live listener already delivered these; draining only prevents queue growth.
-      if (!liveEventsAttached && Array.isArray(events)) events.forEach(dispatchBackendEvent);
+      if (Array.isArray(events)) events.forEach(dispatchBackendEvent);
     }).catch(() => {});
-  }, 120) : null;
+  }, 800) : null;
   if (drainTimer && typeof drainTimer.unref === 'function') drainTimer.unref();
 
   // Collect renderer errors so the desktop can report exactly why a boot failed.
@@ -431,11 +444,13 @@
       const entry = registryEntryFor(connectionId);
       if (entry && entry.kind === 'ssh') {
         const remoteStarted = Date.now();
-        const remoteResult = await call('hermes:remote:api', Object.assign({}, request, {
+        const requestTimeoutMs = Math.min(Math.max(Number(request.timeoutMs) || 15000, 1000), 20000);
+        const remoteResult = await withCallTimeout(call('hermes:remote:api', Object.assign({}, request, {
           connection: entry,
           connectionId,
-          profile: request.profile
-        }));
+          profile: request.profile,
+          timeoutMs: requestTimeoutMs
+        })), requestTimeoutMs + 1500, `Remote API request timed out after ${requestTimeoutMs}ms`);
         const remoteElapsed = Date.now() - remoteStarted;
         if (remoteElapsed >= 1000) {
           try {
@@ -463,7 +478,8 @@
       throw new Error('That saved connection is not available in this Hermex Desktop build.');
     }
     const apiStarted = Date.now();
-    const result = await call('hermes:api', request);
+    const localTimeoutMs = Math.min(Math.max(Number(request.timeoutMs) || 60000, 1000), 120000);
+    const result = await withCallTimeout(call('hermes:api', request), localTimeoutMs + 1000, `Local API request timed out after ${localTimeoutMs}ms`);
     const elapsed = Date.now() - apiStarted;
     if (elapsed >= 1000) {
       try {
@@ -1200,6 +1216,9 @@
       ...(entry && entry.label ? { label: entry.label } : {}),
     };
   };
+  let agentRosterCached = null;
+  let agentRosterCachedAt = 0;
+  let agentRosterInflight = null;
   const hermesDesktopBase = Object.assign(window.hermesDesktop || {}, {
     __hermexTauri: true,
     glassSupported: false,
@@ -1209,7 +1228,12 @@
     localSkin: null,
     launchId: undefined,
     getEmbedHostOrigin: async () => 'http://tauri.localhost',
-    getAgentRoster: async () => {
+    getAgentRoster: () => {
+      if (agentRosterCached && Date.now() - agentRosterCachedAt < 5000) {
+        return Promise.resolve(agentRosterCached);
+      }
+      if (agentRosterInflight) return agentRosterInflight;
+      agentRosterInflight = (async () => {
       let profiles = [];
       try {
         const response = await apiStub({ path: '/api/profiles', method: 'GET' });
@@ -1248,7 +1272,11 @@
         if (!entry || entry.kind !== 'ssh') continue;
         const label = entry.label || entry.name || ((entry.user ? `${entry.user}@` : '') + (entry.host || entry.id));
         try {
-          const result = await call('hermes:remote:roster', { connection: entry, connectionId: entry.id });
+          const result = await withCallTimeout(
+            call('hermes:remote:roster', { connection: entry, connectionId: entry.id }),
+            Math.min(Math.max(Number(entry.rosterTimeoutMs) || 10000, 1000), 15000),
+            'Remote profile roster timed out'
+          );
           const remoteProfiles = result && Array.isArray(result.profiles) ? result.profiles : [];
           sources.push({ connectionId: entry.id, kind: 'ssh', label, reachable: true });
           for (const row of remoteProfiles) {
@@ -1282,6 +1310,14 @@
         sources,
         agents: [...agents, ...remoteAgents]
       };
+      })().then(result => {
+        agentRosterCached = result;
+        agentRosterCachedAt = Date.now();
+        return result;
+      }).finally(() => {
+        agentRosterInflight = null;
+      });
+      return agentRosterInflight;
     },
     zoom: {
       get: async () => ({ level: 0, percent: 100 }),

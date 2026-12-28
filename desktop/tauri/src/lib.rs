@@ -453,10 +453,18 @@ async fn hermes_bridge(
         "hermes:clipboard:read" => Ok(json!(shell::read_clipboard())),
         "hermes:clipboard:save-image" => Ok(json!(shell::save_clipboard_image())),
         "hermes:shell:save-image-from-url" => {
-            shell::save_image_from_url(&payload).map(|saved| json!(saved))
+            let payload = payload.clone();
+            blocking_bridge(move || shell::save_image_from_url(&payload).map(|saved| json!(saved)))
+                .await
         }
-        "hermes:shell:fetch-link-title" => Ok(json!(shell::fetch_link_title(&payload))),
-        "hermes:shell:resolve-favicon" => Ok(json!(shell::resolve_favicon(&payload))),
+        "hermes:shell:fetch-link-title" => {
+            let payload = payload.clone();
+            blocking_bridge(move || Ok(json!(shell::fetch_link_title(&payload)))).await
+        }
+        "hermes:shell:resolve-favicon" => {
+            let payload = payload.clone();
+            blocking_bridge(move || Ok(json!(shell::resolve_favicon(&payload)))).await
+        }
         "hermes:shell:normalize-preview-target" => Ok(shell::normalize_preview_target(&payload)),
         "hermes:shell:sanitize-workspace-cwd" => Ok(shell::sanitize_workspace_cwd(&payload)),
         "hermes:shell:request-microphone-access" => Ok(json!(true)),
@@ -468,7 +476,7 @@ async fn hermes_bridge(
         "hermes:shell:reveal-path" => Ok(shell::reveal_path(&payload)),
         "hermes:shell:open-dir" => Ok(shell::open_dir(&payload)),
         "hermes:shell:git-root" => Ok(shell::git_root(&payload)),
-        "hermes:updates:check" => Ok(native::updates_status()),
+        "hermes:updates:check" => blocking_bridge(move || Ok(native::updates_status())).await,
         "hermes:logs:recent" => Ok(native::logs_recent()),
         "hermes:logs:reveal" => Ok(native::logs_reveal()),
         "hermes:setting:defaultProjectDir:get" => Ok(native::default_project_dir_get()),
@@ -515,11 +523,25 @@ async fn hermes_bridge(
         "hermes:plugin-files:grants" => Ok(plugins::plugin_files_grants(&payload)),
         "hermes:plugin-files:revoke" => Ok(plugins::plugin_files_revoke(&payload)),
         "hermes:plugin-files:op" => Ok(plugins::plugin_files_op(&payload)),
-        "hermes:plugin:probe" => Ok(plugins::probe_plugin_repo(&payload)),
-        "hermes:plugin:install" => Ok(plugins::install_desktop_plugin(&payload)),
-        "hermes:plugin:remove" => Ok(plugins::remove_desktop_plugin(&payload)),
-        "hermes:plugin:reconcile" => Ok(plugins::reconcile_desktop_plugins()),
-        "hermes:plugin:adopt" => Ok(plugins::adopt_desktop_half(&payload)),
+        "hermes:plugin:probe" => {
+            let payload = payload.clone();
+            blocking_bridge(move || Ok(plugins::probe_plugin_repo(&payload))).await
+        }
+        "hermes:plugin:install" => {
+            let payload = payload.clone();
+            blocking_bridge(move || Ok(plugins::install_desktop_plugin(&payload))).await
+        }
+        "hermes:plugin:remove" => {
+            let payload = payload.clone();
+            blocking_bridge(move || Ok(plugins::remove_desktop_plugin(&payload))).await
+        }
+        "hermes:plugin:reconcile" => {
+            blocking_bridge(move || Ok(plugins::reconcile_desktop_plugins())).await
+        }
+        "hermes:plugin:adopt" => {
+            let payload = payload.clone();
+            blocking_bridge(move || Ok(plugins::adopt_desktop_half(&payload))).await
+        }
         "hermes:terminal:start" => terminal::start(&payload),
         "hermes:terminal:attach" => {
             let id = payload
@@ -661,6 +683,13 @@ pub fn run() {
             instance::deliver_initial_deep_link();
             if let Some(window) = app.get_webview_window("main") {
                 fit_window_to_work_area(&window);
+                // Harness runs create the window hidden (tauri.conf.json visible=false) and never
+                // show or focus it, so automated CDP checks cannot cover or steal focus from an
+                // operator's own Hermex window.
+                if std::env::var_os("HERMEX_HARNESS_HIDDEN").is_none() {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
                 let tracked = window.clone();
                 window.on_window_event(move |event| match event {
                     tauri::WindowEvent::Resized(_)

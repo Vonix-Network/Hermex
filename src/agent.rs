@@ -2349,6 +2349,14 @@ impl Agent {
         if canonical == "mock" {
             return self.registry.resolve(route);
         }
+        // A named `providers.<id>` entry has its own endpoint, API mode and key
+        // env. Resolve it through the profile-aware runtime even for loopback
+        // endpoints; the static registry only knows the generic "custom" id.
+        if canonical != "custom"
+            && crate::custom_endpoints::provider_entry(&self.home, &route.provider).is_some()
+        {
+            return crate::provider::runtime::build_provider(&self.home, route);
+        }
         let loopback = route.base_url.as_deref().is_some_and(|base_url| {
             let rest = base_url
                 .trim()

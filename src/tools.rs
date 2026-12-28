@@ -2115,7 +2115,7 @@ impl ToolRuntime {
         let arc = Arc::new(home);
         let desktop = DesktopBridgeConfig::new(arc.home.join("desktop-bridge"));
         let mut registry = production_registry_with_root_and_web_and_desktop(
-            None,
+            filesystem::resolve_production_root(),
             WebProviderConfig::from_env(),
             desktop,
         );

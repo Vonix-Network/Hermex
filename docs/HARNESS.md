@@ -1,41 +1,88 @@
-# Hermex full testing harness
+# Hermex full agent E2E harness
 
-Zeryn-style runtime harness for the Hermex CLI/backend and the desktop-facing API contract.
+One repeatable end-to-end harness for every CLI family, real provider/API round-trips, tool calling,
+sessions, gateway, messaging, config migration, Nous-removal/Hermex-Router boundaries, update/install
+paths, Deploy HTTPS close-notify regression, and the Windows desktop UI. Results are emitted as a
+machine-readable JSON report (`hermex.agent-e2e.v1`) with one pass/fail/external row per surface.
 
 ## Quick start
 
 ```bash
-# uses `hermex` from PATH (~/.local/bin) or pass a built binary
-scripts/harness/run.sh --binary /home/vibegonex/.local/bin/hermex
+# Built unified/Tauri binary (CDP test binary for the desktop surface; see below)
+python -u scripts/harness/agent_e2e.py \
+  --binary dist/hermex-desktop-cdp-test/hermex-desktop.exe \
+  --cdp-port 9223 \
+  --json-out agent-e2e-report.json
 
-# repo debug/release build
-scripts/harness/run.sh --binary target/debug/hermes-agent-rs --keep-temp
+# Wrapper (writes target/agent-e2e-report.json by default; use the CDP test binary)
+HERMEX_CDP_PORT=9223 HERMEX_BINARY=dist/hermex-desktop-cdp-test/hermex-desktop.exe \
+  scripts/harness/run-agent-e2e.sh
 
-# convenience path mirroring Zeryn
-dev/test-harness.sh --binary "$HOME/.local/bin/hermex"
+# CLI/API-only slice (no desktop window)
+python -u scripts/harness/agent_e2e.py --binary target/release/hermes-agent-rs --skip-desktop
 ```
 
-The harness creates an isolated temp profile (`HERMEX_HOME`), sets a decoy `HERMES_HOME` to prove
-isolation, starts `hermex dashboard --port <ephemeral> --no-open`, parses the Bearer token from the
-dashboard URL, and runs PASS/FAIL assertions.
+`desktop_e2e.mjs` also runs standalone with the CDP test executable:
+
+```bash
+node scripts/harness/desktop_e2e.mjs \
+  --binary dist/hermex-desktop-cdp-test/hermex-desktop.exe \
+  --cdp-port 9223 --json-out desktop-report.json
+```
+
+### CDP test executable
+
+Release binaries keep WebView2 DevTools disabled. The CI desktop job builds a separate, unpackaged
+test executable from `desktop/tauri` with `--config <override>` adding
+`additionalBrowserArgs: "--remote-debugging-port=9223 --remote-allow-origins=* ..."` and
+`--features tauri/devtools`. That test binary is uploaded as `hermex-desktop-cdp-test` and consumed
+by the `agent-e2e` job; it is never shipped in the release archive.
+
+## Isolation rules
+
+- Each run uses a fresh temp `HERMEX_HOME`, decoy `HERMES_HOME`, temp WebView2 user-data folder, and
+  a per-profile `HERMEX_DESKTOP_INSTANCE_PORT`; the desktop window is created hidden
+  (`HERMEX_HARNESS_HIDDEN=1`) and never shown or focused.
+- The harness snapshots pre-existing `hermex.exe` PIDs before/after and only kills its own spawned
+  process trees; it never kills by image name and never touches an operator's running instance.
+- WebView2 requires a valid Windows `USERPROFILE`/`TEMP`; the harness pins those to the real OS
+  profile only for WebView2 while Hermex profile/storage stay in the isolated temp tree.
+- The decoy `HERMES_HOME` must remain untouched (only its initial sentinel file).
 
 ## Coverage
 
-1. **CLI/profile**: `--version`, `--help`, `tools list --json` shape, `config show`, `SOUL.md` seed,
-   47 bundled skills seeded, decoy `HERMES_HOME` untouched.
-2. **Dashboard auth**: unauthenticated `/api/health` and `/dashboard` rejected (401), Bearer health 200,
-   `/dashboard?token=` 200 HTML.
-3. **Config/env/model**:
-   - `/api/status` typed shape
-   - `/api/config` GET/PUT round-trip, defaults, issues array
-   - `/api/env` PUT/GET/reveal/DELETE, `.env` write, no raw secret in GET metadata
-   - `/api/model/options` providers/models arrays, `/api/model/set`, `/api/model/info`,
-     `/api/model/recommended-default`
-4. **Providers**: `/api/providers/oauth` catalog cards, structured error for unavailable OAuth flow,
-   `/api/providers/custom-endpoints` GET + `/validate` array shapes (`models`, `model_details`).
-5. **Shell data surfaces**: `/api/sessions` array + string ids; `/api/cron/jobs`, `/api/profiles`,
-   `/api/skills`, `/api/tools/toolsets`, `/api/logs`, `/api/analytics/usage` contract checks.
-6. **Lifecycle**: clean shutdown and ephemeral port release.
+- **cli.families**: every `--help` command family with a live action, expected exit code, and output
+  sentinel (74 commands; deferred commands are checked in their dedicated surfaces).
+- **chat.providers**: persisted named custom provider round-trip with model and bearer auth header.
+- **providers.custom**: dashboard auth, health/status, model options + refresh, custom endpoint
+  local/remote scope + persistence across restart, remote error labels/logging, env round-trip,
+  core API shapes, and no `unsupported_host`.
+- **tools**: terminal, file write/read, memory, skill view, cron create, delegate transcript, web
+  search fixture.
+- **sessions**: CLI create/list/export/resume; gateway `session.mutate` rename/model/reasoning/
+  workspace/archive receipts + config persistence.
+- **gateway**: readiness, control-socket ticket (Windows named pipe), WebSocket streaming chat,
+  transcript resume, read methods, port release.
+- **messaging**: Telegram and Discord live loopback delivery (path/body/auth), Slack manifest.
+- **config.migration**: legacy `~/.hermes` copy/marker (`.env` excluded) and old config version
+  migration.
+- **nous.router**: Hermex Router coming-soon, no local Nous provider, removed handoff, rejected env
+  write, cloud/portal placeholders, disabled official pulls/notices.
+- **update.install**: update plan, state compat, uninstall summary/dry-run, version/layout.
+- **providers.deploy_tls**: local CA+leaf HTTPS fixture that returns Deploy's exact 400 HTML if a
+  TLS close_notify arrives before the response; asserts no close_notify, expected request shape, and
+  gateway round-trip `DEPLOY_TLS_OK`.
+- **desktop.ui**: hidden CDP desktop checks for pages, settings rows, appearance, providers,
+  notifications, Machines target toggle, About/channel, model picker/Refresh, chat round-trip,
+  recent-chat SWR (cached rows, route-return refresh without opening a chat, snapshot persistence),
+  no reload loop, journal/log checks, and a reopen-with-hung-remote case (silent SSH socket) that
+  asserts CDP responsiveness, heartbeat/bridge liveness, bounded remote timeout, and cached rows.
+- **isolation**: decoy untouched, pre-existing operator PIDs preserved, harness home separate.
+- **external**: only owner-account/decision items (third-party OAuth accounts, Azure signing
+  secrets, live WhatsApp/Slack accounts).
+
+The CI gate is the `agent-e2e` job in `.github/workflows/desktop.yml`; tag `attach-release` waits
+on it before attaching the unified Windows archive.
 
 ## Desktop bridge contract check
 
@@ -53,8 +100,8 @@ CARGO_TARGET_DIR=$HOME/.hermes/profiles/murphy/cache/scratch/hermes-port-gate/ta
 CARGO_BUILD_JOBS=1 cargo test --offline --locked --test windows_packaging
 ```
 
-## Adding tests
+## Legacy Zeryn harness
 
-Add assertions in `scripts/harness/hermex_harness.py` next to the relevant section; every check should
-assert both HTTP status and JSON shape/types (arrays never undefined) to catch renderer contract breaks
-before they reach Windows.
+The older Python harness (`scripts/harness/run.sh` / `hermex_harness.py`) remains in the tree for
+historical parity fixtures, but it targets an older CLI surface and is not the release gate. Use
+`agent_e2e.py` above for pass/fail coverage and CI.

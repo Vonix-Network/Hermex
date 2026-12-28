@@ -265,9 +265,54 @@ impl Drop for Tunnel {
 
 static TUNNELS: LazyLock<Mutex<HashMap<String, Tunnel>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-// One tunnel bootstrap at a time: the renderer often issues roster/API calls in
-// parallel, and without single-flight each would spawn a duplicate remote serve.
-static TUNNELS_INIT: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+// Per-connection bootstrap guards. A slow or hung remote must never serialize
+// local or unrelated remote calls behind one global lock.
+static TUNNELS_INIT: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+// Remember recent bootstrap failures briefly so a hung remote is not retried
+// (and queued) by every renderer poll. Key includes the connection settings.
+static TUNNEL_FAILURES: LazyLock<Mutex<HashMap<String, (String, Instant, String)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static ROSTER_CACHE: LazyLock<Mutex<HashMap<String, (Instant, Value)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const TUNNEL_FAILURE_COOLDOWN: Duration = Duration::from_secs(4);
+const TUNNEL_READY_TIMEOUT: Duration = Duration::from_secs(15);
+const TUNNEL_HEALTH_TIMEOUT: Duration = Duration::from_secs(6);
+const REMOTE_HTTP_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+const ROSTER_CACHE_TTL: Duration = Duration::from_secs(30);
+
+fn connection_init_guard(connection_id: &str) -> Arc<Mutex<()>> {
+    let mut guards = TUNNELS_INIT.lock().unwrap_or_else(|poison| poison.into_inner());
+    Arc::clone(
+        guards
+            .entry(connection_id.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+fn recent_tunnel_failure(connection_id: &str, key: &str) -> Option<String> {
+    let failures = TUNNEL_FAILURES.lock().ok()?;
+    let (failed_key, at, message) = failures.get(connection_id)?;
+    if failed_key == key && at.elapsed() < TUNNEL_FAILURE_COOLDOWN {
+        return Some(message.clone());
+    }
+    None
+}
+
+fn remember_tunnel_failure(connection_id: &str, key: &str, message: &str) {
+    if let Ok(mut failures) = TUNNEL_FAILURES.lock() {
+        failures.insert(
+            connection_id.to_owned(),
+            (key.to_owned(), Instant::now(), message.to_owned()),
+        );
+    }
+}
+
+fn clear_tunnel_failure(connection_id: &str) {
+    if let Ok(mut failures) = TUNNEL_FAILURES.lock() {
+        failures.remove(connection_id);
+    }
+}
 
 fn free_port() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind local port: {e}"))?;
@@ -417,7 +462,7 @@ impl Target {
         command
             .arg("-T")
             .arg("-o").arg("BatchMode=yes")
-            .arg("-o").arg("ConnectTimeout=10")
+            .arg("-o").arg("ConnectTimeout=5")
             .arg("-o").arg("StrictHostKeyChecking=accept-new")
             .arg("-o").arg("LogLevel=ERROR")
             .arg("-o").arg("ServerAliveInterval=15");
@@ -654,7 +699,7 @@ fn wait_health(local_web: u16, token: &str, timeout: Duration) -> Result<(), Str
     let deadline = Instant::now() + timeout;
     let mut last = String::from("not attempted");
     while Instant::now() < deadline {
-        match http_request(local_web, token, "GET", "/api/health", None) {
+        match http_request(local_web, token, "GET", "/api/health", None, Duration::from_secs(4)) {
             Ok((200..=299, _)) => return Ok(()),
             Ok((status, _)) => last = format!("HTTP {status}"),
             Err(error) => last = error,
@@ -686,11 +731,18 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
     if let Some(info) = reuse_tunnel(&target.connection_id, &key) {
         return Ok(info);
     }
-    let _init_guard = TUNNELS_INIT
+    let guard = connection_init_guard(&target.connection_id);
+    let _init_guard = guard
         .lock()
         .map_err(|_| "remote tunnel initializer lock poisoned".to_owned())?;
     if let Some(info) = reuse_tunnel(&target.connection_id, &key) {
         return Ok(info);
+    }
+    if let Some(error) = recent_tunnel_failure(&target.connection_id, &key) {
+        return Err(format!(
+            "remote connection '{}' is unavailable ({error}); retry shortly",
+            target.connection_id
+        ));
     }
 
     let token = hermes_agent_rs::web_common::random_secret_hex(32);
@@ -713,12 +765,14 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut serve_child = serve
-        .spawn()
-        .map_err(|error| format!("could not start ssh: {error}"))?;
+    let mut serve_child = serve.spawn().map_err(|error| {
+        let message = format!("could not start ssh: {error}");
+        remember_tunnel_failure(&target.connection_id, &key, &message);
+        message
+    })?;
     let readiness = match read_readiness(
         &mut serve_child,
-        Duration::from_secs(60),
+        TUNNEL_READY_TIMEOUT,
         &token,
         &target.profile,
     ) {
@@ -726,6 +780,7 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
         Err(error) => {
             let _ = serve_child.kill();
             let _ = serve_child.wait();
+            remember_tunnel_failure(&target.connection_id, &key, &error);
             crate::health::append_log(
                 "remote",
                 &format!(
@@ -779,15 +834,18 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
         Err(error) => {
             let _ = serve_child.kill();
             let _ = serve_child.wait();
-            return Err(format!("could not start ssh port forward: {error}"));
+            let message = format!("could not start ssh port forward: {error}");
+            remember_tunnel_failure(&target.connection_id, &key, &message);
+            return Err(message);
         }
     };
-    if let Err(error) = wait_health(local_web, &readiness.token, Duration::from_secs(12)) {
+    if let Err(error) = wait_health(local_web, &readiness.token, TUNNEL_HEALTH_TIMEOUT) {
         let mut forward_child = forward_child;
         let _ = forward_child.kill();
         let _ = forward_child.wait();
         let _ = serve_child.kill();
         let _ = serve_child.wait();
+        remember_tunnel_failure(&target.connection_id, &key, &error);
         crate::health::append_log(
             "remote",
             &format!(
@@ -817,6 +875,7 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
                 let _ = forward_child.wait();
                 let _ = serve_child.kill();
                 let _ = serve_child.wait();
+                remember_tunnel_failure(&target.connection_id, &key, &error);
                 return Err(error);
             }
         }
@@ -850,6 +909,7 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
     if let Ok(mut map) = TUNNELS.lock() {
         map.insert(target.connection_id.clone(), tunnel);
     }
+    clear_tunnel_failure(&target.connection_id);
     Ok(info)
 }
 
@@ -908,8 +968,14 @@ fn ws_url_for(payload: &Value) -> Result<Value, String> {
             "wsUrl": format!("ws://127.0.0.1:{dial_port}/api/ws?token={token}"),
         }));
     }
-    let (status, value) =
-        http_request(local_web, &token, "POST", "/api/remote/ticket", Some(&json!({})))?;
+    let (status, value) = http_request(
+        local_web,
+        &token,
+        "POST",
+        "/api/remote/ticket",
+        Some(&json!({})),
+        Duration::from_secs(8),
+    )?;
     if !(200..300).contains(&status) {
         return Err(format!("remote ticket mint failed (HTTP {status})"));
     }
@@ -951,18 +1017,20 @@ fn http_request(
     method: &str,
     path: &str,
     body: Option<&Value>,
+    timeout: Duration,
 ) -> Result<(u16, Value), String> {
     let body_bytes = match body {
         Some(value) => serde_json::to_vec(value).map_err(|error| error.to_string())?,
         None => Vec::new(),
     };
-    let mut stream =
-        TcpStream::connect(("127.0.0.1", port)).map_err(|error| format!("connect tunnel: {error}"))?;
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
+        .map_err(|error| format!("connect tunnel: {error}"))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(90)))
+        .set_read_timeout(Some(timeout))
         .map_err(|error| error.to_string())?;
     stream
-        .set_write_timeout(Some(Duration::from_secs(15)))
+        .set_write_timeout(Some(timeout.min(Duration::from_secs(10))))
         .map_err(|error| error.to_string())?;
     let mut request = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nX-Hermes-Session-Token: {token}\r\nAccept: application/json\r\nConnection: close\r\n"
@@ -1044,7 +1112,13 @@ pub fn api(payload: &Value) -> Result<Value, String> {
         .unwrap_or("GET")
         .to_ascii_uppercase();
     let body = payload.get("body").filter(|value| !value.is_null());
-    let (status, value) = http_request(local_web, &token, &method, path, body)?;
+    let timeout_ms = payload
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(REMOTE_HTTP_DEFAULT_TIMEOUT.as_millis() as u64)
+        .clamp(1_000, 30_000);
+    let timeout = Duration::from_millis(timeout_ms);
+    let (status, value) = http_request(local_web, &token, &method, path, body, timeout)?;
     if status == 404 {
         return Ok(json!({"hermesIpc": "not-found", "message": "API route or resource not found"}));
     }
@@ -1067,8 +1141,46 @@ pub fn roster(payload: &Value) -> Result<Value, String> {
         .get("localWebPort")
         .and_then(Value::as_u64)
         .unwrap_or(0) as u16;
+    let cache_key = format!(
+        "{}|{}|{}",
+        info.get("connectionId").and_then(Value::as_str).unwrap_or(""),
+        info.get("profile").and_then(Value::as_str).unwrap_or(""),
+        local_web
+    );
+    if let Ok(cache) = ROSTER_CACHE.lock() {
+        if let Some((at, value)) = cache.get(&cache_key) {
+            if at.elapsed() < ROSTER_CACHE_TTL {
+                return Ok(value.clone());
+            }
+        }
+    }
     let token = info.get("token").and_then(Value::as_str).unwrap_or("").to_owned();
-    let (status, value) = http_request(local_web, &token, "GET", "/api/profiles", None)?;
+    let response = http_request(
+        local_web,
+        &token,
+        "GET",
+        "/api/profiles",
+        None,
+        Duration::from_secs(8),
+    );
+    let (status, value) = match response {
+        Ok(result) => result,
+        Err(error) => {
+            // Serve the last successful roster while the remote is unreachable
+            // instead of leaving the profile rail empty or blocking on retries.
+            if let Ok(cache) = ROSTER_CACHE.lock() {
+                if let Some((_, cached)) = cache.get(&cache_key) {
+                    let mut stale = cached.clone();
+                    if let Some(object) = stale.as_object_mut() {
+                        object.insert("stale".into(), json!(true));
+                        object.insert("error".into(), json!(error));
+                    }
+                    return Ok(stale);
+                }
+            }
+            return Err(error);
+        }
+    };
     if !(200..300).contains(&status) {
         return Err(format!("remote /api/profiles returned HTTP {status}"));
     }
@@ -1097,13 +1209,17 @@ pub fn roster(payload: &Value) -> Result<Value, String> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(json!({
+    let result = json!({
         "ok": true,
         "connectionId": info.get("connectionId"),
         "protocol": info.get("protocol"),
         "profile": info.get("profile"),
         "profiles": profiles,
-    }))
+    });
+    if let Ok(mut cache) = ROSTER_CACHE.lock() {
+        cache.insert(cache_key, (Instant::now(), result.clone()));
+    }
+    Ok(result)
 }
 
 /// Drop every live SSH tunnel. Called when the desktop window closes so owned remote

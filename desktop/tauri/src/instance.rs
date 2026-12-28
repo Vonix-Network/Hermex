@@ -12,7 +12,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Manager;
 
-const INSTANCE_PORT: u16 = 47820;
+const INSTANCE_PORT_BASE: u16 = 47820;
+const INSTANCE_PORT_SPAN: u16 = 700;
 const GREETING: &str = "HERMEX_DESKTOP 1";
 const LISTEN_READ_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -44,8 +45,30 @@ fn initial_deep_link() -> Option<String> {
     desktop_contract::extract_deep_link(&argv(), &schemes())
 }
 
+fn instance_port() -> u16 {
+    if let Ok(raw) = std::env::var("HERMEX_DESKTOP_INSTANCE_PORT") {
+        if let Ok(port) = raw.trim().parse::<u16>() {
+            if port != 0 {
+                return port;
+            }
+        }
+    }
+    let home = std::env::var("HERMEX_HOME")
+        .or_else(|_| std::env::var("HERMES_HOME"))
+        .unwrap_or_default();
+    if home.trim().is_empty() {
+        return INSTANCE_PORT_BASE;
+    }
+    let mut hash: u32 = 2_166_136_261;
+    for byte in home.trim().to_ascii_lowercase().bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    INSTANCE_PORT_BASE + (hash % u32::from(INSTANCE_PORT_SPAN)) as u16
+}
+
 fn instance_addr() -> SocketAddr {
-    SocketAddr::from(([127, 0, 0, 1], INSTANCE_PORT))
+    SocketAddr::from(([127, 0, 0, 1], instance_port()))
 }
 
 fn activate_window() {

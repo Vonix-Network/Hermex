@@ -772,6 +772,122 @@ def main() -> int:
 
         # ------------------------------------------------------------ Providers / dashboard API
         print("[stage] providers/dashboard", flush=True)
+        # Deterministic Codex subscription fixture: even when a custom endpoint is the active
+        # provider, openai-codex must stay in /api/model/options with its live account models.
+        codex_hits: list[str] = []
+        def codex_responder(path: str, method: str, headers: dict[str, str], body: Any, requests: list[Any]) -> tuple[int, str, bytes]:
+            if method == "GET" and path.startswith("/backend-api/codex/models"):
+                codex_hits.append(path)
+                payload = json.dumps({"models": [
+                    {"slug": "gpt-6-luna", "priority": 1, "visibility": "list"},
+                    {"slug": "gpt-5.6-luna", "priority": 2, "visibility": "list"},
+                ]}).encode("utf-8")
+                return 200, "application/json", payload
+            return 404, "application/json", b'{"error":"not found"}'
+        codex_provider = MockProvider(responder=codex_responder)
+        providers.append(codex_provider)
+        codex_profile = temp_root / "codex-profile"
+        write_profile_config(codex_profile, main_provider.endpoint_url)
+        catalog_payload = json.loads((REPO / "assets" / "provider_catalog.json").read_text(encoding="utf-8"))
+        catalog_entries = catalog_payload.get("providers", []) if isinstance(catalog_payload, dict) else []
+        seeded_env_keys = sorted({
+            key for entry in catalog_entries
+            for key in (entry.get("api_key_env_vars") or [])
+            if isinstance(key, str) and key.strip()
+        })
+        with (codex_profile / ".env").open("a", encoding="utf-8") as env_file:
+            for key in seeded_env_keys:
+                env_file.write(f"{key}=sk-harness-{key.lower()}\n")
+        seeded_auth = {
+            "openai-codex": {
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "access_token": "codex-access-fixture",
+                    "refresh_token": "codex-refresh-fixture",
+                },
+            },
+            **{
+                provider: {
+                    "auth_mode": "chatgpt",
+                    "tokens": {
+                        "access_token": f"{provider}-access-fixture",
+                        "refresh_token": f"{provider}-refresh-fixture",
+                    },
+                }
+                for provider in ("xai-oauth", "minimax-oauth", "qwen-oauth", "anthropic", "claude-code")
+            },
+        }
+        (codex_profile / "auth.json").write_text(json.dumps({
+            "version": 1,
+            "providers": seeded_auth,
+        }), encoding="utf-8")
+        expected_catalog = {
+            entry["slug"]: entry for entry in catalog_entries
+            if entry.get("slug") not in ("moa", "openai-codex")
+            and entry.get("auth_type") not in ("none", "virtual")
+            and (
+                any(key in seeded_env_keys for key in (entry.get("api_key_env_vars") or []))
+                or entry.get("slug") in seeded_auth
+            )
+        }
+        expected_slugs = set(expected_catalog) | {"openai-codex", "claude-code"}
+        expected_catalog_models: dict[str, list[str]] = {}
+        for slug, entry in expected_catalog.items():
+            wanted = [m for m in ([entry.get("default_model")] + list(entry.get("picker_models") or [])) if isinstance(m, str) and m]
+            if wanted:
+                expected_catalog_models[slug] = wanted
+        codex_env = exec_env(user_home, codex_profile, decoy)
+        codex_env["HERMEX_CODEX_BASE_URL"] = codex_provider.base_url + "/backend-api/codex"
+        codex_dash = start_dashboard(binary, codex_env, temp_root, "codex")
+        try:
+            codex_base, codex_token = codex_dash["base"], codex_dash["token"]
+            status, codex_oauth, raw = api_request(codex_base, codex_token, "GET", "/api/providers/oauth")
+            codex_cards = codex_oauth.get("providers", []) if isinstance(codex_oauth, dict) else []
+            codex_card = next((c for c in codex_cards if c.get("id") == "openai-codex"), {})
+            provider_surface.check(
+                "providers.codex.oauth-card-listed",
+                status == 200 and codex_card.get("flow") == "device_code"
+                and (codex_card.get("status") or {}).get("logged_in") is True,
+                {"card": codex_card, "ids": [c.get("id") for c in codex_cards]},
+            )
+            expected_oauth_cards = {"hermex-router", "openai-codex", "qwen-oauth", "minimax-oauth", "xai-oauth", "anthropic", "claude-code"}
+            provider_surface.check(
+                "providers.oauth-cards-listed",
+                status == 200 and expected_oauth_cards.issubset({str(c.get("id")) for c in codex_cards}),
+                {"ids": [c.get("id") for c in codex_cards]},
+            )
+            status, codex_options, raw = api_request(codex_base, codex_token, "GET", "/api/model/options?explicit_only=1&refresh=1")
+            codex_rows = codex_options.get("providers", []) if isinstance(codex_options, dict) else []
+            codex_by_slug = {str(r.get("slug")): r for r in codex_rows if isinstance(r, dict)}
+            codex_row = codex_by_slug.get("openai-codex", {})
+            codex_models = codex_row.get("models", []) if isinstance(codex_row, dict) else []
+            provider_surface.check(
+                "providers.codex.model-options-listed",
+                status == 200 and codex_options.get("provider") == "mockcustom"
+                and codex_row.get("is_current") is False
+                and "gpt-6-luna" in codex_models and "gpt-5.6-luna" in codex_models
+                and any(hit.startswith("/backend-api/codex/models") for hit in codex_hits),
+                {"current": codex_options.get("provider"), "row": codex_row, "hits": codex_hits[:2]},
+            )
+            missing_provider_slugs = sorted(expected_slugs - set(codex_by_slug))
+            provider_surface.check(
+                "providers.all-catalog-listed",
+                status == 200 and not missing_provider_slugs,
+                {"expected": len(expected_slugs), "missing": missing_provider_slugs},
+            )
+            model_gaps = {
+                slug: [model for model in wanted if model not in (codex_by_slug.get(slug, {}).get("models") or [])]
+                for slug, wanted in expected_catalog_models.items()
+            }
+            model_gaps = {slug: missing for slug, missing in model_gaps.items() if missing}
+            provider_surface.check(
+                "providers.all-catalog-models",
+                status == 200 and not model_gaps,
+                {"checked": len(expected_catalog_models), "missing": model_gaps},
+            )
+        finally:
+            stop_dashboard(codex_dash)
+            codex_provider.close()
         dash = start_dashboard(binary, main_env, temp_root, "main-1")
         try:
             base, token = dash["base"], dash["token"]
@@ -801,6 +917,7 @@ def main() -> int:
             cards = oauth.get("providers", []) if isinstance(oauth, dict) else []
             nous_surface.check("oauth.hermex-router-placeholder", status == 200 and any(c.get("id") == "hermex-router" and c.get("coming_soon") is True for c in cards), raw[:240])
             nous_surface.check("oauth.no-nous-provider", status == 200 and not any(c.get("id") == "nous" for c in cards), [c.get("id") for c in cards])
+            nous_surface.check("oauth.openai-codex-provider", status == 200 and any(c.get("id") == "openai-codex" and c.get("flow") == "device_code" for c in cards), [c.get("id") for c in cards])
             status, handoff, raw = api_request(base, token, "GET", "/api/providers/oauth/nous/handoff")
             nous_surface.check("oauth.nous-handoff-removed", "Hermex Router" in raw or "removed" in raw, raw[:200])
             status, env_put, raw = api_request(base, token, "PUT", "/api/env", {"key": "NOUS_API_KEY", "value": "blocked"})

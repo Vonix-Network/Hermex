@@ -1101,6 +1101,16 @@ pub fn mark_provider_active_if_unset(home: &ProfileHome, provider: &str) -> Resu
     Ok(())
 }
 
+/// Curated offline fallback from upstream `hermes_cli/codex_models.py`
+/// (`DEFAULT_CODEX_MODELS`). Keeps the picker usable when live discovery fails.
+pub const DEFAULT_CODEX_MODELS: &[&str] = &[
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+];
+
 /// Account-visible Codex model slugs, ordered by the server's priority (the `99.0.0`
 /// newest-client probe, falling back to the `0.0.0` sentinel — upstream `model_metadata.py`).
 pub fn codex_available_models(access_token: &str) -> Option<Vec<String>> {
@@ -1116,9 +1126,11 @@ pub fn codex_available_models(access_token: &str) -> Option<Vec<String>> {
     for (name, value) in super::plugin::codex_account_headers(access_token) {
         headers.push((name, value));
     }
+    let base = default_base_url("openai-codex")
+        .unwrap_or_else(|| "https://chatgpt.com/backend-api/codex".to_owned());
+    let base = base.trim_end_matches('/');
     for client_version in ["99.0.0", "0.0.0"] {
-        let url =
-            format!("https://chatgpt.com/backend-api/codex/models?client_version={client_version}");
+        let url = format!("{base}/models?client_version={client_version}");
         let Ok(response) = http.get_with_headers(&url, &headers, Duration::from_secs(12)) else {
             continue;
         };

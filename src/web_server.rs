@@ -1778,12 +1778,51 @@ fn codex_models_for_home(home: &ProfileHome, refresh: bool) -> Result<Vec<String
             }
         }
     }
-    let models = crate::provider::runtime::codex_available_models(&token)
-        .ok_or_else(|| "Codex model list request failed (network or account error).".to_owned())?;
+    let models = match crate::provider::runtime::codex_available_models(&token) {
+        Some(live) if !live.is_empty() => live,
+        _ => crate::provider::runtime::DEFAULT_CODEX_MODELS
+            .iter()
+            .map(|model| (*model).to_owned())
+            .collect(),
+    };
     if let Ok(mut cache) = CODEX_MODELS_CACHE.lock() {
         cache.insert(cache_key, (std::time::Instant::now(), models.clone()));
     }
     Ok(models)
+}
+
+fn read_auth_store(home: &ProfileHome) -> Value {
+    std::fs::read_to_string(home.home.join("auth.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+/// True when `auth.json` holds a stored credential (provider state or pooled row) for `provider`.
+fn stored_provider_auth(store: &Value, provider: &str) -> bool {
+    let direct = store
+        .get("providers")
+        .and_then(|providers| providers.get(provider))
+        .is_some_and(|state| {
+            ["/tokens/access_token", "/access_token", "/api_key"]
+                .iter()
+                .any(|pointer| {
+                    state
+                        .pointer(pointer)
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| !value.trim().is_empty())
+                })
+        });
+    let pooled = store
+        .get("credential_pool")
+        .and_then(|pool| pool.get(provider))
+        .and_then(Value::as_array)
+        .is_some_and(|rows| !rows.is_empty());
+    direct || pooled
+}
+
+fn codex_auth_present(home: &ProfileHome) -> bool {
+    stored_provider_auth(&read_auth_store(home), "openai-codex")
 }
 
 /// Model picker catalog for one profile: env-configured providers plus the live Codex model
@@ -1877,17 +1916,157 @@ fn model_option_from_env(
             .unwrap_or(false)
             && seen.insert(slug.to_owned())
         {
+            let mut models = vec![default_model.to_owned()];
+            for model in crate::provider::catalog::picker_model_ids(slug) {
+                if !models.iter().any(|existing| existing == &model) {
+                    models.push(model);
+                }
+            }
+            if let Some(catalog_default) = crate::provider::catalog::default_model(slug) {
+                if !models.iter().any(|existing| existing == catalog_default) {
+                    models.push(catalog_default.to_owned());
+                }
+            }
             let is_current = current_provider == Some(slug);
             providers.push(json!({
                 "slug": slug,
                 "name": name,
-                "models": [default_model],
-                "total_models": 1,
+                "models": models,
+                "total_models": models.len(),
                 "is_current": is_current,
                 "auth_type": "api_key",
                 "authenticated": true,
                 "key_env": env_key,
                 "source": "api_key",
+            }));
+        }
+    }
+    // Every credentialed catalog provider (API key in `.env`/process env, or stored OAuth/pool
+    // credential in `auth.json`) is a picker row, not only the active provider or the legacy
+    // seven. This keeps DeepSeek, MiniMax, Qwen, xAI, Anthropic, OpenRouter and the rest
+    // selectable after another route becomes current.
+    let auth_store = read_auth_store(home);
+    for entry in crate::provider::catalog::entries() {
+        let slug = entry.slug.as_str();
+        if slug == "openai-codex"
+            || slug == "moa"
+            || entry.auth_type == "none"
+            || seen.contains(slug)
+        {
+            continue;
+        }
+        let env_key = entry.api_key_env_vars.iter().find(|key| {
+            env.get(*key).is_some_and(|value| !value.trim().is_empty())
+                || std::env::var(*key)
+                    .ok()
+                    .is_some_and(|value| !value.trim().is_empty())
+        });
+        if env_key.is_none() && !stored_provider_auth(&auth_store, slug) {
+            continue;
+        }
+        let mut models: Vec<String> = crate::provider::catalog::picker_model_ids(slug);
+        if let Some(default_model) = entry
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if !models.iter().any(|model| model == default_model) {
+                models.insert(0, default_model.to_owned());
+            }
+        }
+        if let Some(current) = current_model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .filter(|_| {
+                current_provider
+                    .map(crate::provider::runtime::canonical_provider)
+                    .as_deref()
+                    == Some(slug)
+            })
+        {
+            if !models.iter().any(|model| model == current) {
+                models.insert(0, current.to_owned());
+            }
+        }
+        let is_current = current_provider
+            .map(crate::provider::runtime::canonical_provider)
+            .as_deref()
+            == Some(slug);
+        let auth_type = entry.auth_type.clone();
+        let source = if auth_type.starts_with("oauth") {
+            "oauth"
+        } else {
+            "api_key"
+        };
+        let mut row = json!({
+            "slug": slug,
+            "name": entry.label.clone(),
+            "models": models,
+            "total_models": models.len(),
+            "is_current": is_current,
+            "auth_type": auth_type,
+            "authenticated": true,
+            "source": source,
+        });
+        if let (Some(key_env), Some(object)) = (env_key, row.as_object_mut()) {
+            object.insert("key_env".into(), json!(key_env));
+        }
+        seen.insert(slug.to_owned());
+        providers.push(row);
+    }
+    // OAuth providers Hermes manages outside the catalog (for example Claude Code) stay visible
+    // when `auth.json` holds their credential.
+    if let Some(stored) = auth_store.get("providers").and_then(Value::as_object) {
+        for provider_id in stored.keys() {
+            let slug = provider_id.as_str();
+            if slug == "openai-codex"
+                || seen.contains(slug)
+                || !stored_provider_auth(&auth_store, slug)
+            {
+                continue;
+            }
+            let label = match slug {
+                "claude-code" => "Claude Code",
+                "qwen-oauth" => "Qwen OAuth",
+                "minimax-oauth" => "MiniMax (OAuth)",
+                "xai-oauth" => "xAI Grok OAuth",
+                "anthropic" => "Anthropic Account",
+                _ => slug,
+            };
+            let mut models = crate::provider::catalog::picker_model_ids(slug);
+            if let Some(default_model) = crate::provider::catalog::default_model(slug) {
+                if !models.iter().any(|model| model == default_model) {
+                    models.insert(0, default_model.to_owned());
+                }
+            }
+            if let Some(current) = current_model
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .filter(|_| {
+                    current_provider
+                        .map(crate::provider::runtime::canonical_provider)
+                        .as_deref()
+                        == Some(slug)
+                })
+            {
+                if !models.iter().any(|model| model == current) {
+                    models.insert(0, current.to_owned());
+                }
+            }
+            seen.insert(slug.to_owned());
+            providers.push(json!({
+                "slug": slug,
+                "name": label,
+                "models": models,
+                "total_models": models.len(),
+                "is_current": current_provider
+                    .map(crate::provider::runtime::canonical_provider)
+                    .as_deref()
+                    == Some(slug),
+                "auth_type": "oauth_external",
+                "authenticated": true,
+                "source": "oauth",
             }));
         }
     }
@@ -1984,6 +2163,41 @@ fn model_option_from_env(
             }
         }
         providers.push(row);
+    }
+    // A signed-in Codex provider stays selectable even when another route (for example a
+    // custom endpoint) is active. Only the active provider used to be emitted, which made
+    // the Codex subscription and its Luna models vanish from the picker after switching.
+    let current_is_codex = current_provider
+        .map(crate::provider::runtime::canonical_provider)
+        .is_some_and(|provider| provider == "openai-codex");
+    if !current_is_codex && !seen.contains("openai-codex") && codex_auth_present(home) {
+        let models = codex_models_for_home(home, refresh).unwrap_or_else(|_| {
+            crate::provider::runtime::DEFAULT_CODEX_MODELS
+                .iter()
+                .map(|model| (*model).to_owned())
+                .collect()
+        });
+        if !models.is_empty() {
+            let (name, auth_type) = crate::provider::catalog::find("openai-codex")
+                .map(|entry| (entry.label.clone(), entry.auth_type.clone()))
+                .unwrap_or_else(|| {
+                    (
+                        "ChatGPT or Codex Subscription".to_owned(),
+                        "oauth_external".to_owned(),
+                    )
+                });
+            seen.insert("openai-codex".to_owned());
+            providers.push(json!({
+                "slug": "openai-codex",
+                "name": name,
+                "models": models,
+                "total_models": models.len(),
+                "is_current": false,
+                "auth_type": auth_type,
+                "authenticated": true,
+                "source": "oauth",
+            }));
+        }
     }
     let current_covered_by_custom = current_provider == Some("custom")
         && providers

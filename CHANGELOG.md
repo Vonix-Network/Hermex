@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **OpenAI Codex + all provider support restored in the picker (no feature removals)**:
+  A signed-in `openai-codex` subscription now remains in `/api/model/options` with its
+  account models (`gpt-6-luna`, `gpt-5.6-luna`, etc.) even when another route — for example the
+  Deploy custom endpoint — is active. Root cause: `model_option_from_env` only emitted `.env`
+  API-key rows plus the **active** provider; Codex live models were added inside that
+  active-provider branch in `ef291bd` (formatted by `41df9db`), and `9a94689` added custom
+  endpoint rows/current-provider switching. With the operator config active provider `deploy`,
+  Codex was still fully present in auth/runtime/catalog/OAuth (`auth.json` has `openai-codex`,
+  `/api/providers/oauth` reports it signed in), but it had vanished from the model picker; no
+  commit deleted the Codex provider, ChatGPT/Codex subscription auth, or its model discovery.
+  Restored visibility with generic catalog enumeration for every credentialed provider (`.env`
+  or process API keys, stored `auth.json` tokens/credential pools, plus stored OAuth providers
+  including `xai-oauth`, `minimax-oauth`, `qwen-oauth`, `anthropic` and `claude-code`), catalog
+  picker/default models for each row, Codex live discovery that respects `HERMEX_CODEX_BASE_URL`
+  and falls back to upstream `DEFAULT_CODEX_MODELS` when discovery fails. Harness regressions:
+  `providers.codex.oauth-card-listed`, `providers.codex.model-options-listed`,
+  `providers.oauth-cards-listed`, `providers.all-catalog-listed` and
+  `providers.all-catalog-models` (37 credentialed catalog/OAuth rows + Luna models checked).
+  Live proof on a read-only copy of the operator profile with the built binary: current route
+  `deploy` while `/api/model/options?explicit_only=1&refresh=1` listed `openai-codex` with
+  `["gpt-6-luna","gpt-5.6-luna"]` and `models_error:null`; `chat` with `gpt-5.6-luna` returned
+  `CODEX_LIVE_OK` (exit 0); `/api/providers/oauth` listed all seven provider cards with Codex
+  `logged_in:true`. Audit of `d957da5..HEAD` (this morning to now) found no files or provider
+  implementations deleted: only `1455c86` changed billing/cloud to Hermex Router placeholders,
+  removed dead `secrets list` compatibility usage/aliases while keeping Bitwarden/1Password
+  secrets commands, repointed official doc links to the Hermex repository, and updated
+  version/placeholder copy; `9a94689` refactored
+  custom endpoints with legacy migration retained; `7843a43`/`046bc8c` fixed TLS/remote/harness
+  and moved blocking calls. No other feature was silently restored.
 - **Deploy HTTPS chat works again (no HTTP 400) + full agent E2E harness + responsive remote loading**:
   Deploy's HTTPS front proxy returns `400 Bad request` HTML whenever a client sends TLS
   `close_notify` before reading the response. `LocalOpenAiProvider::send_json` now only half-closes

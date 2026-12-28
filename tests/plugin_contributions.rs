@@ -1398,7 +1398,7 @@ oauth:
     assert!(core_id
         .oauth_admission_problems(&plugin_dir)
         .iter()
-        .any(|problem| problem.contains("is a Hermes sign-in provider")));
+        .any(|problem| problem.contains("is a Hermex sign-in provider")));
     let custom_dir = temp.path.join("custom");
     fs::create_dir_all(&custom_dir).unwrap();
     assert!(manifest

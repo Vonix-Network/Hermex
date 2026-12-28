@@ -1129,7 +1129,7 @@ exit 0
     assert_eq!(manual_accounts.status, 400);
     assert_eq!(
         manual_accounts.json()["detail"],
-        json!("seam-route-manual has no sign-in Hermes can run")
+        json!("seam-route-manual has no sign-in Hermex can run")
     );
     let (manual_start_status, manual_start, _) = http_json(
         &harness,
@@ -1142,7 +1142,7 @@ exit 0
     assert!(manual_start["detail"]
         .as_str()
         .unwrap_or("")
-        .contains("uses an external CLI; run `hermes auth add seam-route-manual` manually"));
+        .contains("uses an external CLI; run `hermex auth add seam-route-manual` manually"));
 
     let unregistered = http_request(
         &harness,
@@ -1155,7 +1155,7 @@ exit 0
     assert_eq!(unregistered.status, 400);
     assert_eq!(
         unregistered.json()["detail"],
-        json!("no-profile-seam has no sign-in Hermes can run")
+        json!("no-profile-seam has no sign-in Hermex can run")
     );
     let unregistered_delete = http_request(
         &harness,
@@ -1168,7 +1168,7 @@ exit 0
     assert_eq!(unregistered_delete.status, 400);
     assert_eq!(
         unregistered_delete.json()["detail"],
-        json!("no-profile-seam has no sign-in Hermes can run")
+        json!("no-profile-seam has no sign-in Hermex can run")
     );
     let wrong_method = http_request(
         &harness,

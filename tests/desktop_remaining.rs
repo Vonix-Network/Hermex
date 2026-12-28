@@ -986,7 +986,7 @@ async fn ui_preferences_and_oauth_accounts_http_contract() {
     assert_eq!(accounts.status, 400, "accounts: {}", accounts.text());
     assert_eq!(
         accounts.json()["detail"],
-        json!("claude-code has no sign-in Hermes can run")
+        json!("claude-code has no sign-in Hermex can run")
     );
     let delete = send_raw(
         harness.addr,
@@ -1002,7 +1002,7 @@ async fn ui_preferences_and_oauth_accounts_http_contract() {
     assert_eq!(delete.status, 400);
     assert_eq!(
         delete.json()["detail"],
-        json!("claude-code has no sign-in Hermes can run")
+        json!("claude-code has no sign-in Hermex can run")
     );
 
     // Token-protected method: wrong verb is 405 with Allow, unauthenticated is 401.

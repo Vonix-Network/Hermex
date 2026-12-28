@@ -73,10 +73,10 @@ Counts bound the work; they are not a completion percentage.
 |---|---|---|---|
 | L16 | v1.0.4 catch-up | 13 | 13 |
 | L17 | v1.0.5 catch-up | 8 | 8 |
-| L18 | v1.0.6 catch-up | 6 | 1 |
-| L20 | v1.0.7 catch-up | 6 | 3 |
-| L21 | v1.0.8 catch-up | 6 | 3 |
-| L22 | v1.1.0 catch-up | 6 | 3 |
+| L18 | v1.0.6 catch-up | 6 | 6 |
+| L20 | v1.0.7 catch-up | 6 | 6 |
+| L21 | v1.0.8 catch-up | 6 | 6 |
+| L22 | v1.1.0 catch-up | 6 | 6 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
@@ -93,8 +93,8 @@ Counts bound the work; they are not a completion percentage.
 | L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
-| L19 | Desktop UI parity: Tauri v2 shell + upstream React renderer (D24) | 6 | 1 |
-| **Total** | | **218** | **199** |
+| L19 | Desktop UI parity: Tauri v2 shell + upstream React renderer (D24) | 6 | 6 |
+| **Total** | | **218** | **218** |
 
 ---
 

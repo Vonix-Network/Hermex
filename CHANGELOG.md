@@ -21,10 +21,12 @@
   product-visible brand words (not code identifiers, package aliases or compatibility keys) and
   product copy in cloud/onboarding/backup settings, tool messages, OAuth CLI hints and plugin
   diagnostics was rebranded to Hermex; cross-platform clippy warnings in touched files were
-  removed. Verification: full `agent_e2e.py --skip-desktop` passed 12 runnable surfaces with 0
-  failed checks (`providers.custom 28/0`, `config.migration 12/0`, `nous.router 10/0`); live
-  profile CLI export/import/delete/rename/describe and upstream-format import passed on this
-  machine. Additional v1.1.1 desktop/renderer parity closed against the pinned upstream source:
+  removed. Verification: full `agent_e2e.py` on the rebuilt hidden desktop binary passed **13/13
+  surfaces, 228 checks passed, 0 failed, only 3 owner-account/Azure EXTERNAL items**
+  (`providers.custom 29/0`, `gateway 8/0`, `config.migration 12/0`, `desktop.ui 51/0`,
+  `providers.deploy_tls 3/0`, `isolation 3/0`); live profile CLI
+  export/import/delete/rename/describe and upstream-format import passed on this machine.
+  Additional v1.1.1 desktop/renderer parity closed against the pinned upstream source:
   desktop bridge now exposes `remoteOnlyBackend` (false, full Desktop), `getConnectionTarget`,
   `onAgentRosterChanged`, `onRemoteLogout`, `setPreviewSelectAllActive`, and `onPreviewSelectAll`;
   bridge contract audit now enforces 26 critical contracts including these roots. Added

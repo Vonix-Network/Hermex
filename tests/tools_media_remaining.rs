@@ -77,7 +77,7 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
         error_text(&body).contains(
-            "image_gen.provider='bogus' is set but no plugin registered that name. Run `hermes plugins list` to see available image gen backends."
+            "image_gen.provider='bogus' is set but no plugin registered that name. Run `hermex plugins list` to see available image gen backends."
         ),
         "{body}"
     );
@@ -94,7 +94,7 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
         error_text(&body).contains(
-            "image_gen is configured to use fal (set via hermes tools), but FAL_KEY is not set. Run 'hermes tools' to change it."
+            "image_gen is configured to use fal (set via hermex tools), but FAL_KEY is not set. Run 'hermex tools' to change it."
         ),
         "{body}"
     );
@@ -160,7 +160,7 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
     );
     assert!(
         text.contains(
-            "3. Configure a different image_gen provider via `hermes tools` → Image Generation"
+            "3. Configure a different image_gen provider via `hermex tools` → Image Generation"
         ),
         "{body}"
     );
@@ -186,7 +186,7 @@ fn video_generate_reports_provider_configuration_and_refuses_edit_shaped_args() 
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
         error_text(&body).contains(
-            "video_gen.provider='bogus' is set but no plugin registered that name. Run `hermes plugins list` to see installed video gen backends, or `hermes tools` → Video Generation to pick one."
+            "video_gen.provider='bogus' is set but no plugin registered that name. Run `hermex plugins list` to see installed video gen backends, or `hermex tools` → Video Generation to pick one."
         ),
         "{body}"
     );
@@ -198,7 +198,7 @@ fn video_generate_reports_provider_configuration_and_refuses_edit_shaped_args() 
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
         error_text(&body).contains(
-            "No video generation backend is configured. Run `hermes tools` → Video Generation to enable one (xAI, FAL, OpenRouter, or DeepInfra)."
+            "No video generation backend is configured. Run `hermex tools` → Video Generation to enable one (xAI, FAL, OpenRouter, or DeepInfra)."
         ),
         "{body}"
     );
@@ -403,7 +403,7 @@ fn vision_analyze_refuses_credential_stores_and_secret_env_files() {
     assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{body}");
     let text = error_text(&body);
     assert!(text.starts_with("Access denied: "), "{body}");
-    assert!(text.contains("is a Hermes credential store"), "{body}");
+    assert!(text.contains("is a Hermex credential store"), "{body}");
     assert!(text.contains("Defense-in-depth"), "{body}");
 
     let project = root.join("project");
@@ -450,7 +450,7 @@ fn vision_analyze_refuses_credential_stores_and_secret_env_files() {
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{body}");
     assert!(
-        error_text(&body).contains("is a Hermes MCP token file"),
+        error_text(&body).contains("is a Hermex MCP token file"),
         "{body}"
     );
 }

@@ -25,6 +25,43 @@ used the fixture gateway suites; remote checks used the saved Homelab SSH connec
 | No repeated reloads | PASS | Tauri watchdog diagnostics-only; heartbeat file shows `reloads:0, stalls:0` across idle + remote-use checks |
 | Official-fetch audit | PASS | `docs/HERMEX-OFFICIAL-FETCH-AUDIT.md`; live `/api/hermex/backend/status` reports `official_hermes_pulls:"disabled"`, notices disabled; remote `/api/hermes/update/check` returns neutral disabled response |
 
+## v1.1.1-p6 parity closure (2026-12-28, Windows live)
+
+- **Full harness on rebuilt hidden desktop binary**: `agent_e2e.py` 13/13 surfaces PASS, **228
+  checks passed, 0 failed**, 3 owner-only EXTERNAL checks (WhatsApp/Meta live accounts, Azure
+  Artifact Signing repo secrets, third-party OAuth accounts):
+  `cli.families 87/0`, `chat.providers 3/0`, `providers.custom 29/0`, `tools 7/0 (+1 external)`,
+  `sessions 5/0`, `gateway 8/0`, `messaging 4/0`, `config.migration 12/0`, `nous.router 10/0`,
+  `update.install 6/0 (+1 external)`, `desktop.ui 51/0 (+1 external)`,
+  `providers.deploy_tls 3/0`, `isolation 3/0`.
+- **OpenAI Codex + all provider picker**: signed-in `openai-codex` stays listed with
+  `["gpt-6-luna","gpt-5.6-luna"]` even while `deploy` is current; `/api/providers/oauth` lists
+  all 7 cards; `/api/model/options` lists all 37 credentialed catalog/OAuth providers when seeded;
+  live operator-profile copy `chat --provider openai-codex` returned `CODEX_LIVE_OK`.
+- **CLI profile lifecycle live**: `profile create/export/import/rename/describe/delete` passed,
+  export scrubbed `sk-live-PLANTED*`/tokens and omitted `auth.json`, import restored config/skill,
+  and a standard upstream Hermes-layout `tar.gz` profile import succeeded
+  (`profile.import.upstream-hermes-tar`).
+- **v1.1.1 renderer/backend contract inventory**: against
+  `C:/Users/Richard/tools/hermes-v111/apps/desktop/src` → bridge 328 contracts across 194 roots,
+  HTTP 227 contracts, RPC 145 contracts, **0 known gaps**; bridge audit 26 critical contracts
+  (including `remoteOnlyBackend`, `getConnectionTarget`, `onAgentRosterChanged`,
+  `onRemoteLogout`, preview select-all bridge).
+- **New live API/RPC checks**: `/api/tools/browser/real-profile` (read-only browser/profile
+  discovery shape) and gateway `provider.auth.status` / `provider.auth.refresh` (OAuth health
+  snapshots/refresh) passed in the harness.
+- **CI fixes verified**: `packaging/windows/install.ps1` parses under Windows PowerShell 5.1
+  (em dash replaced), `hermex-tray.ps1` `#Requires` order fixed, `windows-install-e2e` green,
+  brand audit green, clippy ratchet green, Linux runtime harness green after aligning legacy
+  version/custom-endpoint/bridge-audit checks, and rebranded error-copy test expectations
+  updated.
+- **Still owner/external-blocked**: live third-party OAuth accounts (Qwen/MiniMax/xAI/Anthropic/
+  Claude Code), Azure Artifact Signing values/secrets, real production Hermes backup replay,
+  live WhatsApp/Meta accounts, container runtime verification on this host, and visual
+  Electron-oracle pixel diff. Non-owner profile distribution (`install`/`update`/`info`), wrapper
+  `alias`, identity purge/migrate retries, and foreign-session import remain listed as remaining
+  parity work in `docs/MIGRATION-TO-HERMEX.md`.
+
 ### Provider error classification / logging live proof (Windows, rebuilt desktop binary)
 
 - Isolated dead local endpoint profile: chat surfaced `local provider "deadlocal"

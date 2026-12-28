@@ -16,6 +16,32 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 
 ## Latest patch release
 
+- **`v1.1.1-p6-rs`** (published `2026-12-28T05:08:30Z`; CI `build-release` `52227882309` and
+  `desktop` `52227882323` green; `windows-install-e2e` `52227861058` green):
+  - OpenAI Codex/OAuth and every credentialed catalog/OAuth provider stay visible in
+    `/api/model/options` even when another route is active; Codex live discovery honors
+    `HERMEX_CODEX_BASE_URL` with upstream fallback models; live operator-profile copy chat
+    returned `CODEX_LIVE_OK`.
+  - CLI profile lifecycle: `show [name]`, `delete -y`, `export -o`, `import --name`, `rename`,
+    `describe [--text]`; upstream Hermes-layout `tar.gz` import and scrubbed export live-verified.
+  - Renderer/backend contract inventory against pinned upstream v1.1.1: 328 bridge contracts /
+    194 roots, 227 HTTP contracts, 145 RPC contracts, **0 known gaps**; added v1.1.1 bridge roots,
+    `/api/tools/browser/real-profile`, and gateway `provider.auth.status`/`provider.auth.refresh`.
+  - Full `agent_e2e.py` on the rebuilt hidden Windows desktop binary: **13/13 surfaces, 228
+    checks passed, 0 failed**, 3 owner-account/Azure external checks; desktop.ui 51/0.
+  - Main CI fixes: PowerShell 5.1 installer parsing (`install.ps1`/`hermex-tray.ps1`),
+    legacy runtime-harness assertions, bridge audit Windows path/roster shape, brand audit
+    standalone-word classification/rebrand, and clippy warning fixes.
+  - Release assets: `hermex-windows-x64.zip` SHA-256
+    `1cb3be325df48ea632ba40a88deb8b0393478f9d70238319d2eaa81e2bac32ac`; installed binary on
+    this host is still `v1.1.1-p4-rs` because operator Hermex PID 45048 is running (install of p6
+    deliberately deferred rather than disturbing that process).
+- **`v1.1.1-p5-rs`** (published `2026-12-28T03:41:44Z`; CI `build-release` `52217540292` and
+  `desktop` `52217540280` green): Codex/all-provider picker restoration and desktop harness CI
+  stabilization.
+- **`v1.1.1-p4-rs`** (published `2026-12-28T02:10:15Z`; CI `build-release` `52205405301` and
+  `desktop` `52205405325` green): Deploy TLS close-notify fix, SWR recent chats, bounded remote
+  bridge/tunnel loading, full agent E2E harness + CI gate.
 - **`v1.1.1-p3-rs`** (published `2026-12-27T23:45:37Z`; CI `build-release` `52188598375` and
   `desktop` `52188598381` green): remote custom-provider errors stay labelled `remote` with
   endpoint/status context and log `provider-error`/`provider-endpoint-error` JSON lines locally;
@@ -29,12 +55,13 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 
 | Area | Status | Evidence |
 |---|---|---|
-| Single binary / installer / update | **match** | Latest **`v1.1.1-p1-rs`** (sweep-closure release: billing/cloud placeholders, secrets, signing wiring; installed and verified via `hermex update --yes`, evidence in `docs/APP-FUNCTIONAL-SWEEP.md`); prior **`v1.1.1-rs`** installed 27 Dec (SHA-verified unified Windows zip); earlier history: Published **`v1.1.0-p6-rs`** (27 Dec 00:33Z) and **`v1.1.0-p7-rs`** (27 Dec 00:49Z) unified Windows zips. P6 installed from the release kit (59,850,240-byte unified `hermex.exe`, no separate desktop exe, no WebView2Loader needed): CLI `P6OK`, desktop `P6UI`; `hermex update --yes` re-fetched p6 atomically staying unified; CLI `UPDATEDOK`, desktop `UPDATEDUI`. Cross-version update then verified p6 → p7 via installed `hermex update --yes`: p7 archive SHA-256 `a34190b4…`, new exe 60,175,872 bytes (`.prev` kept p6), `update.log` `00:49:43Z`; post-update CLI `P7OK` (~4.6s), desktop `P7UI` (~3s, `errors: []`, UI `v1.1.0-p7-rs`); installed `browser profiles` and `secrets list` fail-closed checks passed. Local installer copies a sibling GNU `WebView2Loader.dll` when present. |
-| CLI top-level commands | **match** — 64/64 family entries wired + extras (`serve`, `resume`, `portal`, `learning`/`memory-graph`, `home`) | `src/cli/families.rs`; `tests/cli_families.rs` 9/9; `tests/new_commands.rs` 9/9; live mock/loopback smoke for every new family |
+| Single binary / installer / update | **match** | Latest **`v1.1.1-p6-rs`** published 2026-12-28T05:08:30Z (CI green; `hermex-windows-x64.zip` SHA-256 `1cb3be325df48ea632ba40a88deb8b0393478f9d70238319d2eaa81e2bac32ac`); installed binary on this host remains `v1.1.1-p4-rs` while operator Hermex PID 45048 runs, so p5/p6 install via `update --yes` is intentionally deferred under the no-disturb isolation rule. Prior installed/verified releases: p4, p3, p1, v1.1.1-rs, v1.1.0-p6/p7 (unified single exe, SHA-verified, `.prev` kept; `windows-install-e2e` green on p6). Evidence in `CHANGELOG.md`, `docs/APP-FUNCTIONAL-SWEEP.md`. |
+| Renderer / backend contract inventory (v1.1.1) | **match** | `scripts/harness/contract_inventory.mjs` against `C:/Users/Richard/tools/hermes-v111/apps/desktop/src`: bridge 328 contracts across 194 roots, HTTP 227 contracts, RPC 145 contracts, **0 known gaps**; `scripts/desktop/audit-bridge-contract.mjs` 26 critical contracts; v1.1.1 roots (`remoteOnlyBackend`, `getConnectionTarget`, `onAgentRosterChanged`, `onRemoteLogout`, preview select-all) and RPCs (`provider.auth.status`/`refresh`) implemented. |
+| CLI top-level commands | **partial** — 64/64 family entries wired + extras (`serve`, `resume`, `portal`, `learning`/`memory-graph`, `home`); live-verified profile `list/use/create/show/delete/export/import/rename/describe` | `src/cli/families.rs`; `tests/cli_families.rs` 9/9 (2 pre-existing Windows-only `true` fixtures fail; Linux CI green); `tests/new_commands.rs` 9/9; harness `config.migration 12/0` (`profile.*` live checks). Remaining non-owner gaps: profile distribution `install/update/info`, wrapper `alias`, identity `purge-identity`/`migrate-identity` retries, and foreign-session `sessions import`. |
 | CLI flags / chat flags / slash commands | **match** | flags applied: `-m/--model`, `--provider`, `--base-url`, `-r/--resume`, `-c/--continue`, `--reasoning` (validated + `HERMEX_REASONING`), `-t/--toolsets` (registry filter), `-s/--skills` (index filter), `--api-key`, `-v/--verbose`, `--in`, `--yolo`, `--safe-mode`, `--max-turns`, `--run-budget`, `--worktree` (real git worktree), `--image` (validated); slash commands include `/reasoning /toolsets /compress /rollback /save /usage /title /branch /undo /redraw /stop /model /skin /worktree /yolo /verbose /plan /goal /agents /ctx`; `src/cli/repl.rs`, `src/approval.rs` |
 | TUI (banner, editor, history, completion, animated logo) | **match (launch-logo polish owner-deprioritized)** | `src/cli/repl.rs` OMP-style animated launch logo, clear/banner, rustyline editor/history/completion, Ctrl-C/D, exit summary; exact visual capture not pursued per owner decision 26 Dec |
 | Desktop shell (Tauri v2) | **match** | embedded upstream v1.1.1 renderer + Hermex overlay live: Hermex branding, local roster, Codex chat/model picker (`GPT-5.6-luna` selectable + Refresh), remote Homelab SSH roster/chat + Windows `device="user"` execution, Hermex Router coming-soon providers/billing/cloud placeholders, no reloads (heartbeat `reloads:0, stalls:0`); `tests/gateway_desktop`, `gateway_provider_turn`, bridge tests and live evidence `docs/APP-FUNCTIONAL-SWEEP.md` |
-| Gateway / providers | **match** | `src/provider/runtime.rs` all catalog routes + per-mode transport; live Codex `PONG`/`STREAMOK` + desktop turns; signed-out fails fast (~0.4s); loopback proxy/send/Nous mock tests; `tests/gateway_methods`, `gateway_surfaces`, `gateway_remaining`, `gateway_provider_turn`, `provider_hosted`, `provider_responses`, `provider_runtime` |
+| Gateway / providers | **match** | `src/provider/runtime.rs` all catalog routes + per-mode transport; `/api/model/options` keeps signed-in `openai-codex` with live/fallback Luna models plus every credentialed catalog/OAuth provider when another route is active; `/api/tools/browser/real-profile` and gateway `provider.auth.status`/`provider.auth.refresh` live-harness verified; signed-out fails fast (~0.4s); loopback proxy/send/Nous mock tests; `tests/gateway_methods`, `gateway_surfaces`, `gateway_remaining`, `gateway_provider_turn`, `provider_hosted`, `provider_responses`, `provider_runtime`; harness `providers.custom 29/0`, `gateway 8/0` |
  | Connections / remote SSH | **match** | `desktop/tauri/src/remote.rs`: real OpenSSH `serve --json` launch, `-L` forwards, `/api/profiles` roster (`default` + `Remote Work`), remote ticket WS URL, `/api/health` proxy; remote gateway turns use the gateway endpoints covered by `tests/gateway_provider_turn`; user-device remote execution live on Windows (`docs/APP-FUNCTIONAL-SWEEP.md`) |
  | Hermex v1.1.1 desktop/runtime polish | **match** | Local Nous Portal removed from provider/auth/env/portal/cloud/media lists with **Hermex Router (coming soon)** placeholder; no silent official Hermes/Nous pulls (`docs/HERMEX-OFFICIAL-FETCH-AUDIT.md`); model picker GPT-5.6 Luna + Refresh + fail-fast; watchdog reloads disabled; SSH target installation uses Auto/Hermex/Upstream toggle buttons; Windows user-device execution uses hidden Git Bash/taskkill and real remote proof (`Ran 1 command · 3.8s · Your computer · HERMEX_REMOTE_DEVICE_OK`); full sweep `docs/APP-FUNCTIONAL-SWEEP.md`; local Account & Plan and Hermex Cloud are Hermex Router coming-soon placeholders with no Sign in/payment/portal links, CLI `cloud`/`secrets list` fail closed, `/api/env` hides/rejects `NOUS_*`, signing wiring covers the shipped unified desktop exe (six repo vars/secrets unset — owner Azure values), extended Windows remote-execution tests include Allow, persisted On, native `cmd.exe` command, Don't allow, timeout/cancel/stdin/stderr; only Pargon-owned OAuth accounts and Azure signing values remain untested |
 | Rebrand RB-01 / RB-02 / RB-04 / RB-06 | **match** | `docs/REBRAND-AUDIT.md` §8 closure; `parity/brand-baseline.json` ratcheted; `scripts/parity/brand-audit.py --self-test` + `--check`; `parity/BRAND-NORMALIZATION.md` ADR for recorded corpus |
@@ -160,7 +187,7 @@ subcommand differs.
 | Provider | Status | Evidence / next check |
 |---|---|---|
 | Nous Portal | **removed locally; Hermex Router placeholder** | Local Nous Portal is removed from catalog/auth/env/portal/cloud/media/CLI help; `hermex portal`/`auth add nous`/`cloud` fail with migration message; renderer shows Hermex Router COMING SOON with no auth/portal links; Nous remains usable only through a connected remote Hermes instance (bridge passes remote model options unchanged). Evidence: `tests/nous_removed.rs` 5/5, `tests/media.rs` 13/13, live sweep `docs/APP-FUNCTIONAL-SWEEP.md` |
-| OpenAI / Codex OAuth | **match** | `runtime.rs`: device/CLI import/refresh/models catalog; live Codex CLI `PONG`/`STREAMOK` and desktop turns; signed-out fast failure |
+| OpenAI / Codex OAuth | **match** | `runtime.rs`: device/CLI import/refresh/models catalog; picker keeps signed-in Codex visible (`gpt-6-luna`, `gpt-5.6-luna`) even when Deploy is current; live Codex CLI/desktop turns and `CODEX_LIVE_OK` on operator-profile copy; signed-out fast failure; harness `providers.codex.*` + `providers.all-catalog-*` |
 | Anthropic | **match** | catalog route + `/v1/messages` api mode + credential resolution; shared provider transport tests (`tests/provider_runtime.rs`, `provider_responses.rs`, `provider_hosted.rs`) |
 | OpenRouter | **match** | catalog route + OpenAI-compatible transport + `MODEL_API_KEY`/env credential resolution; loopback custom provider tests |
 | xAI/Grok, Gemini, DeepSeek, Qwen/MiniMax | **match** | catalog routes/aliases, default base URLs, credential env/auth store resolution, api-mode selection; shared loopback transport tests; xAI proxy adapter verified on loopback mock |

@@ -94,18 +94,20 @@ tui_finish() {
     if [ -n "$next" ]; then printf '%s\n' "$next"; fi
 }
 tui_on_error() {
-    local code=$?
-    if [ "$TUI" = 1 ]; then
+    code=$?
+    trap - EXIT
+    if [ "$code" -ne 0 ] && [ "$TUI" = 1 ]; then
         tui_finish 0 "Installation failed" "Nothing was installed; review the error and re-run the official installer."
     fi
     exit "$code"
 }
-if [ "$TUI" = 1 ]; then trap 'tui_on_error' ERR; fi
+if [ "$TUI" = 1 ]; then trap 'tui_on_error' EXIT; fi
 
 say() { printf '%s\n' "$*"; }
 die() {
     printf 'hermex-install: %s\n' "$*" >&2
     if [ "$TUI" = 1 ]; then
+        trap - EXIT
         tui_finish 0 "Installation failed: $*" "Nothing was installed; review the error and re-run the official installer."
     fi
     exit 1
@@ -223,7 +225,7 @@ if [ -x "$prefix/bin/hermex" ]; then
 else
     die "installed binary not found at $prefix/bin/hermex"
 fi
-if [ "$TUI" = 1 ]; then trap - ERR; fi
+if [ "$TUI" = 1 ]; then trap - EXIT; fi
 case ":$PATH:" in
     *":$prefix/bin:"*) ;;
     *) say "Note: add $prefix/bin to PATH, then run: hermex --version" ;;

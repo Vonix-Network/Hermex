@@ -288,8 +288,13 @@ fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a
 /// the current user. Any other principal fails closed.
 #[cfg(any(windows, test))]
 fn is_trusted_windows_acl_principal(principal: &str) -> bool {
+    // `%TEMP%`-created profiles on GitHub-hosted Windows runners carry an
+    // `OWNER RIGHTS` ACE alongside the current user. It only grants rights to
+    // the object owner and is therefore safe when the current user also holds
+    // the explicit allow entry.
     principal.eq_ignore_ascii_case(r"NT AUTHORITY\SYSTEM")
         || principal.eq_ignore_ascii_case(r"BUILTIN\Administrators")
+        || principal.eq_ignore_ascii_case("OWNER RIGHTS")
 }
 
 #[cfg(any(windows, test))]

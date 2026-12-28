@@ -105,6 +105,8 @@ def run_cli(binary: str, args: list[str], env: dict[str, str], cwd: pathlib.Path
         cwd=str(cwd) if cwd else None,
         input=stdin,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         timeout=timeout,
     )
@@ -427,12 +429,12 @@ def make_deploy_tls_fixture(root: pathlib.Path, text: str = "DEPLOY_TLS_OK"):
         "-subj", "/CN=Hermex Harness Deploy Test CA",
         "-addext", "basicConstraints=critical,CA:TRUE",
         "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-    ], capture_output=True, text=True, timeout=30, check=True)
+    ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True)
     subprocess.run([
         openssl, "req", "-newkey", "rsa:2048", "-nodes",
         "-keyout", str(key), "-out", str(csr),
         "-subj", "/CN=localhost",
-    ], capture_output=True, text=True, timeout=30, check=True)
+    ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True)
     ext.write_text(
         "subjectAltName=DNS:localhost,IP:127.0.0.1\n"
         "basicConstraints=critical,CA:FALSE\n"
@@ -444,7 +446,7 @@ def make_deploy_tls_fixture(root: pathlib.Path, text: str = "DEPLOY_TLS_OK"):
         openssl, "x509", "-req", "-in", str(csr),
         "-CA", str(ca_cert), "-CAkey", str(ca_key), "-CAcreateserial",
         "-out", str(cert), "-days", "2", "-extfile", str(ext),
-    ], capture_output=True, text=True, timeout=30, check=True)
+    ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True)
     observed = {"close_notify": False, "requests": []}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -527,7 +529,7 @@ def main() -> int:
         query = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
              "(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'hermex.exe' } | Select-Object -ExpandProperty ProcessId) -join ','"],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
         )
         other_pids_before = {int(x) for x in re.findall(r"\d+", query.stdout or "")}
 
@@ -1081,7 +1083,7 @@ def main() -> int:
         gateway_surface.check("gateway.starts-ready", isinstance(ready, dict) and ready.get("state") == "ready", ready)
         if isinstance(ready, dict) and ready.get("state") == "ready":
             control_req = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": {"profile_id": "default", "instance_id": ready.get("instance_id", "gateway-foundation"), "purpose": "interactive"}})
-            control_res = subprocess.run(["node", str(HARNESS / "control_probe.mjs"), str(gateway_ready), control_req], capture_output=True, text=True, timeout=15)
+            control_res = subprocess.run(["node", str(HARNESS / "control_probe.mjs"), str(gateway_ready), control_req], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
             ticket = None
             try:
                 ticket = (json.loads(control_res.stdout.strip()) or {}).get("result", {}).get("ticket")
@@ -1092,7 +1094,7 @@ def main() -> int:
                 probe_env = gateway_env.copy()
                 probe_env.update({"HERMEX_PROBE_PROMPT": "hello gateway", "HERMEX_PROBE_WORKSPACE": str(temp_root)})
                 methods = ["__chat_smoke", "__session_mutations", "onboarding.state", "free_tier.status", "billing.state", "subscription.state", "i18n.languages", "i18n.catalog", "vault.list"]
-                probe_res = subprocess.run(["node", str(HARNESS / "gateway_probe.mjs"), f"ws://127.0.0.1:{gateway_port}/api/ws", ticket, *methods], env=probe_env, capture_output=True, text=True, timeout=50)
+                probe_res = subprocess.run(["node", str(HARNESS / "gateway_probe.mjs"), f"ws://127.0.0.1:{gateway_port}/api/ws", ticket, *methods], env=probe_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=50)
                 probe_json = None
                 try:
                     probe_json = json.loads(probe_res.stdout.strip().splitlines()[-1])
@@ -1165,7 +1167,7 @@ def main() -> int:
                     time.sleep(0.15)
                 if isinstance(ready_tls, dict) and ready_tls.get("state") == "ready":
                     control_req = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": {"profile_id": "default", "instance_id": ready_tls.get("instance_id", "gateway-foundation"), "purpose": "interactive"}})
-                    control_res = subprocess.run(["node", str(HARNESS / "control_probe.mjs"), str(tls_ready), control_req], capture_output=True, text=True, timeout=15)
+                    control_res = subprocess.run(["node", str(HARNESS / "control_probe.mjs"), str(tls_ready), control_req], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
                     tls_ticket = None
                     try:
                         tls_ticket = (json.loads(control_res.stdout.strip()) or {}).get("result", {}).get("ticket")
@@ -1174,7 +1176,7 @@ def main() -> int:
                     if tls_ticket:
                         probe_env = tls_env.copy()
                         probe_env["HERMEX_PROBE_PROMPT"] = "Reply with DEPLOY_TLS_OK"
-                        probe_res = subprocess.run(["node", str(HARNESS / "gateway_probe.mjs"), f"ws://127.0.0.1:{tls_gw_port}/api/ws", tls_ticket, "__chat_smoke"], env=probe_env, capture_output=True, text=True, timeout=30)
+                        probe_res = subprocess.run(["node", str(HARNESS / "gateway_probe.mjs"), f"ws://127.0.0.1:{tls_gw_port}/api/ws", tls_ticket, "__chat_smoke"], env=probe_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
                         probe_json = None
                         try:
                             probe_json = json.loads(probe_res.stdout.strip().splitlines()[-1])
@@ -1293,7 +1295,7 @@ def main() -> int:
             desktop_env["HERMEX_CDP_PORT"] = str(args.cdp_port).strip()
             desktop_res = subprocess.run(
                 ["node", str(HARNESS / "desktop_e2e.mjs"), "--binary", binary, "--cdp-port", str(args.cdp_port).strip(), "--json-out", str(desktop_report)],
-                env=desktop_env, capture_output=True, text=True, timeout=240,
+                env=desktop_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240,
             )
             data = None
             try:
@@ -1340,7 +1342,7 @@ def main() -> int:
         query = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
              "(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'hermex.exe' } | Select-Object -ExpandProperty ProcessId) -join ','"],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
         )
         other_pids_after = {int(x) for x in re.findall(r"\d+", query.stdout or "")}
     isolation = surface("isolation", "Isolation and operator-process safety")

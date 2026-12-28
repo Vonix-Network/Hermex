@@ -30,7 +30,11 @@
   request shape, gateway `DEPLOY_TLS_OK`); and a real live Deploy round-trip on a read-only copy of
   the operator profile with `chat --provider deploy` returned `DEPLOY_LIVE_OK` (exit 0, zero HTTP
   400 responses). CI desktop workflow now builds a devtools CDP test executable, uploads it, runs
-  `agent-e2e` on windows-latest, and gates tag release attachment on it.
+  `agent-e2e` on windows-latest, and gates tag release attachment on it. Harness subprocess capture
+  is forced to UTF-8 with replacement so Windows cp1252 consoles cannot crash stdio reader threads
+  on emoji/Unicode CLI output, and the cron private-home Windows ACL check accepts the standard
+  `OWNER RIGHTS` owner-only ACE alongside the current user (needed for `%TEMP%` profiles on hosted
+  Windows runners; other non-user principals still fail closed).
 - **Remote-load UI freeze investigation**: Pargon's running `hermex.exe desktop` (PID 9132) showed
   repeating 20s+ renderer heartbeat stalls (`stalls=2`, `reloads=0`), multi-minute slow
   `/api/profiles` bridge calls (up to 295s), a busy main message loop, and OS `Responding=False`

@@ -42,6 +42,18 @@ param(
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
+# Windows PowerShell 5.1 launched from PowerShell 7 inherits a PSModulePath pointing at
+# PowerShell 7 modules; restore the built-in 5.1 module paths for this run and put the
+# caller's value back in finally (the bootstrap can be invoked through `iex` in-session).
+$script:HermexPreviousPsModulePath = $env:PSModulePath
+$script:HermexResetPsModulePath = $false
+if ($PSVersionTable.PSVersion.Major -le 5) {
+    $hermexSystemModules = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\Modules"
+    $hermexProgramModules = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "WindowsPowerShell\Modules" } else { $hermexSystemModules }
+    $env:PSModulePath = "$hermexProgramModules;$hermexSystemModules"
+    $script:HermexResetPsModulePath = $true
+}
+
 # Branded console UI with a live step list and progress bars. Interactive terminals get the
 # redrawn TUI; redirected/CI/NO_COLOR/piped runs fall back to plain output.
 $script:HermexTui = @{ Enabled = $false; Console = $false; Title = ""; Subtitle = ""; Steps = @() }
@@ -312,7 +324,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wPa
         Write-Warning "Could not read the Authenticode signature of ${installedExe}: $($_.Exception.Message)"
     }
     $installedVersion = (& $installedExe --version 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $installedVersion -notmatch 'Hermex v') {
+    if ($LASTEXITCODE -ne 0 -or $installedVersion -notmatch '(?:Hermex|Hermes Agent) v') {
         throw "Self-verification failed: installed hermex.exe --version did not report a Hermex version: $installedVersion"
     }
     Update-HermexTui -Index 4 -State "done" -Detail ("Verified: " + (($installedVersion -split "`r?`n")[0]))
@@ -329,5 +341,6 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wPa
     }
     throw
 } finally {
+    if ($script:HermexResetPsModulePath) { $env:PSModulePath = $script:HermexPreviousPsModulePath }
     Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 }

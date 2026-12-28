@@ -375,6 +375,40 @@ impl UpgradeUi {
 }
 
 #[cfg(windows)]
+fn powershell_script_command(script: &str) -> std::process::Command {
+    let mut command = crate::util::hidden_command("powershell.exe");
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let program_files = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    let module_path = std::env::join_paths([
+        program_files.join("WindowsPowerShell").join("Modules"),
+        system_root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("Modules"),
+    ])
+    .unwrap_or_default();
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        // Windows PowerShell 5.1 inherits a PowerShell 7 PSModulePath when launched from pwsh;
+        // pin the built-in system module paths so Expand-Archive/Get-AuthenticodeSignature load
+        // the 5.1-compatible modules.
+        .env("PSModulePath", module_path);
+    command
+}
+
+#[cfg(windows)]
 fn windows_self_update(
     home: &ProfileHome,
     exe: &std::path::Path,
@@ -421,15 +455,7 @@ for($i=1;$i -le 3;$i++){
 }
 throw "release metadata request failed after 3 attempts: $($last.Exception.Message)"
 "#;
-    let metadata_output = match crate::util::hidden_command("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            metadata_script,
-        ])
+    let metadata_output = match powershell_script_command(metadata_script)
         .env("HERMEX_UPDATE_API_URL", &api_url)
         .output()
     {
@@ -544,39 +570,8 @@ $zip=Join-Path $dir 'hermex-windows-x64.zip'
 $sidecar=Join-Path $dir 'hermex-windows-x64.zip.sha256'
 Get-HermexFile $env:HERMEX_UPDATE_SIDECAR_URL $sidecar
 Get-HermexFile $env:HERMEX_UPDATE_ARCHIVE_URL $zip
-$raw=(Get-Content -LiteralPath $sidecar -Raw).Trim()
-$m=[regex]::Match($raw,'(?m)^([0-9a-fA-F]{64})(?:\s|$)')
-if (-not $m.Success) { throw 'unexpected checksum sidecar format' }
-$expect=$m.Groups[1].Value.ToLowerInvariant()
-$actual=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actual -ne $expect) { throw "downloaded archive SHA-256 mismatch (expected $expect, got $actual)" }
-$extract=Join-Path $dir 'extract'
-Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
-$candidate=Join-Path $extract 'hermex.exe'
-if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw 'release archive has no hermex.exe' }
-$sigStatus='Unknown'
-try {
-  $sig=Get-AuthenticodeSignature -LiteralPath $candidate
-  $sigStatus=[string]$sig.Status
-  if ($sigStatus -ne 'Valid' -and $sigStatus -ne 'NotSigned') { throw "Authenticode status $sigStatus" }
-} catch {
-  throw "Authenticode verification failed: $($_.Exception.Message)"
-}
-$staged=Join-Path $dir 'hermex.exe.new'
-Copy-Item -LiteralPath $candidate -Destination $staged -Force
-$binaryHash=(Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
-$out=[ordered]@{ sha256=$actual; binary_sha256=$binaryHash; signed=($sigStatus -eq 'Valid'); signature_status=$sigStatus; staged=$staged } | ConvertTo-Json -Compress
-Write-Output $out
 "#;
-    let download_output = match crate::util::hidden_command("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            download_script,
-        ])
+    let download_output = match powershell_script_command(download_script)
         .env("HERMEX_UPDATE_DIR", temp.to_string_lossy().to_string())
         .env("HERMEX_UPDATE_ARCHIVE_URL", &zip_url)
         .env("HERMEX_UPDATE_SIDECAR_URL", &sha_url)
@@ -601,37 +596,102 @@ Write-Output $out
         ui.failure(1, &message);
         return Err(AppError::Config(message));
     }
-    let download_text = String::from_utf8_lossy(&download_output.stdout);
-    let download_line = download_text
+    let archive_path = temp.join("hermex-windows-x64.zip");
+    let sidecar_path = temp.join("hermex-windows-x64.zip.sha256");
+    let expected_archive_hash = fs::read_to_string(&sidecar_path)
+        .ok()
+        .and_then(|text| text.split_whitespace().next().map(str::to_ascii_lowercase))
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let Some(expected_archive_hash) = expected_archive_hash else {
+        let _ = fs::remove_dir_all(&temp);
+        let message = "unexpected checksum sidecar format".to_owned();
+        ui.failure(1, &message);
+        return Err(AppError::Config(message));
+    };
+    let update_hash = match sha256_file(&archive_path) {
+        Ok(hash) => hash,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&temp);
+            let message = format!("cannot hash downloaded archive: {error}");
+            ui.failure(1, &message);
+            return Err(error);
+        }
+    };
+    if update_hash != expected_archive_hash {
+        let _ = fs::remove_dir_all(&temp);
+        let message = format!(
+            "downloaded archive SHA-256 mismatch (expected {expected_archive_hash}, got {update_hash})"
+        );
+        ui.failure(1, &message);
+        return Err(AppError::Config(message));
+    }
+    let prepare_script = r#"
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$dir=$env:HERMEX_UPDATE_DIR
+$zip=Join-Path $dir 'hermex-windows-x64.zip'
+$extract=Join-Path $dir 'extract'
+if(Test-Path -LiteralPath $extract){ Remove-Item -LiteralPath $extract -Recurse -Force }
+Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+$candidate=Join-Path $extract 'hermex.exe'
+if(-not (Test-Path -LiteralPath $candidate -PathType Leaf)){ throw 'release archive has no hermex.exe' }
+$sigStatus='Unknown'
+try {
+  $sig=Get-AuthenticodeSignature -LiteralPath $candidate
+  $sigStatus=[string]$sig.Status
+  if($sigStatus -ne 'Valid' -and $sigStatus -ne 'NotSigned'){ throw "Authenticode status $sigStatus" }
+} catch {
+  throw "Authenticode verification failed: $($_.Exception.Message)"
+}
+$staged=Join-Path $dir 'hermex.exe.new'
+Copy-Item -LiteralPath $candidate -Destination $staged -Force
+$out=[ordered]@{ signed=($sigStatus -eq 'Valid'); signature_status=$sigStatus } | ConvertTo-Json -Compress
+Write-Output $out
+"#;
+    let prepare_output = match powershell_script_command(prepare_script)
+        .env("HERMEX_UPDATE_DIR", temp.to_string_lossy().to_string())
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&temp);
+            let message = format!("cannot launch archive verification helper: {error}");
+            ui.failure(1, &message);
+            return Err(AppError::Config(message));
+        }
+    };
+    if !prepare_output.status.success() {
+        let _ = fs::remove_dir_all(&temp);
+        let detail = format!(
+            "{}{}",
+            String::from_utf8_lossy(&prepare_output.stdout).trim(),
+            String::from_utf8_lossy(&prepare_output.stderr).trim()
+        );
+        let message = format!("download or verification failed: {detail}");
+        ui.failure(1, &message);
+        return Err(AppError::Config(message));
+    }
+    let prepare_text = String::from_utf8_lossy(&prepare_output.stdout);
+    let prepare_line = prepare_text
         .lines()
         .rev()
         .map(str::trim)
         .find(|line| line.starts_with('{'))
         .unwrap_or("");
-    let download_summary: serde_json::Value = match serde_json::from_str(download_line) {
+    let prepare_summary: serde_json::Value = match serde_json::from_str(prepare_line) {
         Ok(value) => value,
         Err(error) => {
             let _ = fs::remove_dir_all(&temp);
-            let message = format!("download helper returned invalid JSON: {error}");
+            let message = format!("archive verification helper returned invalid JSON: {error}");
             ui.failure(1, &message);
             return Err(AppError::Config(message));
         }
     };
-    let update_hash = download_summary
-        .get("sha256")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let expected_binary_hash = download_summary
-        .get("binary_sha256")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let signed = download_summary
+    let signed = prepare_summary
         .get("signed")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let signature_status = download_summary
+    let signature_status = prepare_summary
         .get("signature_status")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("Unknown")
@@ -682,12 +742,6 @@ Write-Output $out
             return Err(error);
         }
     };
-    if !expected_binary_hash.is_empty() && staged_hash != expected_binary_hash {
-        let _ = fs::remove_dir_all(&temp);
-        let message = "staged binary SHA-256 differs from the verified archive payload".to_owned();
-        ui.failure(2, &message);
-        return Err(AppError::Config(message));
-    }
     let same_dir_stage = exe
         .parent()
         .map(|parent| parent.join(format!(".hermex-upgrade-{}.new", std::process::id())))

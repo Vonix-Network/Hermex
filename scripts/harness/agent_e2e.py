@@ -619,6 +619,13 @@ def make_deploy_tls_fixture(root: pathlib.Path, text: str = "DEPLOY_TLS_OK"):
 
 
 def main() -> int:
+    # The full report contains arrows/box-drawing characters; Windows consoles default to
+    # cp1252 and would crash while printing failures instead of showing the report.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default=os.environ.get("HERMEX_BINARY") or shutil.which("hermex") or str(REPO / "target" / "debug" / ("hermes-agent-rs.exe" if IS_WINDOWS else "hermes-agent-rs")))
     parser.add_argument("--json-out", default="")
@@ -2153,6 +2160,10 @@ providers:
                         for directory in (local, home, roaming, itmp):
                             directory.mkdir(parents=True, exist_ok=True)
                         ienv = os.environ.copy()
+                        # Windows PowerShell 5.1 launched from a pwsh-parented process inherits
+                        # PowerShell 7 module paths; pin system 5.1 modules for the installer.
+                        ps_program = os.environ.get("ProgramFiles", r"C:\Program Files")
+                        ps_root = os.environ.get("SystemRoot", r"C:\Windows")
                         ienv.update({
                             "LOCALAPPDATA": str(local),
                             "USERPROFILE": str(home),
@@ -2164,6 +2175,11 @@ providers:
                             "HERMEX_NO_TUI": "" if force_tui else "1",
                             "HERMEX_FORCE_TUI": "1" if force_tui else "0",
                             "NO_COLOR": "1",
+                            "PSModulePath": (
+                                os.path.join(ps_program, "WindowsPowerShell", "Modules")
+                                + ";"
+                                + os.path.join(ps_root, "System32", "WindowsPowerShell", "v1.0", "Modules")
+                            ),
                         })
                         proc = subprocess.run(
                             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(installer_script),

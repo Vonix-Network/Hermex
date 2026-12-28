@@ -54,6 +54,15 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Windows PowerShell 5.1 launched from PowerShell 7 inherits a PSModulePath pointing at
+# PowerShell 7 modules. Restore the built-in 5.1 module paths so Get-FileHash,
+# Expand-Archive and Get-AuthenticodeSignature load the compatible modules.
+if ($PSVersionTable.PSVersion.Major -le 5) {
+    $hermexSystemModules = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\Modules"
+    $hermexProgramModules = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "WindowsPowerShell\Modules" } else { $hermexSystemModules }
+    $env:PSModulePath = "$hermexProgramModules;$hermexSystemModules"
+}
+
 # Branded console UI with a live step list and progress bars. Interactive terminals get the
 # redrawn TUI; redirected/CI/NO_COLOR runs fall back to the installer's existing plain output.
 $script:HermexTui = @{ Enabled = $false; Console = $false; Title = ""; Subtitle = ""; Steps = @() }
@@ -525,7 +534,7 @@ Show-HermexTuiProgress -Index 4 -Percent 45 -Detail "checking installed binary"
 $installedVersion = ""
 try {
     $installedVersion = (& $TargetExe --version 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $installedVersion -notmatch 'Hermex v') {
+    if ($LASTEXITCODE -ne 0 -or $installedVersion -notmatch '(?:Hermex|Hermes Agent) v') {
         throw "installed binary --version did not report a Hermex version (exit $LASTEXITCODE): $installedVersion"
     }
 } catch {

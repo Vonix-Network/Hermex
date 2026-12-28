@@ -28,7 +28,7 @@ use std::io;
 #[cfg(not(unix))]
 use std::path::Component;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -727,6 +727,25 @@ pub(crate) fn validate_common_spec(spec: &TerminalSpec) -> Result<(), TerminalEr
     Ok(())
 }
 
+/// Spawn a backend client. On Unix a concurrently written/replaced executable (or a sibling
+/// test process holding a writable descriptor across fork) can yield `ETXTBSY` briefly; retry
+/// instead of surfacing a spurious transport failure.
+pub(crate) fn spawn_retrying_busy(command: &mut Command) -> io::Result<Child> {
+    let mut busy_attempts = 0;
+    loop {
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(source)
+                if source.kind() == io::ErrorKind::ExecutableFileBusy && busy_attempts < 20 =>
+            {
+                busy_attempts += 1;
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(source) => return Err(source),
+        }
+    }
+}
+
 /// Spawn a backend client, enforce the deadline by killing its process group, capture both
 /// streams and map the exit status. A missing executable is `BackendUnavailable`, not a panic.
 pub(crate) fn run_command(
@@ -744,7 +763,7 @@ pub(crate) fn run_command(
 
     let started = Instant::now();
     let deadline = started + spec.timeout;
-    let mut child = match command.spawn() {
+    let mut child = match spawn_retrying_busy(&mut command) {
         Ok(child) => child,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
             return Err(TerminalError::BackendUnavailable {

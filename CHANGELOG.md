@@ -57,9 +57,36 @@
     `HERMEX_NO_TUI=1` (or `NO_COLOR` where supported); official one-liner commands are unchanged.
     Windows installer self-verifies `hermex --version` and validates Authenticode status (invalid
     rejected, unsigned warned). Harness captures TUI evidence files and tests plain fallback.
-  - Additional green CI bug found while finishing parity: the new OAuth/Codex/start fix and profile
-    tests are part of the same 1.1.2 verification run; release bump to 1.1.2 occurs only after
-    review/tests pass.
+  - **Release-gate hardening (CI failures found on the first v1.1.2-rs tag run)**:
+    - Windows `hermex upgrade` and the Windows installers pin the built-in Windows PowerShell 5.1
+      module paths (`Program Files\WindowsPowerShell\Modules` and
+      `System32\WindowsPowerShell\v1.0\Modules`) before loading `Expand-Archive` /
+      `Get-AuthenticodeSignature` / `Get-FileHash`. Windows PowerShell 5.1 launched from a
+      PowerShell 7 parent (the GitHub `windows-latest` runner shells and `pwsh`-parented harness)
+      inherits a PowerShell 7 `PSModulePath` and failed with missing `Get-FileHash` and
+      unloadable `Microsoft.PowerShell.Security` modules; bootstrap saves and restores the
+      caller's module path because it may run through `iex` in-process.
+    - The updater verifies the downloaded archive's sidecar SHA-256 with the Rust `Sha256`
+      implementation instead of PowerShell `Get-FileHash`; a corrupt archive fails with
+      `downloaded archive SHA-256 mismatch` before any extraction or swap. The verified archive is
+      then extracted and staged in a separate PowerShell step whose Authenticode status is checked
+      before the swap.
+    - `install.ps1` and bootstrap self-verification accept the legacy `Hermes Agent vX` banner so
+      installing the pinned previous release (`v1.0.8-p9-rs`) with the new installer succeeds; the
+      local previous-release install test installed and self-verified
+      `Hermes Agent v1.0.8 (2026.9.24)` through the new `install.ps1`.
+    - The Linux bootstrap installer is POSIX `sh` compatible (arrays replaced with POSIX state,
+      `trap ERR` replaced by an `EXIT` trap with status guard) so the official `curl ... | sh`
+      path works under `dash`; the recorded CLI parity check normalizes local patch versions to the
+      upstream date/channel header; the Linux PTY test waits for the trailing newline before
+      asserting output; the shared terminal runner retries transient `ETXTBSY` spawn errors for
+      both stdin and non-stdin backends (fixes the Linux `ssh_workspace_sync` test flake).
+    - `agent_e2e.py` switches stdout/stderr to UTF-8 with replacement encoding before printing
+      reports so Windows cp1252 consoles cannot crash while reporting failures.
+    - Verification after these fixes: local release `agent_e2e.py --skip-desktop` passed 12/12
+      runnable surfaces / 201 checks with 0 failed (`update.install` 15/15 including all six
+      upgrade/rollback/no-op/TUI checks plus both installer TUI checks); targeted Rust tests
+      passed; the pinned Windows installer previous-release install passed locally.
 - **CLI profile lifecycle parity + main-CI failure fixes**:
   `hermex profile` now exposes the previously advertised lifecycle actions: `show [profile]`,
   `delete <profile> -y`, `export <profile> [-o output]`, `import <archive> [--name NAME]`,

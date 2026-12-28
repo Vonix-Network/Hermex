@@ -16,6 +16,13 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 
 ## Latest patch release
 
+- **`v1.1.1-p7-rs`** (published `2026-12-28T05:58:39Z`; CI `build-release` `52233690742` and
+  `desktop` `52233690739` green): profile wrapper `alias` parity (`profile alias <profile>
+  [--name NAME] [--remove]`, Windows `.bat` / Unix executable wrapper under `~/.local/bin`,
+  collision checks) with live harness check `profile.alias.cli` (`config.migration 13/0` local
+  skip-desktop; full CI desktop `agent-e2e` **13/13 surfaces / 229 checks**); release
+  `hermex-windows-x64.zip` SHA-256
+  `cba6380e84042df98e63d7ddd88465708fb1e2a6b44a099d7e3962013b0efa45`.
 - **`v1.1.1-p6-rs`** (published `2026-12-28T05:08:30Z`; CI `build-release` `52227882309` and
   `desktop` `52227882323` green; `windows-install-e2e` `52227861058` green):
   - OpenAI Codex/OAuth and every credentialed catalog/OAuth provider stay visible in
@@ -55,7 +62,7 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 
 | Area | Status | Evidence |
 |---|---|---|
-| Single binary / installer / update | **match** | Latest **`v1.1.1-p6-rs`** published 2026-12-28T05:08:30Z (CI green; `hermex-windows-x64.zip` SHA-256 `1cb3be325df48ea632ba40a88deb8b0393478f9d70238319d2eaa81e2bac32ac`); installed binary on this host remains `v1.1.1-p4-rs` while operator Hermex PID 45048 runs, so p5/p6 install via `update --yes` is intentionally deferred under the no-disturb isolation rule. Prior installed/verified releases: p4, p3, p1, v1.1.1-rs, v1.1.0-p6/p7 (unified single exe, SHA-verified, `.prev` kept; `windows-install-e2e` green on p6). Evidence in `CHANGELOG.md`, `docs/APP-FUNCTIONAL-SWEEP.md`. |
+| Single binary / installer / update | **match** | Latest **`v1.1.1-p7-rs`** published 2026-12-28T05:58:39Z (CI green; `hermex-windows-x64.zip` SHA-256 `cba6380e84042df98e63d7ddd88465708fb1e2a6b44a099d7e3962013b0efa45`); installed binary on this host remains `v1.1.1-p4-rs` while operator Hermex PID 45048 runs, so p5/p6/p7 install via `update --yes` is intentionally deferred under the no-disturb isolation rule. Prior installed/verified releases: p4, p3, p1, v1.1.1-rs, v1.1.0-p6/p7 (unified single exe, SHA-verified, `.prev` kept; `windows-install-e2e` green on p6). Evidence in `CHANGELOG.md`, `docs/APP-FUNCTIONAL-SWEEP.md`. |
 | Renderer / backend contract inventory (v1.1.1) | **match** | `scripts/harness/contract_inventory.mjs` against `C:/Users/Richard/tools/hermes-v111/apps/desktop/src`: bridge 328 contracts across 194 roots, HTTP 227 contracts, RPC 145 contracts, **0 known gaps**; `scripts/desktop/audit-bridge-contract.mjs` 26 critical contracts; v1.1.1 roots (`remoteOnlyBackend`, `getConnectionTarget`, `onAgentRosterChanged`, `onRemoteLogout`, preview select-all) and RPCs (`provider.auth.status`/`refresh`) implemented. |
 | CLI top-level commands | **partial** — 64/64 family entries wired + extras (`serve`, `resume`, `portal`, `learning`/`memory-graph`, `home`); live-verified profile `list/use/create/show/delete/export/import/rename/describe/alias` | `src/cli/families.rs`; `tests/cli_families.rs` 9/9 (2 pre-existing Windows-only `true` fixtures fail; Linux CI green); `tests/new_commands.rs` 9/9; harness `config.migration 13/0` (`profile.*` live checks). Remaining non-owner gaps: profile distribution `install/update/info`, identity `purge-identity`/`migrate-identity` retries, and foreign-session `sessions import`. |
 | CLI flags / chat flags / slash commands | **match** | flags applied: `-m/--model`, `--provider`, `--base-url`, `-r/--resume`, `-c/--continue`, `--reasoning` (validated + `HERMEX_REASONING`), `-t/--toolsets` (registry filter), `-s/--skills` (index filter), `--api-key`, `-v/--verbose`, `--in`, `--yolo`, `--safe-mode`, `--max-turns`, `--run-budget`, `--worktree` (real git worktree), `--image` (validated); slash commands include `/reasoning /toolsets /compress /rollback /save /usage /title /branch /undo /redraw /stop /model /skin /worktree /yolo /verbose /plan /goal /agents /ctx`; `src/cli/repl.rs`, `src/approval.rs` |

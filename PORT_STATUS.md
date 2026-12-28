@@ -10,10 +10,11 @@ record; this ledger states where the candidate stands.
 ## Pinned identity
 
 - Candidate root: this repository (`Vonix-Network/Hermex`, branch `main` after PR merges)
-- Latest release tag: `v1.1.1-p6-rs` (Codex/all-provider picker restoration, CLI profile
-  lifecycle, v1.1.1 bridge/HTTP/RPC contract closure, installer/harness/CI fixes; published
-  `2026-12-28T05:08:30Z`; installed binary on this host remains `v1.1.1-p4-rs` while operator
-  PID 45048 runs; evidence in `CHANGELOG.md` and `docs/APP-FUNCTIONAL-SWEEP.md`)
+- Latest release tag: `v1.1.1-p7-rs` (profile alias parity plus p6's Codex/all-provider
+  picker restoration, CLI profile lifecycle, v1.1.1 bridge/HTTP/RPC contract closure,
+  installer/harness/CI fixes; published `2026-12-28T05:58:39Z`; installed binary on this host
+  remains `v1.1.1-p4-rs` while operator PID 45048 runs; evidence in `CHANGELOG.md` and
+  `docs/APP-FUNCTIONAL-SWEEP.md`)
 - Upstream tag: `v1.1.1`
 - Upstream commit: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (`parity/UPSTREAM-PIN.json`)
 - Upstream tree: `7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3`
@@ -81,14 +82,28 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 | Standalone binary (no Python) | PASS — `scripts/parity/no-python-check.sh target/debug/hermes-agent-rs` → `NO_PYTHON_OK standalone binary` |
 | Parity audit | PASS (`parity/AUDIT.md`, `parity/NON-FUNCTIONAL.json`) |
 | Generated docs | historical `DOCS_OK` against v1.1.0 snapshot; v1.1.1 upstream inventory/contract evidence in `docs/PARITY-MATRIX.md` and `docs/APP-FUNCTIONAL-SWEEP.md` |
-| Release workflow | PASS — `v1.1.1-p6-rs`: build-release run `52227882309` (gate, Linux/Windows builds, `release`), desktop run `52227882323` (renderer v1.1.1, Tauri Windows, `agent-e2e` 13/13, release attachment), windows-install-e2e run `52227861058`, CI-main brand/clippy/Linux-tests/runtime-harness jobs PASS; earlier p3 run `52188598375`/`52188598381` |
-| Release assets | `hermex-linux-x64.tar.gz` + compatibility alias `hermes-agent-rs-linux-x64.tar.gz`, unified `hermex-windows-x64.zip` (34,454,032 bytes, replaced by the Tauri/CLI single binary via desktop attach), per-asset `.sha256` + `SHA256SUMS`; SHA-256 verified for p6 |
+| Release workflow | PASS — `v1.1.1-p7-rs`: build-release run `52233690742`, desktop run `52233690739` (renderer v1.1.1, Tauri Windows, full `agent-e2e` 13/13 incl. alias, release attachment), CI-main `52227860755`/`52229336773` and windows-install-e2e `52227861058` green; p6 runs `52227882309`/`52227882323` also green |
+| Release assets | `hermex-linux-x64.tar.gz` + compatibility alias `hermes-agent-rs-linux-x64.tar.gz`, unified `hermex-windows-x64.zip` (34,450,967 bytes, SHA-256 `cba6380e84042df98e63d7ddd88465708fb1e2a6b44a099d7e3962013b0efa45`), per-asset `.sha256` + `SHA256SUMS`; SHA-256 verified for p7 |
 | Release envelope | release binary measured in `parity/NON-FUNCTIONAL.json` (cap 24 MiB) |
-| Windows-host proof 2026-12-28 | `v1.1.1-p6-rs` published (assets SHA-verified); hidden Windows desktop harness on rebuilt binary passed **13/13 surfaces / 228 checks**, desktop.ui 51/0, contract inventory against pinned v1.1.1 **0 known gaps**, live Codex `CODEX_LIVE_OK` on operator-profile copy, profile CLI lifecycle live-verified; installed binary remains `v1.1.1-p4-rs` because operator PID 45048 is active (no kill/restart/install disturbance). Prior installed proofs p4/p3/p1/v1.1.1/p6-p7 history in `docs/APP-FUNCTIONAL-SWEEP.md`; standing approval in `docs/RELEASE-READINESS.md` §C. |
+| Windows-host proof 2026-12-28 | `v1.1.1-p7-rs` published (assets SHA-verified); CI full desktop harness passed **13/13 surfaces / 229 checks** (`desktop.ui 51/0`, `config.migration 13/0` incl. alias), contract inventory against pinned v1.1.1 **0 known gaps**, live Codex `CODEX_LIVE_OK` and profile CLI lifecycle+alias live-verified; installed binary remains `v1.1.1-p4-rs` because operator PID 45048 is active (no kill/restart/install disturbance). Prior installed proofs p4/p3/p1/v1.1.1/p6-p7 history in `docs/APP-FUNCTIONAL-SWEEP.md`; standing approval in `docs/RELEASE-READINESS.md` §C. |
 | Owner acceptance / release approval | **Standing approval granted** (Pargon, 26 Dec 2026 18:55 EST): builder may tag/publish new Hermex releases without asking; install released build on this Windows host and track upstream sync. Verbatim in `docs/RELEASE-READINESS.md` §C. |
-| Owner acceptance | Releases through `v1.1.1-p6-rs` published under standing approval; installed p4 binary live-verified on this host; p6 live-verified from the release/CI build; install of p5/p6 deferred while operator PID 45048 is running. |
+| Owner acceptance | Releases through `v1.1.1-p7-rs` published under standing approval; installed p4 binary live-verified on this host; p6/p7 live-verified from the release/CI builds; install of p5/p6/p7 deferred while operator PID 45048 is running. |
 
-## Latest release proof (v1.1.1-p6-rs)
+## Latest release proof (v1.1.1-p7-rs)
+
+- Tag `v1.1.1-p7-rs` @ `37fa467`; workflows `build-release` `52233690742` and `desktop`
+  `52233690739` succeeded; release published `2026-12-28T05:58:39Z`
+  (`https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.1-p7-rs`).
+- `hermex-windows-x64.zip` 34,450,967 bytes SHA-256
+  `cba6380e84042df98e63d7ddd88465708fb1e2a6b44a099d7e3962013b0efa45`.
+- Local skip-desktop harness: 12 runnable surfaces pass with `config.migration 13/0` (profile
+  alias create/remove live, wrapper `hermex -p exportme`); CI full desktop harness
+  **13/13 surfaces / 229 checks**, `desktop.ui 51/0`.
+- Installed binary remains `v1.1.1-p4-rs` (SHA-256
+  `1de1bc78e275e76593e7ee0854ddd1072c8ecdca657ca97ab0b1f900d716942f`): operator Hermex PID
+  45048 was not disturbed; p5/p6/p7 install waits until that app is closed.
+
+## Prior release proof (v1.1.1-p6-rs)
 
 - Tag `v1.1.1-p6-rs` @ `a03d318`; workflows `build-release` `52227882309` and `desktop`
   `52227882323` succeeded; release published `2026-12-28T05:08:30Z`

@@ -3384,7 +3384,9 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
             Some(Value::String(_)) => CLI_LOGIN_PRIMARY,
             Some(_) => return oauth_detail(400, "account must be a string"),
         };
-        if device_flow_config_for(provider_id).is_some() {
+        // Codex has its own device flow (request/poll endpoints + login store shape); it must
+        // reach start_device_session even though it has no generic DeviceFlowConfig entry.
+        if provider_id == "openai-codex" || device_flow_config_for(provider_id).is_some() {
             return start_device_session(state, provider_id);
         }
         let Some(profile) = cli_login_profile(provider_id) else {

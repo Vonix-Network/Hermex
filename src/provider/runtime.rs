@@ -819,6 +819,28 @@ pub const CODEX_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub const CODEX_OAUTH_ISSUER: &str = "https://auth.openai.com";
 pub const CODEX_DEVICE_VERIFY_URL: &str = "https://auth.openai.com/codex/device";
 
+/// Codex OAuth issuer. Production always uses `https://auth.openai.com`; the explicit
+/// environment override exists for offline protocol fixtures (same pattern as
+/// `HERMEX_CODEX_BASE_URL`), and is read at call time.
+fn codex_oauth_issuer() -> String {
+    std::env::var("HERMEX_CODEX_OAUTH_ISSUER")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| CODEX_OAUTH_ISSUER.to_owned())
+}
+
+fn codex_oauth_token_url() -> String {
+    match std::env::var("HERMEX_CODEX_OAUTH_ISSUER")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
+    {
+        Some(issuer) => format!("{issuer}/oauth/token"),
+        None => CODEX_OAUTH_TOKEN_URL.to_owned(),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CodexDeviceStart {
     pub device_auth_id: String,
@@ -846,8 +868,9 @@ pub fn codex_access_token_expiring(access_token: &str, skew_seconds: i64) -> boo
 /// Step 1 of the Codex device flow (`_codex_request_device_code`).
 pub fn codex_request_device_code() -> Result<CodexDeviceStart, AppError> {
     let http = HttpOAuthTransport;
+    let issuer = codex_oauth_issuer();
     let body = serde_json::json!({"client_id": CODEX_OAUTH_CLIENT_ID}).to_string();
-    let url = format!("{CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/usercode");
+    let url = format!("{issuer}/api/accounts/deviceauth/usercode");
     let mut last_status = 0_u16;
     let mut last_text = String::new();
     for attempt in 1..=4 {
@@ -887,10 +910,15 @@ pub fn codex_request_device_code() -> Result<CodexDeviceStart, AppError> {
                 })
                 .unwrap_or(5)
                 .max(3);
+            let verification_uri = if issuer == CODEX_OAUTH_ISSUER {
+                CODEX_DEVICE_VERIFY_URL.to_owned()
+            } else {
+                format!("{issuer}/codex/device")
+            };
             return Ok(CodexDeviceStart {
                 device_auth_id,
                 user_code,
-                verification_uri: CODEX_DEVICE_VERIFY_URL.to_owned(),
+                verification_uri,
                 interval_secs: interval,
             });
         }
@@ -919,7 +947,9 @@ pub fn codex_poll_device_code(
     timeout: Duration,
 ) -> Result<(String, String), AppError> {
     let http = HttpOAuthTransport;
-    let poll_url = format!("{CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/token");
+    let issuer = codex_oauth_issuer();
+    let token_url = codex_oauth_token_url();
+    let poll_url = format!("{issuer}/api/accounts/deviceauth/token");
     let poll_body = serde_json::json!({
         "device_auth_id": start.device_auth_id,
         "user_code": start.user_code,
@@ -988,10 +1018,10 @@ pub fn codex_poll_device_code(
         })?;
     // Use the standard form transport for the token exchange (application/x-www-form-urlencoded).
     use super::auth::OAuthHttp as _;
-    let redirect_uri = format!("{CODEX_OAUTH_ISSUER}/deviceauth/callback");
+    let redirect_uri = format!("{issuer}/deviceauth/callback");
     let response = http
         .post_form(
-            CODEX_OAUTH_TOKEN_URL,
+            &token_url,
             &[
                 ("grant_type", "authorization_code"),
                 ("code", authorization_code),
@@ -1271,7 +1301,8 @@ pub fn codex_refresh_stored_tokens(home: &ProfileHome) -> Result<(), AppError> {
             )
         })?;
     let http = HttpOAuthTransport;
-    let config = RefreshConfig::new(CODEX_OAUTH_TOKEN_URL, CODEX_OAUTH_CLIENT_ID);
+    let token_url = codex_oauth_token_url();
+    let config = RefreshConfig::new(&token_url, CODEX_OAUTH_CLIENT_ID);
     let refreshed = refresh_tokens(&http, &config, &tokens).map_err(|error| {
         AppError::Provider(format!("Codex token refresh failed: {}", error.message()))
     })?;

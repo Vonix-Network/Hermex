@@ -297,8 +297,10 @@ providers:
   await waitFor(() => evaluate(renderer, 'document.readyState === "complete"'), 'renderer loaded', 15000);
   await renderer.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }).catch(() => {});
   await pause(1500);
-  await evaluate(renderer, "localStorage.setItem('hermes-onboarding-skipped-v1','1'); window.__harnessTimeOrigin = performance.timeOrigin; true");
+  // Wait for the embedded app to replace the initial blank document before touching
+  // localStorage (about:blank has an opaque origin and throws a SecurityError).
   await waitText(renderer, 'Hermex', 8000);
+  await evaluate(renderer, "localStorage.setItem('hermes-onboarding-skipped-v1','1'); window.__harnessTimeOrigin = performance.timeOrigin; true");
 
   async function api(pathname, options = {}) {
     const response = await fetch(apiBase + pathname, {
@@ -405,7 +407,7 @@ providers:
     const selects = [...document.querySelectorAll('select')].filter(el => el.getClientRects().length).map(el => ({ label: el.getAttribute('aria-label') || '', value: el.value }));
     return { buttons, radios, selects, updateChannelText: document.body.innerText.includes('Update channel'), stableText: /\\bStable\\b/.test(document.body.innerText) };
   })()`);
-  add('desktop.settings.about-updates', (aboutText.includes('About & Updates') || aboutText.includes('v1.1.1')) && aboutText.includes('Update'), aboutText.slice(0, 200));
+  add('desktop.settings.about-updates', (aboutText.includes('About & Updates') || aboutText.includes('v1.1.2')) && aboutText.includes('Update'), aboutText.slice(0, 200));
   add('desktop.about.channel-options', aboutControls.updateChannelText || aboutControls.stableText || aboutControls.buttons.length > 0 || aboutControls.radios.length > 0 || aboutControls.selects.length > 0, JSON.stringify({ ...aboutControls, tail: aboutText.slice(-500) }).slice(0, 700));
 
   // Model selector / Refresh / chat roundtrip

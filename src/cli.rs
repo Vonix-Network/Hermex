@@ -94,7 +94,7 @@ impl From<clap::Error> for CliError {
 #[command(
     name = "hermex",
     bin_name = "hermex",
-    version = "1.1.1",
+    version = "1.1.2",
     about = "Hermex Agent - AI assistant with tool-calling capabilities"
 )]
 pub struct Cli {
@@ -130,6 +130,7 @@ pub enum Command {
     Mcp(McpArgs),
     Plugins(PluginsArgs),
     Setup(SetupArgs),
+    #[command(alias = "upgrade")]
     Update(UpdateArgs),
     Pm(PmArgs),
     Doctor(DoctorArgs),
@@ -929,6 +930,39 @@ pub enum ProfileCommand {
         #[arg(long = "name", value_name = "NAME")]
         alias_name: Option<String>,
     },
+    /// Retry a deleted profile's session/routing identity purge
+    PurgeIdentity {
+        profile_name: String,
+    },
+    /// Retry a renamed profile's session/routing identity migration
+    MigrateIdentity {
+        old_name: String,
+        new_name: String,
+    },
+    /// Install a profile distribution from a git URL or local directory
+    Install {
+        source: String,
+        #[arg(long = "name", value_name = "NAME")]
+        install_name: Option<String>,
+        #[arg(long)]
+        alias: bool,
+        #[arg(long)]
+        force: bool,
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+    /// Re-pull a distribution and apply updates (user data preserved)
+    Update {
+        profile_name: String,
+        #[arg(long = "force-config")]
+        force_config: bool,
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+    /// Show a profile's distribution manifest (version, requirements, source)
+    Info {
+        profile_name: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -1043,6 +1077,14 @@ pub enum SessionsCommand {
         #[arg(long = "no-backup")]
         no_backup: bool,
     },
+    /// Import a Claude Code or Codex CLI session into Hermex
+    Import {
+        /// Which tool to import from (default: infer from path / list both)
+        #[arg(long = "from", value_name = "SOURCE")]
+        from: Option<String>,
+        /// Foreign session log file (required in non-interactive use)
+        path: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1113,6 +1155,21 @@ fn setup_section_name(section: Option<SetupSectionArg>) -> Option<&'static str> 
 /// v1.0.4 adds a top-level `hermes providers` command. The pinned front-door
 /// table (non-owned) predates it and would refuse the name, so recognize the
 /// command here before front-door interception and let clap parse it.
+fn top_level_is_upgrade(args: &[std::ffi::OsString]) -> bool {
+    let mut index = 1;
+    while index < args.len() {
+        let token = args[index].to_string_lossy();
+        match token.as_ref() {
+            "-p" | "--profile" => index += 2,
+            "--ignore-user-config" => index += 1,
+            _ if token.starts_with("--profile=") => index += 1,
+            "upgrade" => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn top_level_is_providers(args: &[std::ffi::OsString]) -> bool {
     let mut index = 1;
     while index < args.len() {
@@ -1141,7 +1198,7 @@ where
     if webhook_batch_invocation(&args) {
         return Cli::try_parse_from(args).map_err(CliError::from);
     }
-    if top_level_is_providers(&args) {
+    if top_level_is_providers(&args) || top_level_is_upgrade(&args) {
         return Cli::try_parse_from(args).map_err(CliError::from);
     }
     if let Some(error) = families::intercept(&args) {
@@ -1763,6 +1820,10 @@ fn profile_command(
                     | ProfileCommand::Rename { .. }
                     | ProfileCommand::Describe { .. }
                     | ProfileCommand::Alias { .. }
+                    | ProfileCommand::PurgeIdentity { .. }
+                    | ProfileCommand::MigrateIdentity { .. }
+                    | ProfileCommand::Install { .. }
+                    | ProfileCommand::Update { .. }
             )
         )
     {
@@ -1887,6 +1948,90 @@ fn profile_command(
             remove,
             alias_name,
         } => profile_alias_command(home, &name, remove, alias_name.as_deref()),
+        ProfileCommand::PurgeIdentity { profile_name } => {
+            crate::profile_lifecycle::purge_profile_identity(&home.root, &profile_name)
+        }
+        ProfileCommand::MigrateIdentity { old_name, new_name } => {
+            crate::profile_lifecycle::migrate_profile_identity(&home.root, &old_name, &new_name)
+        }
+        ProfileCommand::Install {
+            source,
+            install_name,
+            alias,
+            force,
+            yes,
+        } => {
+            let workdir = std::env::temp_dir().join(format!(
+                "hermex_dist_preview_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_nanos())
+                    .unwrap_or(0)
+            ));
+            std::fs::create_dir_all(&workdir)?;
+            let preview = crate::profile_distribution::plan_install(
+                &home.root,
+                &source,
+                &workdir,
+                install_name.as_deref(),
+            );
+            let _ = std::fs::remove_dir_all(&workdir);
+            let preview = preview?;
+            let plan_text = crate::profile_distribution::render_install_plan(&preview);
+            if !yes {
+                return Err(AppError::InvalidInput(format!(
+                    "{plan_text}\nprofile install requires --yes (-y) to proceed non-interactively."
+                )));
+            }
+            let plan = crate::profile_distribution::install_distribution(
+                &home.root,
+                &source,
+                install_name.as_deref(),
+                force,
+                alias,
+            )?;
+            Ok(format!(
+                "{plan_text}{}",
+                crate::profile_distribution::render_install_success(&plan)
+            ))
+        }
+        ProfileCommand::Update {
+            profile_name,
+            force_config,
+            yes,
+        } => {
+            let target = crate::profile_lifecycle::profile_home(&home.root, &profile_name)?;
+            let current = crate::profile_distribution::read_manifest(&target.home)?;
+            if !yes {
+                let source = current
+                    .as_ref()
+                    .map(|manifest| manifest.source.as_str())
+                    .unwrap_or("(no source)");
+                let version = current
+                    .as_ref()
+                    .map(|manifest| manifest.version.as_str())
+                    .unwrap_or("?");
+                return Err(AppError::InvalidInput(format!(
+                    "\nUpdate '{}' from: {source}\n  Currently at version {version}\n  {}\n  User data (memories, sessions, auth, .env) will NOT be touched.\nprofile update requires --yes (-y) to proceed non-interactively.",
+                    target.name,
+                    if force_config {
+                        "--force-config set: config.yaml WILL be overwritten."
+                    } else {
+                        "config.yaml will be preserved (pass --force-config to overwrite)."
+                    }
+                )));
+            }
+            let plan = crate::profile_distribution::update_distribution(
+                &home.root,
+                &profile_name,
+                force_config,
+            )?;
+            Ok(crate::profile_distribution::render_update_success(&plan))
+        }
+        ProfileCommand::Info { profile_name } => {
+            crate::profile_distribution::profile_info_output(&home.root, &profile_name)
+        }
         ProfileCommand::Describe {
             name,
             text,
@@ -2012,7 +2157,7 @@ fn profile_wrapper_is_ours(path: &Path) -> bool {
     text.contains("hermex -p") || text.contains("hermes -p")
 }
 
-fn profile_alias_command(
+pub(crate) fn profile_alias_command(
     home: &ProfileHome,
     name: &str,
     remove: bool,

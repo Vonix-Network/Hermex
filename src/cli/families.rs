@@ -934,10 +934,10 @@ fn subcommands_for(command: &str) -> Option<&'static str> {
         "model" => "show set",
         "models" => "list",
         "plugins" => "list inspect",
-        "profile" => "list use create show delete export import rename describe alias",
+        "profile" => "list use create show delete export import rename describe alias purge-identity migrate-identity install update info",
         "project" => "list create show switch",
         "secrets" => "bitwarden onepassword",
-        "sessions" => "list path browse export repair",
+        "sessions" => "list path browse export repair import",
         "skills" => "list show install update",
         "tools" => "list call",
         _ => return None,
@@ -1645,6 +1645,13 @@ pub fn sessions_command(home: &ProfileHome, command: SessionsCommand) -> Result<
             check_only,
             no_backup,
         } => sessions_repair(home, check_only, no_backup),
+        SessionsCommand::Import { from, path } => {
+            let source = match from.as_deref() {
+                Some(value) => Some(crate::foreign_sessions::ForeignSource::parse(value)?),
+                None => None,
+            };
+            crate::foreign_sessions::sessions_import_command(home, source, path)
+        }
     }
 }
 

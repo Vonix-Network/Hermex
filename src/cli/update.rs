@@ -106,6 +106,12 @@ pub fn update_command(
 fn installed_windows_exe() -> Option<PathBuf> {
     #[cfg(windows)]
     {
+        if let Some(target) = std::env::var_os("HERMEX_UPDATE_TARGET") {
+            let target = PathBuf::from(target);
+            if !target.as_os_str().is_empty() {
+                return Some(target);
+            }
+        }
         let exe = std::env::current_exe().ok()?;
         let local = std::env::var_os("LOCALAPPDATA")?;
         let install = PathBuf::from(local).join("Programs").join("Hermex");
@@ -120,40 +126,449 @@ fn installed_windows_exe() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
+fn hermex_version_from_text(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Hermex v") {
+            if let Some(version) = rest.split_whitespace().next() {
+                if !version.is_empty() {
+                    return Some(version.trim_end_matches(',').to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn version_matches_remote(local: &str, remote_tag: &str) -> bool {
+    let local = local.trim().trim_start_matches('v');
+    let remote = remote_tag.trim().trim_start_matches('v');
+    if local == remote {
+        return true;
+    }
+    let base = remote.split('-').next().unwrap_or(remote);
+    local == base && (remote == base || remote == format!("{base}-rs"))
+}
+
+#[cfg(windows)]
+fn binary_version(exe: &std::path::Path) -> Option<String> {
+    let output = crate::util::hidden_command(exe)
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    hermex_version_from_text(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(windows)]
+fn sha256_file(path: &std::path::Path) -> Result<String, AppError> {
+    let bytes = fs::read(path)?;
+    Ok(Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Small console UI shared by the Windows `upgrade` path. Interactive terminals get a branded
+/// live-redrawn step list and progress bars; redirected/CI/NO_COLOR runs get stable plain lines.
+#[cfg(windows)]
+struct UpgradeUi {
+    interactive: bool,
+    color: bool,
+    wait_for_key: bool,
+    title: String,
+    subtitle: String,
+    steps: Vec<(String, String, String)>,
+}
+
+#[cfg(windows)]
+impl UpgradeUi {
+    fn new(title: &str, subtitle: &str, labels: &[&str]) -> Self {
+        let stdout_tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
+        let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+        let force_tui = std::env::var_os("HERMEX_FORCE_TUI").is_some_and(|value| value == "1");
+        let interactive = force_tui
+            || (stdout_tty
+                && std::env::var_os("CI").is_none()
+                && std::env::var_os("HERMEX_NO_TUI").is_none());
+        let color = interactive && stdout_tty && std::env::var_os("NO_COLOR").is_none();
+        Self {
+            interactive,
+            color,
+            wait_for_key: interactive && stdin_tty && !force_tui,
+            title: title.to_owned(),
+            subtitle: subtitle.to_owned(),
+            steps: labels
+                .iter()
+                .map(|label| ((*label).to_owned(), "pending".to_owned(), String::new()))
+                .collect(),
+        }
+    }
+
+    fn paint(&self, code: &str, text: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    }
+
+    fn render(&self) {
+        if !self.interactive {
+            return;
+        }
+        let mut out = String::new();
+        out.push_str("\x1b[2J\x1b[H");
+        out.push_str(&self.paint("1;36", "  HERMEX"));
+        out.push_str(&format!(
+            "  {}  ·  {}\n",
+            self.paint("1", &self.title),
+            self.paint("2", &self.subtitle)
+        ));
+        out.push_str(&self.paint(
+            "2",
+            "  ────────────────────────────────────────────────────────────\n",
+        ));
+        for (index, (label, state, detail)) in self.steps.iter().enumerate() {
+            let marker = match state.as_str() {
+                "active" => self.paint("1;33", "▶"),
+                "done" => self.paint("1;32", "✓"),
+                "failed" => self.paint("1;31", "✗"),
+                _ => self.paint("2", "○"),
+            };
+            out.push_str(&format!("  {marker} {:02}. {label}\n", index + 1));
+            if !detail.is_empty() {
+                out.push_str(&format!("        {}\n", self.paint("2", detail)));
+            }
+        }
+        out.push_str(&self.paint(
+            "2",
+            "\n  Keyboard: Ctrl+C cancels safely before the swap.\n",
+        ));
+        print!("{out}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }
+
+    fn plain(&self, line: &str) {
+        println!("{line}");
+    }
+
+    fn step_active(&mut self, index: usize, detail: &str) {
+        if let Some(step) = self.steps.get_mut(index) {
+            step.1 = "active".to_owned();
+            step.2 = detail.to_owned();
+        }
+        if self.interactive {
+            self.render();
+        } else {
+            self.plain(&format!("→ {}", self.steps[index].0));
+            if !detail.is_empty() {
+                self.plain(&format!("  {detail}"));
+            }
+        }
+    }
+
+    fn step_progress(&mut self, index: usize, fraction: f64, detail: &str) {
+        let fraction = fraction.clamp(0.0, 1.0);
+        let filled = (fraction * 24.0).round() as usize;
+        let (full, empty) = if self.interactive {
+            ("█", "░")
+        } else {
+            ("#", "-")
+        };
+        let bar = format!(
+            "[{}{}] {:>3}%",
+            full.repeat(filled),
+            empty.repeat(24usize.saturating_sub(filled)),
+            (fraction * 100.0).round() as u32
+        );
+        let detail = if detail.is_empty() {
+            bar
+        } else {
+            format!("{bar}  {detail}")
+        };
+        if let Some(step) = self.steps.get_mut(index) {
+            step.2 = detail.clone();
+        }
+        if self.interactive {
+            self.render();
+        } else {
+            self.plain(&format!("  {detail}"));
+        }
+    }
+
+    fn step_done(&mut self, index: usize, detail: &str) {
+        if let Some(step) = self.steps.get_mut(index) {
+            step.1 = "done".to_owned();
+            step.2 = detail.to_owned();
+        }
+        if self.interactive {
+            self.render();
+        } else if let Some(step) = self.steps.get(index) {
+            self.plain(&format!(
+                "✓ {}{}",
+                step.0,
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({detail})")
+                }
+            ));
+        }
+    }
+
+    fn success(&mut self, old: &str, new: &str, next: &str) {
+        if self.interactive {
+            self.render();
+            println!(
+                "\n  {} Hermex upgraded: {} → {}",
+                self.paint("1;32", "✓"),
+                old,
+                new
+            );
+            println!("  {next}");
+            if self.wait_for_key {
+                println!("  {}", self.paint("2", "Press Enter to close."));
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+            }
+        } else {
+            self.plain(&format!("✓ Hermex upgraded: {old} → {new}"));
+            self.plain(next);
+        }
+    }
+
+    fn failure(&self, step: usize, error: &str) {
+        if self.interactive {
+            self.render();
+            println!("\n  {} {}", self.paint("1;31", "✗"), error);
+            println!(
+                "  {}",
+                self.paint(
+                    "2",
+                    "Nothing was left half-updated. Previous binary is intact at hermex.exe.prev."
+                )
+            );
+            if self.wait_for_key {
+                println!("  {}", self.paint("2", "Press Enter to close."));
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+            }
+        } else {
+            let _ = step;
+            self.plain(&format!("✗ {error}"));
+        }
+    }
+
+    fn warning(&self, message: &str) {
+        if self.interactive {
+            println!("  {}", self.paint("1;33", &format!("⚠ {message}")));
+        } else {
+            println!("⚠ {message}");
+        }
+    }
+}
+
+#[cfg(windows)]
 fn windows_self_update(
     home: &ProfileHome,
     exe: &std::path::Path,
     no_gateway_restart: bool,
 ) -> Result<String, AppError> {
-    let temp = std::env::temp_dir().join(format!("hermex-update-{}", std::process::id()));
-    if temp.exists() {
-        let _ = fs::remove_dir_all(&temp);
+    let old_version = binary_version(exe).unwrap_or_else(|| operations::build_version().to_owned());
+    let mut ui = UpgradeUi::new(
+        "Hermex Updater",
+        &format!("Installed: v{old_version}  ·  target: {}", exe.display()),
+        &[
+            "Check latest release",
+            "Download and verify archive",
+            "Stage and verify new binary",
+            "Atomic swap with rollback guard",
+            "Self-verify version and health",
+        ],
+    );
+    if !exe.is_file() {
+        let error = format!("installed binary was not found: {}", exe.display());
+        ui.failure(0, &error);
+        return Err(AppError::Config(error));
     }
-    fs::create_dir_all(&temp)?;
     let repo =
         std::env::var("HERMEX_RELEASES_REPO").unwrap_or_else(|_| "Vonix-Network/Hermex".to_owned());
-    let base = format!("https://github.com/{repo}/releases/latest/download");
+    let api_url = std::env::var("HERMEX_UPDATE_API_URL")
+        .unwrap_or_else(|_| format!("https://api.github.com/repos/{repo}/releases/latest"));
+    let download_base = std::env::var("HERMEX_UPDATE_DOWNLOAD_BASE")
+        .unwrap_or_else(|_| format!("https://github.com/{repo}/releases/latest/download"));
+
+    ui.step_active(0, "Querying release metadata (3 attempts)...");
+    let metadata_script = r#"
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$last=$null
+for($i=1;$i -le 3;$i++){
+  try {
+    $r=Invoke-RestMethod -Uri $env:HERMEX_UPDATE_API_URL -Headers @{ 'User-Agent'='Hermex-Updater'; 'Accept'='application/vnd.github+json' } -TimeoutSec 30
+    $r | ConvertTo-Json -Depth 8 -Compress
+    exit 0
+  } catch {
+    $last=$_
+    if($i -lt 3){ Start-Sleep -Seconds (1*$i) }
+  }
+}
+throw "release metadata request failed after 3 attempts: $($last.Exception.Message)"
+"#;
+    let metadata_output = match crate::util::hidden_command("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            metadata_script,
+        ])
+        .env("HERMEX_UPDATE_API_URL", &api_url)
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => {
+            let message = format!("cannot launch release metadata check: {error}");
+            ui.failure(0, &message);
+            return Err(AppError::Config(message));
+        }
+    };
+    if !metadata_output.status.success() {
+        let detail = format!(
+            "{}{}",
+            String::from_utf8_lossy(&metadata_output.stdout).trim(),
+            String::from_utf8_lossy(&metadata_output.stderr).trim()
+        );
+        let message = format!("release check failed: {detail}");
+        ui.failure(0, &message);
+        return Err(AppError::Config(message));
+    }
+    let metadata_text = String::from_utf8_lossy(&metadata_output.stdout);
+    let metadata_line = metadata_text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.starts_with('{'))
+        .unwrap_or("");
+    let metadata: serde_json::Value = match serde_json::from_str(metadata_line) {
+        Ok(value) => value,
+        Err(error) => {
+            let message = format!("release metadata was not valid JSON: {error}");
+            ui.failure(0, &message);
+            return Err(AppError::Config(message));
+        }
+    };
+    let tag = metadata
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let Some(tag) = tag else {
+        let message = "release metadata has no tag_name".to_owned();
+        ui.failure(0, &message);
+        return Err(AppError::Config(message));
+    };
+    let asset_url = |name: &str| -> String {
+        metadata
+            .get("assets")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|assets| {
+                assets.iter().find_map(|asset| {
+                    (asset.get("name").and_then(serde_json::Value::as_str) == Some(name))
+                        .then(|| {
+                            asset
+                                .get("browser_download_url")
+                                .and_then(serde_json::Value::as_str)
+                        })
+                        .flatten()
+                        .map(str::to_owned)
+                })
+            })
+            .unwrap_or_else(|| format!("{download_base}/{name}"))
+    };
+    let zip_url = asset_url("hermex-windows-x64.zip");
+    let sha_url = asset_url("hermex-windows-x64.zip.sha256");
+    if version_matches_remote(&old_version, &tag) {
+        ui.step_done(0, &format!("Hermex {tag} is the installed release"));
+        let message = format!(
+            "→ Checking for updates...\n✓ Hermex is already up to date (v{old_version}, release {tag}). No changes made.\n"
+        );
+        if !ui.interactive {
+            // The plain lines above are the complete single-run output; avoid waiting for a key.
+        } else {
+            println!("\n  ✓ Hermex is already up to date (v{old_version}).");
+            if ui.wait_for_key {
+                println!("  {}", ui.paint("2", "Press Enter to close."));
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+            }
+        }
+        return Ok(message);
+    }
+    ui.step_done(
+        0,
+        &format!("Latest release: {tag} (installed {old_version})"),
+    );
+
+    let temp = std::env::temp_dir().join(format!("hermex-update-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(&temp)?;
+    ui.step_active(1, "Downloading archive and SHA-256 sidecar...");
+    ui.step_progress(1, 0.1, "starting download");
     let download_script = r#"
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+function Get-HermexFile([string]$Uri, [string]$OutFile) {
+  for($i=1;$i -le 3;$i++){
+    try {
+      Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -Headers @{ 'User-Agent'='Hermex-Updater' } -TimeoutSec 180
+      return
+    } catch {
+      Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+      if($i -eq 3){ throw "download failed after 3 attempts: $($_.Exception.Message)" }
+      Start-Sleep -Seconds (2*$i)
+    }
+  }
+}
 $dir=$env:HERMEX_UPDATE_DIR
 $zip=Join-Path $dir 'hermex-windows-x64.zip'
 $sidecar=Join-Path $dir 'hermex-windows-x64.zip.sha256'
-Invoke-WebRequest -Uri $env:HERMEX_UPDATE_ARCHIVE_URL -OutFile $zip -UseBasicParsing
-Invoke-WebRequest -Uri $env:HERMEX_UPDATE_SIDECAR_URL -OutFile $sidecar -UseBasicParsing
+Get-HermexFile $env:HERMEX_UPDATE_SIDECAR_URL $sidecar
+Get-HermexFile $env:HERMEX_UPDATE_ARCHIVE_URL $zip
 $raw=(Get-Content -LiteralPath $sidecar -Raw).Trim()
-$m=[regex]::Match($raw,'^([0-9a-fA-F]{64})\s+hermex-windows-x64\.zip$')
+$m=[regex]::Match($raw,'(?m)^([0-9a-fA-F]{64})(?:\s|$)')
 if (-not $m.Success) { throw 'unexpected checksum sidecar format' }
+$expect=$m.Groups[1].Value.ToLowerInvariant()
 $actual=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actual -ne $m.Groups[1].Value.ToLowerInvariant()) { throw 'downloaded archive SHA-256 mismatch' }
+if ($actual -ne $expect) { throw "downloaded archive SHA-256 mismatch (expected $expect, got $actual)" }
 $extract=Join-Path $dir 'extract'
 Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
 $candidate=Join-Path $extract 'hermex.exe'
 if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw 'release archive has no hermex.exe' }
-Copy-Item -LiteralPath $candidate -Destination (Join-Path $dir 'hermex.exe.new') -Force
-Write-Output $actual
+$sigStatus='Unknown'
+try {
+  $sig=Get-AuthenticodeSignature -LiteralPath $candidate
+  $sigStatus=[string]$sig.Status
+  if ($sigStatus -ne 'Valid' -and $sigStatus -ne 'NotSigned') { throw "Authenticode status $sigStatus" }
+} catch {
+  throw "Authenticode verification failed: $($_.Exception.Message)"
+}
+$staged=Join-Path $dir 'hermex.exe.new'
+Copy-Item -LiteralPath $candidate -Destination $staged -Force
+$binaryHash=(Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
+$out=[ordered]@{ sha256=$actual; binary_sha256=$binaryHash; signed=($sigStatus -eq 'Valid'); signature_status=$sigStatus; staged=$staged } | ConvertTo-Json -Compress
+Write-Output $out
 "#;
-    let output = crate::util::hidden_command("powershell.exe")
+    let download_output = match crate::util::hidden_command("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -163,75 +578,248 @@ Write-Output $actual
             download_script,
         ])
         .env("HERMEX_UPDATE_DIR", temp.to_string_lossy().to_string())
-        .env(
-            "HERMEX_UPDATE_ARCHIVE_URL",
-            format!("{base}/hermex-windows-x64.zip"),
-        )
-        .env(
-            "HERMEX_UPDATE_SIDECAR_URL",
-            format!("{base}/hermex-windows-x64.zip.sha256"),
-        )
+        .env("HERMEX_UPDATE_ARCHIVE_URL", &zip_url)
+        .env("HERMEX_UPDATE_SIDECAR_URL", &sha_url)
         .output()
-        .map_err(AppError::Io)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return Err(AppError::Config(format!(
-            "update download/verification failed: {}{}",
-            stdout.trim(),
-            if stderr.trim().is_empty() {
-                String::new()
-            } else {
-                format!(": {}", stderr.trim())
-            }
-        )));
+    {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&temp);
+            let message = format!("cannot launch download helper: {error}");
+            ui.failure(1, &message);
+            return Err(AppError::Config(message));
+        }
+    };
+    if !download_output.status.success() {
+        let _ = fs::remove_dir_all(&temp);
+        let detail = format!(
+            "{}{}",
+            String::from_utf8_lossy(&download_output.stdout).trim(),
+            String::from_utf8_lossy(&download_output.stderr).trim()
+        );
+        let message = format!("download or verification failed: {detail}");
+        ui.failure(1, &message);
+        return Err(AppError::Config(message));
     }
+    let download_text = String::from_utf8_lossy(&download_output.stdout);
+    let download_line = download_text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.starts_with('{'))
+        .unwrap_or("");
+    let download_summary: serde_json::Value = match serde_json::from_str(download_line) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&temp);
+            let message = format!("download helper returned invalid JSON: {error}");
+            ui.failure(1, &message);
+            return Err(AppError::Config(message));
+        }
+    };
+    let update_hash = download_summary
+        .get("sha256")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let expected_binary_hash = download_summary
+        .get("binary_sha256")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let signed = download_summary
+        .get("signed")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let signature_status = download_summary
+        .get("signature_status")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Unknown")
+        .to_owned();
+    ui.step_progress(1, 1.0, "archive downloaded, SHA-256 matched");
+    ui.step_done(
+        1,
+        &format!(
+            "SHA-256 {update_hash} · signature {}",
+            if signed {
+                "valid"
+            } else {
+                signature_status.as_str()
+            }
+        ),
+    );
+    if !signed {
+        ui.warning(
+            "Release binary is not Authenticode-signed; SHA-256 matched the published sidecar.",
+        );
+    }
+
     let staged = temp.join("hermex.exe.new");
-    let update_hash = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let replace_script = r#"
-$ErrorActionPreference='Stop'
-$pidTarget=[int]$env:HERMEX_UPDATE_PID
-for ($i=0; $i -lt 600; $i++) {
-  if (-not (Get-Process -Id $pidTarget -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 200
-}
-$target=$env:HERMEX_UPDATE_TARGET
-$source=$env:HERMEX_UPDATE_SOURCE
-$prev=$target + '.prev'
-if (Test-Path -LiteralPath $target -PathType Leaf) {
-  if (Test-Path -LiteralPath $prev -PathType Leaf) { Remove-Item -LiteralPath $prev -Force -ErrorAction SilentlyContinue }
-  Move-Item -LiteralPath $target -Destination $prev -Force
-}
-try {
-  Move-Item -LiteralPath $source -Destination $target -Force
-  $logDir=Join-Path $env:USERPROFILE '.hermex\logs'
-  New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-  $stamp=(Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-  Add-Content -LiteralPath (Join-Path $logDir 'update.log') -Value "$stamp hermex.exe self-update applied atomically ($($env:HERMEX_UPDATE_HASH))"
-} catch {
-  if (Test-Path -LiteralPath $prev -PathType Leaf) { Move-Item -LiteralPath $prev -Destination $target -Force }
-  throw
-}
-"#;
-    crate::util::hidden_command("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            replace_script,
-        ])
-        .env("HERMEX_UPDATE_PID", std::process::id().to_string())
-        .env("HERMEX_UPDATE_TARGET", exe.to_string_lossy().to_string())
-        .env("HERMEX_UPDATE_SOURCE", staged.to_string_lossy().to_string())
-        .env("HERMEX_UPDATE_HASH", &update_hash)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(AppError::Io)?;
+    ui.step_active(2, "Checking staged binary --version before swap...");
+    let staged_version = match binary_version(&staged) {
+        Some(version) if version_matches_remote(&version, &tag) => version,
+        Some(version) => {
+            let _ = fs::remove_dir_all(&temp);
+            let message = format!(
+                "staged binary reports v{version}, expected release {tag}; nothing was swapped"
+            );
+            ui.failure(2, &message);
+            return Err(AppError::Config(message));
+        }
+        None => {
+            let _ = fs::remove_dir_all(&temp);
+            let message = "staged binary failed `--version`; nothing was swapped".to_owned();
+            ui.failure(2, &message);
+            return Err(AppError::Config(message));
+        }
+    };
+    let staged_hash = match sha256_file(&staged) {
+        Ok(hash) => hash,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&temp);
+            let message = format!("cannot hash staged binary: {error}");
+            ui.failure(2, &message);
+            return Err(error);
+        }
+    };
+    if !expected_binary_hash.is_empty() && staged_hash != expected_binary_hash {
+        let _ = fs::remove_dir_all(&temp);
+        let message = "staged binary SHA-256 differs from the verified archive payload".to_owned();
+        ui.failure(2, &message);
+        return Err(AppError::Config(message));
+    }
+    let same_dir_stage = exe
+        .parent()
+        .map(|parent| parent.join(format!(".hermex-upgrade-{}.new", std::process::id())))
+        .ok_or_else(|| AppError::Config("installed binary has no parent directory".to_owned()))?;
+    let _ = fs::remove_file(&same_dir_stage);
+    fs::copy(&staged, &same_dir_stage)?;
+    if let Ok(file) = fs::File::open(&same_dir_stage) {
+        let _ = file.sync_all();
+    }
+    ui.step_done(2, &format!("v{staged_version} verified before swap"));
+
+    let prev = PathBuf::from(format!("{}.prev", exe.display()));
+    ui.step_active(
+        3,
+        "Renaming running binary aside and installing new binary...",
+    );
+    let old_hash = sha256_file(exe).unwrap_or_default();
+    let swap_result = (|| -> Result<(), AppError> {
+        if prev.exists() {
+            fs::remove_file(&prev).map_err(|error| {
+                AppError::Config(format!(
+                    "cannot replace previous-binary backup {}: {error}; nothing was changed",
+                    prev.display()
+                ))
+            })?;
+        }
+        fs::rename(exe, &prev).map_err(|error| {
+            AppError::Config(format!(
+                "could not move the running binary aside ({} -> {}): {error}. Close any process locking {exe:?} and retry; nothing was changed.",
+                exe.display(),
+                prev.display()
+            ))
+        })?;
+        match fs::rename(&same_dir_stage, exe) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = fs::rename(&prev, exe);
+                Err(AppError::Config(format!(
+                    "could not install the verified new binary: {error}; previous binary restored"
+                )))
+            }
+        }
+    })();
+    if let Err(error) = swap_result {
+        let _ = fs::remove_file(&same_dir_stage);
+        let _ = fs::remove_dir_all(&temp);
+        ui.failure(3, &error.to_string());
+        return Err(error);
+    }
+    ui.step_progress(3, 1.0, "new binary installed");
+    ui.step_done(3, &format!("previous kept at {}", prev.display()));
+
+    ui.step_active(4, "Running new binary --version and status health check...");
+    let verify_result = (|| -> Result<(String, bool), String> {
+        let output = crate::util::hidden_command(exe)
+            .arg("--version")
+            .output()
+            .map_err(|error| format!("new binary --version could not run: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "new binary --version exited {:?}: {}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let version = hermex_version_from_text(&text).ok_or_else(|| {
+            format!(
+                "new binary --version output was unexpected: {}",
+                text.trim()
+            )
+        })?;
+        if !version_matches_remote(&version, &tag) {
+            return Err(format!(
+                "new binary reports v{version}, expected {tag}; rolling back"
+            ));
+        }
+        let status = crate::util::hidden_command(exe)
+            .arg("status")
+            .env("NO_COLOR", "1")
+            .output()
+            .map_err(|error| format!("new binary status smoke check failed to launch: {error}"))?;
+        if !status.status.success() {
+            return Err(format!(
+                "new binary status health check exited {:?}: {}",
+                status.status.code(),
+                String::from_utf8_lossy(&status.stderr).trim()
+            ));
+        }
+        Ok((version, true))
+    })();
+    let (new_version, status_ok) = match verify_result {
+        Ok(result) => result,
+        Err(error) => {
+            let failed_binary = PathBuf::from(format!("{}.failed", exe.display()));
+            let _ = fs::remove_file(&failed_binary);
+            let _ = fs::rename(exe, &failed_binary);
+            let _ = fs::rename(&prev, exe);
+            let _ = fs::remove_dir_all(&temp);
+            let message =
+                format!("new binary failed self-verification and was rolled back: {error}");
+            ui.failure(4, &message);
+            return Err(AppError::Config(message));
+        }
+    };
+    ui.step_progress(4, 1.0, "version and status verified");
+    ui.step_done(4, &format!("v{old_version} → v{new_version} · status OK"));
+
+    let finished_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let log_dir = home.home.join("logs");
+    let _ = fs::create_dir_all(&log_dir);
+    let log_line = json!({
+        "at": finished_at,
+        "previous_version": old_version,
+        "version": new_version,
+        "tag": tag,
+        "sha256": staged_hash,
+        "previous_sha256": old_hash,
+        "signed": signed,
+        "signature_status": signature_status,
+        "target": exe.to_string_lossy(),
+        "previous_binary": prev.to_string_lossy(),
+        "verified": status_ok,
+    });
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir.join("update.log"))
+    {
+        use std::io::Write as _;
+        let _ = writeln!(file, "{log_line}");
+    }
     if !no_gateway_restart {
         let gateway_dir = home.home.join("gateway");
         let _ = fs::create_dir_all(&gateway_dir);
@@ -240,13 +828,36 @@ try {
             &json!({
                 "requested": true,
                 "reason": "update",
-                "at": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+                "at": finished_at,
             }),
         );
     }
-    Ok(format!(
-        "→ Update downloaded and verified (SHA-256 {update_hash}).\n✓ The single hermex.exe will be replaced atomically after this process exits (previous kept as hermex.exe.prev).\n"
-    ))
+    let _ = fs::remove_dir_all(&temp);
+    let next = format!(
+        "Run `hermex --version` (now v{new_version}); previous binary is kept at {}",
+        prev.display()
+    );
+    ui.success(
+        &format!("v{old_version}"),
+        &format!("v{new_version}"),
+        &next,
+    );
+    let mut output =
+        format!("→ Checking for updates...\n→ Latest release: {tag} (installed v{old_version})\n");
+    if !signed {
+        output.push_str(
+            "⚠ Release binary is not Authenticode-signed; SHA-256 matched the published sidecar.\n",
+        );
+    }
+    output.push_str(&format!(
+        "✓ Downloaded and verified SHA-256 {staged_hash}\n✓ Swapped atomically: v{old_version} → v{new_version}\n✓ Self-verified: new binary --version + status health check passed\n✓ Previous binary kept at {}\n",
+        prev.display()
+    ));
+    output.push_str(&format!("  Release archive SHA-256: {update_hash}\n"));
+    if !no_gateway_restart {
+        output.push_str("↻ Gateway restart requested (recorded locally)\n");
+    }
+    Ok(output)
 }
 
 #[cfg(not(windows))]

@@ -2082,6 +2082,81 @@ impl SessionStore {
         self.import_validated(import)
     }
 
+    /// Import an already-normalized conversation (used by foreign-session imports). Validation
+    /// and provenance use the same bounded path as the JSON/Markdown importers.
+    pub fn import_session_messages(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        model: &str,
+        messages: Vec<MessageInput>,
+        source: &str,
+        exporter: &str,
+    ) -> Result<ImportResult, AppError> {
+        let import = ImportedSession {
+            id: id.to_owned(),
+            title: title.map(str::to_owned),
+            model: model.to_owned(),
+            started_at: now_seconds(),
+            ended_at: None,
+            end_reason: None,
+            messages: finish_imported_messages(messages)?,
+            source: source.to_owned(),
+            exporter: exporter.to_owned(),
+            profile: Some(self.profile.clone()),
+        };
+        self.import_validated(import)
+    }
+
+    /// Rekey `sessions.profile` and import provenance after a profile rename. Candidate rows live
+    /// in the renamed profile's own store, so the rewrite is a single bounded transaction and is
+    /// idempotent (a second call changes zero rows).
+    pub fn rekey_profile_identity(&self, old_name: &str, new_name: &str) -> Result<u64, AppError> {
+        let old_name = old_name.trim();
+        let new_name = new_name.trim();
+        if old_name.is_empty() || new_name.is_empty() || old_name == new_name {
+            return Ok(0);
+        }
+        let changed = self.write_transaction(|connection| {
+            let count = connection.execute(
+                "UPDATE sessions SET profile = ?1 WHERE profile = ?2",
+                params![new_name, old_name],
+            )?;
+            Ok(count as u64)
+        })?;
+        let marker_path = self.import_marker_path();
+        if let Ok(mut marker) = read_import_marker(&marker_path) {
+            let mut marker_changed = false;
+            for provenance in &mut marker.imports {
+                if provenance.profile.as_deref() == Some(old_name) {
+                    provenance.profile = Some(new_name.to_owned());
+                    marker_changed = true;
+                }
+            }
+            if marker_changed {
+                write_import_marker(&marker_path, &marker)?;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Delete durable session rows whose `profile` identity still names a deleted profile. Used
+    /// by `profile delete` / `profile purge-identity` to settle identity after a delete.
+    pub fn purge_profile_identity_rows(&self, profile_name: &str) -> Result<u64, AppError> {
+        let profile_name = profile_name.trim();
+        if profile_name.is_empty() {
+            return Ok(0);
+        }
+        let changed = self.write_transaction(|connection| {
+            let count = connection.execute(
+                "DELETE FROM sessions WHERE profile = ?1",
+                params![profile_name],
+            )?;
+            Ok(count as u64)
+        })?;
+        Ok(changed)
+    }
+
     /// The provenance marker written when `session_id` was imported, if it still exists.
     pub fn import_provenance(
         &self,
@@ -3153,6 +3228,35 @@ fn insert_imported_message(
         ],
     )?;
     Ok(())
+}
+
+/// Rekey an existing profile home's durable identity if its store is present. Does not create
+/// a profile directory: `profile migrate-identity` may be retried after any partial state.
+pub fn rekey_profile_identity_home(
+    home: &ProfileHome,
+    old_name: &str,
+    new_name: &str,
+) -> Result<u64, AppError> {
+    let state_path = home.state_path();
+    if !state_path.is_file() {
+        return Ok(0);
+    }
+    let store = SessionStore::open_path(&state_path, &home.name, StorageLimits::default())?;
+    store.rekey_profile_identity(old_name, new_name)
+}
+
+/// Purge a deleted profile name's durable identity from a store that still exists. Does not
+/// create or open a missing profile directory.
+pub fn purge_profile_identity_home(
+    home: &ProfileHome,
+    profile_name: &str,
+) -> Result<u64, AppError> {
+    let state_path = home.state_path();
+    if !state_path.is_file() {
+        return Ok(0);
+    }
+    let store = SessionStore::open_path(&state_path, &home.name, StorageLimits::default())?;
+    store.purge_profile_identity_rows(profile_name)
 }
 
 fn read_import_marker(path: &Path) -> Result<ImportMarkerFile, AppError> {

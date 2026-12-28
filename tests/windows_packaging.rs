@@ -310,7 +310,7 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
         );
     }
     let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
-    for needle in ["Version=\"1.1.1.0\"", "Hermex"] {
+    for needle in ["Version=\"1.1.2.0\"", "Hermex"] {
         assert!(
             manifest.contains(needle),
             "AppxManifest.xml must contain {needle:?}"

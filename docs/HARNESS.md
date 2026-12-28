@@ -56,9 +56,14 @@ by the `agent-e2e` job; it is never shipped in the release archive.
 - **chat.providers**: persisted named custom provider round-trip with model and bearer auth header.
 - **providers.custom**: dashboard auth, health/status, model options + refresh (including
   signed-in `openai-codex` and every credentialed catalog/OAuth provider even when another route
-  is active), custom endpoint local/remote scope + persistence across restart, remote error
-  labels/logging, env round-trip, browser real-profile discovery, core API shapes, and no
-  `unsupported_host`.
+  is active; Codex device `/start` -> poll -> token exchange sign-in completion against a loopback
+  OAuth fixture stores fresh tokens and keeps Luna listed), custom endpoint local/remote scope +
+  persistence across restart, remote error labels/logging, env round-trip, browser real-profile
+  discovery, core API shapes, and no `unsupported_host`.
+- **desktop.ui / TUI evidence**: on Windows the harness writes `upgrade-tui-evidence.txt` and
+  `installer-tui-evidence.txt` next to the JSON report when `--json-out` is supplied; tests run
+  hidden/isolated by default, and operator-instance tests are only performed when the owner
+  explicitly lifts isolation.
 - **tools**: terminal, file write/read, memory, skill view, cron create, delegate transcript, web
   search fixture.
 - **sessions**: CLI create/list/export/resume; gateway `session.mutate` rename/model/reasoning/
@@ -67,15 +72,28 @@ by the `agent-e2e` job; it is never shipped in the release archive.
   transcript resume, provider auth status/refresh RPCs, read methods, port release.
 - **messaging**: Telegram and Discord live loopback delivery (path/body/auth), Slack manifest.
 - **config.migration**: legacy `~/.hermes` copy/marker (`.env` excluded), old config version
-  migration, and CLI profile lifecycle (scrubbed export, import, rename/describe, delete, and
-  import of a standard upstream Hermes-layout `tar.gz` profile).
+  migration, CLI profile lifecycle (scrubbed export, import, rename/describe/delete, alias
+  create/remove, import of a standard upstream Hermes-layout `tar.gz` profile), profile
+  distributions (`install` local/git manifest validation, `info`, `update` preserving user data and
+  config, `--force-config`, refusal to overwrite without `--force`), foreign-session import
+  (`sessions import` for Claude Code and Codex CLI fixtures + clear source/file errors), and
+  profile identity (rename rekeys `sessions.profile` + `previous_names`; migrate-retry idempotent;
+  delete + purge-retry idempotent).
 - **nous.router**: Hermex Router coming-soon, no local Nous provider, removed handoff, rejected env
   write, cloud/portal placeholders, disabled official pulls/notices; Codex/OAuth provider cards
   remain listed and signed-in Codex Luna models stay selectable. 
-- **update.install**: update plan, state compat, uninstall summary/dry-run, version/layout.
+- **update.install**: update plan, state compat, uninstall summary/dry-run, version/layout. On
+  Windows adds enterprise upgrade checks: single-invocation first-try swap + self-verification +
+  receipt log, upgrade while the target binary is locked by a live `serve` process, corrupt-download
+  SHA-256 rollback (target unchanged), staged-version mismatch no-swap, already-latest no-op with
+  no archive request, forced TUI frame evidence, and installer TUI + plain fallback in an isolated
+  `LOCALAPPDATA`/`USERPROFILE`.
 - **providers.deploy_tls**: local CA+leaf HTTPS fixture that returns Deploy's exact 400 HTML if a
-  TLS close_notify arrives before the response; asserts no close_notify, expected request shape, and
-  gateway round-trip `DEPLOY_TLS_OK`.
+  TLS close_notify arrives before the response and rejects an empty `tools: []` array exactly like
+  real Deploy; asserts no close_notify, expected request shape, gateway round-trip `DEPLOY_TLS_OK`,
+  and the operator-shaped named `deploy` provider (`/api/v1`,
+  `deepseek-ai/deepseek-v4.1-flash-1214`, streaming gateway turn through `serve` + gateway probe)
+  omits `tools` and completes `DEPLOY_TLS_OK`.
 - **desktop.ui**: hidden CDP desktop checks for pages, settings rows, appearance, providers,
   notifications, Machines target toggle, About/channel, model picker/Refresh, chat round-trip,
   recent-chat SWR (cached rows, route-return refresh without opening a chat, snapshot persistence),

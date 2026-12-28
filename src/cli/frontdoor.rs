@@ -59,7 +59,7 @@ pub fn version_text() -> String {
     };
     format!(
         "Hermex v{} (2026.9.24) · stable · upstream Hermes Agent {}\nInstall method: standalone\nProfile home: {profile_home}\n",
-        env!("CARGO_PKG_VERSION"),
+        crate::operations::build_version(),
         &crate::operations::UPSTREAM_COMMIT[..12]
     )
 }

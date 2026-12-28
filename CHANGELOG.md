@@ -1,7 +1,65 @@
 # Changelog
 
-## Unreleased
+## v1.1.2-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 
+- **1.1.2 stable review — Deploy 400 root cause, Codex sign-in 400, remaining profile/session parity, enterprise upgrade and installer TUI**:
+  - **Deploy HTTP 400 (the real root cause)**: desktop/gateway turns run through the
+    tool-calling path even when the session has no toolsets, and `LocalOpenAiProvider` emitted
+    `"tools":[]` unconditionally. Real `https://api.deploy.com/api/v1/chat/completions` rejects an
+    empty array with HTTP 400 `{"status_code":400,"message":"tools must contain at least one
+    tool","data":{"error":{"type":"invalid_request_error","code":"bad_request","message":"tools
+    must contain at least one tool","param":"tools"}}}`. The earlier TLS `close_notify` fix was
+    real and needed, but it was only hit by the CLI non-tool path and the fixture accepted an empty
+    tools array, which is why the live desktop path still returned 400. `execute_tool_calling` and
+    `execute_tool_calling_with_sink` now omit `tools` when the list is empty (matching every other
+    API mode); the TLS fixture now rejects an empty tools array exactly like Deploy, and
+    `providers.deploy_tls` adds the exact operator-shaped path (`model.provider: deploy`,
+    `base_url .../api/v1`, model `deepseek-ai/deepseek-v4.1-flash-1214`, streaming gateway turn).
+    Verified live against real Deploy through the gateway with the operator config shape:
+    `message.complete` status `complete`, no 400, request captured with no `tools` key. Added Rust
+    regression `tests/provider_deploy_shape.rs` (empty tools omitted, non-empty tools preserved).
+  - **OpenAI Codex sign-in 400 `Unknown provider openai-codex`**: `/api/providers/oauth/{provider}/start`
+    dispatched only `device_flow_config_for()` providers (xAI) to `start_device_session`, so
+    `openai-codex` fell into the generic CLI-login branch and returned 400 `Unknown provider
+    openai-codex` even though its card showed Connected from stored tokens. The start route now
+    routes Codex to its own device flow; added `HERMEX_CODEX_OAUTH_ISSUER` fixture seam (same
+    pattern as `HERMEX_CODEX_BASE_URL`) and harness checks for start -> device poll -> token
+    exchange -> stored tokens -> `logged_in:true` + `gpt-6-luna`/`gpt-5.6-luna` model listing.
+  - **Remaining non-owner parity closed**: `profile install|update|info` (local directory and git
+    URL distributions with manifest validation, version requirement checks, owned-payload merge,
+    user-data preservation, preserved/forced config, cron jobs paused, env example generation);
+    `profile purge-identity` / `profile migrate-identity` (session identity rekey on rename with
+    `previous_names`, purge on delete, idempotent retries, real `sessions.profile` rewrites);
+    foreign-session `sessions import --from claude|codex [path]` (Claude Code and Codex CLI JSONL,
+    role merging, wrapper-tag filtering, provenance, title rename, source inference, clear errors,
+    non-interactive listing). Harness adds live distribution install/info/update/force-config/
+    no-force refusal, Claude+Codex import + error paths, rename rekey, migrate retry, delete +
+    purge retry, and exact Deploy/Codex paths.
+  - **Enterprise first-try `hermex upgrade` (and `update` alias)**: Windows self-update no longer
+    exits immediately and runs a detached replace helper that only works after the process exits or
+    requires a second run. The updater now queries the latest release metadata (bounded retries),
+    returns a clear idempotent no-op when already latest, downloads the archive and SHA-256
+    sidecar to a temp directory with internal transient retries, verifies archive SHA-256 and
+    optional Authenticode status (valid accepted, invalid rejected, unsigned warned), checks the
+    staged binary's version and binary SHA-256 before swap, copies to the install directory, renames
+    the running binary aside to `hermex.exe.prev` (works while the binary is in use), installs the
+    verified new binary, rolls back automatically if install/self-verification fails, and verifies
+    the new binary with `--version` plus a `status` health check before reporting old -> new and
+    logging the receipt. It supports the `upgrade` command alias and a branded live-redrawn
+    console TUI (header, step list, progress bars, success/failure screen, keyboard dismissal)
+    with plain output fallback for redirected/CI/`NO_COLOR` runs. Harness covers first-try single
+    invocation, locked running-binary case, corrupt-download SHA rollback, staged-version mismatch
+    no-swap, already-latest no-op without archive request, and TUI/plain frames.
+  - **Installer console TUI**: `packaging/windows/install.ps1`, `packaging/bootstrap/install.ps1`,
+    `packaging/linux/install.sh`, and `packaging/bootstrap/install.sh` show a branded header, live
+    numbered steps (download/checksum/signature/install/PATH/self-verify), progress bars, clear
+    success/failure screens with next steps, and fall back to plain output when redirected/CI/
+    `HERMEX_NO_TUI=1` (or `NO_COLOR` where supported); official one-liner commands are unchanged.
+    Windows installer self-verifies `hermex --version` and validates Authenticode status (invalid
+    rejected, unsigned warned). Harness captures TUI evidence files and tests plain fallback.
+  - Additional green CI bug found while finishing parity: the new OAuth/Codex/start fix and profile
+    tests are part of the same 1.1.2 verification run; release bump to 1.1.2 occurs only after
+    review/tests pass.
 - **CLI profile lifecycle parity + main-CI failure fixes**:
   `hermex profile` now exposes the previously advertised lifecycle actions: `show [profile]`,
   `delete <profile> -y`, `export <profile> [-o output]`, `import <archive> [--name NAME]`,
@@ -72,6 +130,8 @@
   custom endpoints with legacy migration retained; `7843a43`/`046bc8c` fixed TLS/remote/harness
   and moved blocking calls. No other feature was silently restored.
 - **Deploy HTTPS chat works again (no HTTP 400) + full agent E2E harness + responsive remote loading**:
+  *(Note: this entry's close_notify fix was real but incomplete for the desktop tool-calling path;
+  see the 1.1.2 entry above for the empty-tools root cause and live proof.)*
   Deploy's HTTPS front proxy returns `400 Bad request` HTML whenever a client sends TLS
   `close_notify` before reading the response. `LocalOpenAiProvider::send_json` now only half-closes
   plain HTTP; HTTPS keeps the TLS connection open until the response is read (request body shape

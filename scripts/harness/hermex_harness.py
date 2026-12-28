@@ -270,7 +270,7 @@ def main() -> int:
         print("\n=== CLI / profile ===")
         result = run_cli(binary, env, ["--version"])
         check("--version succeeds", result.returncode == 0, result.stderr.strip()[:180])
-        check("--version mentions Hermex v1.1.1", "Hermex v1.1.1" in result.stdout and "4f19896848cf" in result.stdout, result.stdout.splitlines()[0] if result.stdout else "")
+        check("--version mentions Hermex v1.1.2", "Hermex v1.1.2" in result.stdout and "4f19896848cf" in result.stdout, result.stdout.splitlines()[0] if result.stdout else "")
 
         result = run_cli(binary, env, ["--help"])
         check("--help succeeds", result.returncode == 0 and len(result.stdout) > 2000, f"{len(result.stdout)} chars")

@@ -517,7 +517,10 @@ fn local_tool_calling_request_without_system_keeps_the_existing_message_list() {
         json!([{"role": "user", "content": "hello"}])
     );
     assert_eq!(body["stream"], false);
-    assert!(body.get("tools").is_some());
+    assert!(
+        body.get("tools").is_none(),
+        "empty tools must be omitted for Deploy-compatible endpoints"
+    );
 }
 
 #[derive(Default)]

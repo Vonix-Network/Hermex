@@ -1138,13 +1138,15 @@ impl Provider for LocalOpenAiProvider {
         validate_local_request(request.model, request.messages, "tool-calling")?;
         validate_local_tools(request.tools)?;
         let messages = encode_openai_messages(request.messages, request.system)?;
-        let body = serde_json::to_vec(&json!({
+        let mut body = json!({
             "model": request.model,
             "messages": messages,
-            "tools": request.tools,
             "stream": false
-        }))
-        .map_err(encode_error)?;
+        });
+        if !request.tools.is_empty() {
+            body["tools"] = json!(request.tools);
+        }
+        let body = serde_json::to_vec(&body).map_err(encode_error)?;
         self.send_json(body, CompletionMode::NonStreaming, None)
     }
 
@@ -1156,13 +1158,15 @@ impl Provider for LocalOpenAiProvider {
         validate_local_request(request.model, request.messages, "tool-calling")?;
         validate_local_tools(request.tools)?;
         let messages = encode_openai_messages(request.messages, request.system)?;
-        let body = serde_json::to_vec(&json!({
+        let mut body = json!({
             "model": request.model,
             "messages": messages,
-            "tools": request.tools,
             "stream": true
-        }))
-        .map_err(encode_error)?;
+        });
+        if !request.tools.is_empty() {
+            body["tools"] = json!(request.tools);
+        }
+        let body = serde_json::to_vec(&body).map_err(encode_error)?;
         self.send_json(body, CompletionMode::Streaming, Some(sink))
     }
 }

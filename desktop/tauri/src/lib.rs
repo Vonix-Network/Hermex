@@ -388,7 +388,7 @@ async fn hermes_bridge(
         "hermes:app:version" => {
             let mut version = hermes_agent_rs::operations::build_version();
             if version.is_empty() {
-                version = "1.1.1";
+                version = "1.1.2";
             }
             let platform = if cfg!(target_os = "windows") {
                 "windows"

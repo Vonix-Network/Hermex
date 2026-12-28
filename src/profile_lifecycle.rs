@@ -317,7 +317,84 @@ pub fn rename_profile(
     if old_home.active_profile().ok().flatten().as_deref() == Some(old.as_str()) {
         let _ = crate::home::set_active_profile(root, &new);
     }
+    // The database moved with the directory, but its sessions still carry the old profile
+    // identity. Rekey them now; a rare lock/IO failure is settled by `profile migrate-identity`.
+    let _ = crate::persistence::rekey_profile_identity_home(&new_home, &old, &new);
+    let _ = record_previous_name(&new_home.home, &old);
     Ok(new_home)
+}
+
+/// Append the old canonical name to `<profile>/profile.yaml`'s `previous_names` history.
+fn record_previous_name(profile_dir: &Path, old_name: &str) -> Result<(), AppError> {
+    let path = profile_dir.join("profile.yaml");
+    let mut document = fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_yaml::from_str::<Value>(&text).ok())
+        .filter(Value::is_mapping)
+        .unwrap_or_else(|| Value::Mapping(Mapping::new()));
+    let mapping = document
+        .as_mapping_mut()
+        .ok_or_else(|| AppError::Config("profile.yaml root must be a mapping".to_owned()))?;
+    let key = Value::String("previous_names".to_owned());
+    let mut names: Vec<Value> = mapping
+        .get(&key)
+        .and_then(Value::as_sequence)
+        .cloned()
+        .unwrap_or_default();
+    let already = names.iter().any(|value| value.as_str() == Some(old_name));
+    if !already {
+        names.push(Value::String(old_name.to_owned()));
+        mapping.insert(key, Value::Sequence(names));
+        config::atomic_write(&path, &document)?;
+    }
+    Ok(())
+}
+
+/// Retry the durable session/routing identity migration of a rename that already completed.
+pub fn migrate_profile_identity(
+    root: &Path,
+    old_name: &str,
+    new_name: &str,
+) -> Result<String, AppError> {
+    let old = canonical_name(old_name)?;
+    let new = canonical_name(new_name)?;
+    if old == "default" || new == "default" {
+        return Err(AppError::InvalidInput(
+            "Identity migration applies to named profiles only.".to_owned(),
+        ));
+    }
+    let new_home = profile_home(root, &new)?;
+    if !new_home.home.is_dir() {
+        return Err(unknown_profile(&new));
+    }
+    let changed = crate::persistence::rekey_profile_identity_home(&new_home, &old, &new)?;
+    record_previous_name(&new_home.home, &old)?;
+    Ok(format!(
+        "✓ Session/routing identity migrated: {old} → {new} ({changed} rows)\n"
+    ))
+}
+
+/// Retry the durable identity purge of a delete that already completed.
+pub fn purge_profile_identity(root: &Path, name: &str) -> Result<String, AppError> {
+    let canon = canonical_name(name)?;
+    if canon == "default" {
+        return Err(AppError::InvalidInput(
+            "Identity purge applies to named profiles only.".to_owned(),
+        ));
+    }
+    let home = profile_home(root, &canon)?;
+    if home.home.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "Profile '{canon}' exists; purge-identity only settles the identity of a delete that has already completed."
+        )));
+    }
+    let mut changed = 0u64;
+    let default_home = profile_home(root, "default")?;
+    changed += crate::persistence::purge_profile_identity_home(&default_home, &canon)?;
+    changed += crate::persistence::purge_profile_identity_home(&home, &canon)?;
+    Ok(format!(
+        "✓ Session/routing identity purged: {canon} ({changed} rows)\n"
+    ))
 }
 
 fn set_display_name(root: &Path, display: &str) -> Result<(), AppError> {
@@ -367,6 +444,12 @@ pub fn delete_profile(root: &Path, name: &str) -> Result<PathBuf, AppError> {
         crate::home::set_active_profile(root, "default")?;
     }
     fs::remove_dir_all(&home.home)?;
+    // Settle any identity the deleted profile left in the root store. Failures are recoverable
+    // with the explicit `profile purge-identity <name>` retry.
+    if let Ok(default_home) = profile_home(root, "default") {
+        let _ = crate::persistence::purge_profile_identity_home(&default_home, &canon);
+    }
+    let _ = crate::persistence::purge_profile_identity_home(&home, &canon);
     Ok(home.home)
 }
 

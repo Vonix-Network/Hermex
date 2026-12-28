@@ -12,7 +12,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.server
+import io
 import json
 import os
 import pathlib
@@ -20,6 +22,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -29,6 +32,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -329,6 +333,95 @@ def api_request(base: str, token: str, method: str, path: str, body: Any = None,
             return error.code, raw, raw
 
 
+def patch_binary_version(binary_path: str, current_version: str, replacement: str) -> bytes:
+    """Create a fixture executable whose `--version` reports a different version.
+
+    Only used on throwaway copies in upgrade tests; the compiled string must stay the same
+    byte length so offsets in the PE image do not move.
+    """
+    if len(current_version) != len(replacement):
+        raise ValueError("version replacement must keep the same length")
+    data = bytearray(pathlib.Path(binary_path).read_bytes())
+    needle = ("Hermex v" + current_version).encode("utf-8")
+    repl = ("Hermex v" + replacement).encode("utf-8")
+    if data.count(needle) > 0:
+        return bytes(data.replace(needle, repl))
+    # Optimized builds fold the version into "Hermex v<version>"; unoptimized/format-string
+    # builds keep the version literal separately. Replace every same-length literal so the
+    # fixture binary's --version reports the alternate version in either build style.
+    version_bytes = current_version.encode("utf-8")
+    replacement_bytes = replacement.encode("utf-8")
+    if data.count(version_bytes) == 0:
+        raise RuntimeError(f"version marker {version_bytes!r} not found in {binary_path}")
+    return bytes(data.replace(version_bytes, replacement_bytes))
+
+
+def make_fake_version(version: str, digit: str) -> str:
+    return "".join(digit if character.isdigit() else character for character in version)
+
+
+class UpgradeFixture:
+    """Loopback release feed for the enterprise upgrade tests."""
+
+    def __init__(self, zip_bytes: bytes, sha_text: str, tag: str) -> None:
+        self.tag = tag
+        self.zip_bytes = zip_bytes
+        self.sha_text = sha_text
+        self.corrupt = False
+        self.zip_requests = 0
+        self.metadata_requests = 0
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _send(self, status: int, content_type: str, payload: bytes) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self) -> None:
+                if self.path == "/releases/latest":
+                    outer.metadata_requests += 1
+                    base = f"http://127.0.0.1:{outer.port}"
+                    payload = json.dumps({
+                        "tag_name": outer.tag,
+                        "assets": [
+                            {"name": "hermex-windows-x64.zip", "browser_download_url": f"{base}/hermex-windows-x64.zip"},
+                            {"name": "hermex-windows-x64.zip.sha256", "browser_download_url": f"{base}/hermex-windows-x64.zip.sha256"},
+                        ],
+                    }).encode("utf-8")
+                    self._send(200, "application/json", payload)
+                elif self.path == "/hermex-windows-x64.zip":
+                    outer.zip_requests += 1
+                    payload = bytes(byte ^ 0x5A for byte in outer.zip_bytes) if outer.corrupt else outer.zip_bytes
+                    self._send(200, "application/zip", payload)
+                elif self.path == "/hermex-windows-x64.zip.sha256":
+                    self._send(200, "text/plain", outer.sha_text.encode("utf-8"))
+                else:
+                    self._send(404, "application/json", b'{"error":"not found"}')
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        try:
+            self.server.shutdown()
+            self.server.server_close()
+            self.thread.join(timeout=4)
+        except Exception:
+            pass
+
+
 def start_dashboard(binary: str, env: dict[str, str], root: pathlib.Path, label: str) -> dict[str, Any]:
     port = free_port()
     log_path = root / f"dashboard-{label}.log"
@@ -488,6 +581,23 @@ def make_deploy_tls_fixture(root: pathlib.Path, text: str = "DEPLOY_TLS_OK"):
                 body = json.loads(raw.decode("utf-8"))
             except Exception:
                 body = {}
+            # Real Deploy rejects an empty tools array with HTTP 400
+            # `tools must contain at least one tool`. This fixture mirrors that
+            # validation so a regression to sending `"tools":[]` fails here.
+            if isinstance(body, dict) and "tools" in body and not body.get("tools"):
+                payload = json.dumps({
+                    "status_code": 400,
+                    "message": "tools must contain at least one tool",
+                    "data": {"error": {"type": "invalid_request_error", "code": "bad_request",
+                                       "message": "tools must contain at least one tool", "param": "tools"}},
+                }).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             ctype, payload = chat_completion(text, bool(body.get("stream") is True), body.get("model", "deploy-model"))
             self.send_response(200)
             self.send_header("Content-Type", ctype)
@@ -590,7 +700,7 @@ def main() -> int:
         commands = sorted(set(commands), key=commands.index)
         cli_surface.check("help.version", help_res.returncode == 0 and "Hermex Agent" in help_text and len(commands) >= 64, f"{len(commands)} commands")
         version_res = run_cli(binary, ["--version"], main_env)
-        cli_surface.check("version.current", version_res.returncode == 0 and "Hermex v1.1.1" in version_res.stdout and "1.1.0" not in version_res.stdout, version_res.stdout.strip())
+        cli_surface.check("version.current", version_res.returncode == 0 and "Hermex v1.1.2" in version_res.stdout and "1.1.0" not in version_res.stdout, version_res.stdout.strip())
 
         backup_zip = temp_root / "cli-backup.zip"
         backup_env = exec_env(user_home, temp_root / "cli-backup-profile", decoy)
@@ -855,11 +965,191 @@ def main() -> int:
             f"rc={upstream_import.returncode} out={(upstream_import.stdout + upstream_import.stderr)[:240]}",
         )
 
+        # ------------------------------------------------------------ Profile distribution install/update/info
+        dist_src = temp_root / "profile-dist-source"
+        (dist_src / "skills" / "dist-skill").mkdir(parents=True, exist_ok=True)
+        (dist_src / "cron").mkdir(parents=True, exist_ok=True)
+        (dist_src / "memories").mkdir(parents=True, exist_ok=True)
+        (dist_src / "distribution.yaml").write_text(
+            "name: distdemo\nversion: 1.0.0\ndescription: Harness distribution\nauthor: Harness\n"
+            "hermes_requires: '>=1.0.0'\nenv_requires:\n  - name: DIST_AMBER_KEY\n    description: Harness amber key\n    required: true\n",
+            encoding="utf-8",
+        )
+        (dist_src / "SOUL.md").write_text("DIST_SOUL_V1\n", encoding="utf-8")
+        (dist_src / "config.yaml").write_text("model:\n  provider: mockcustom\n  default: DIST_MODEL_V1\n", encoding="utf-8")
+        (dist_src / "skills" / "dist-skill" / "SKILL.md").write_text("DIST_SKILL_V1\n", encoding="utf-8")
+        (dist_src / "cron" / "jobs.json").write_text('{"jobs": []}\n', encoding="utf-8")
+        (dist_src / "memories" / "source-memory.txt").write_text("SOURCE_USER_DATA_SHOULD_NOT_COPY\n", encoding="utf-8")
+        dist_install = run_cli(binary, ["profile", "install", str(dist_src), "--name", "distdemo", "-y"], cli_profile_env, timeout=30)
+        dist_profile = cli_profile_home / "profiles" / "distdemo"
+        dist_example = (dist_profile / ".env.EXAMPLE").read_text(encoding="utf-8") if (dist_profile / ".env.EXAMPLE").is_file() else ""
+        dist_soul = (dist_profile / "SOUL.md").read_text(encoding="utf-8") if (dist_profile / "SOUL.md").is_file() else ""
+        dist_config = (dist_profile / "config.yaml").read_text(encoding="utf-8") if (dist_profile / "config.yaml").is_file() else ""
+        migration_surface.check(
+            "profile.distribution.install",
+            dist_install.returncode == 0 and dist_profile.is_dir()
+            and "DIST_SOUL_V1" in dist_soul and "DIST_MODEL_V1" in dist_config
+            and (dist_profile / "skills" / "dist-skill" / "SKILL.md").is_file()
+            and "DIST_AMBER_KEY" in dist_example
+            and (dist_profile / "distribution.yaml").is_file()
+            and not (dist_profile / "memories" / "source-memory.txt").exists(),
+            f"rc={dist_install.returncode} out={(dist_install.stdout + dist_install.stderr)[:300]}",
+        )
+        dist_info = run_cli(binary, ["profile", "info", "distdemo"], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "profile.distribution.info",
+            dist_info.returncode == 0 and "Distribution: distdemo" in dist_info.stdout
+            and "Version:      1.0.0" in dist_info.stdout and "DIST_AMBER_KEY" in dist_info.stdout
+            and "Requires:     Hermex >=1.0.0" in dist_info.stdout and "Source:" in dist_info.stdout,
+            (dist_info.stdout + dist_info.stderr)[:280],
+        )
+        # User-owned state and hand-added skills survive an update; config is preserved unless forced.
+        (dist_profile / "memories").mkdir(exist_ok=True)
+        (dist_profile / "memories" / "user-note.txt").write_text("KEEP_USER_MEMORY\n", encoding="utf-8")
+        (dist_profile / "skills" / "user-skill").mkdir(parents=True, exist_ok=True)
+        (dist_profile / "skills" / "user-skill" / "SKILL.md").write_text("KEEP_USER_SKILL\n", encoding="utf-8")
+        (dist_profile / ".env").write_text("DIST_AMBER_KEY=USER_SECRET\n", encoding="utf-8")
+        (dist_profile / "config.yaml").write_text("model:\n  provider: mockcustom\n  default: USER_MODEL_OVERRIDE\n", encoding="utf-8")
+        (dist_src / "distribution.yaml").write_text(
+            "name: distdemo\nversion: 1.1.0\ndescription: Harness distribution updated\nauthor: Harness\n"
+            "hermes_requires: '>=1.0.0'\nenv_requires:\n  - name: DIST_AMBER_KEY\n    description: Harness amber key\n    required: true\n",
+            encoding="utf-8",
+        )
+        (dist_src / "SOUL.md").write_text("DIST_SOUL_V2\n", encoding="utf-8")
+        (dist_src / "config.yaml").write_text("model:\n  provider: mockcustom\n  default: DIST_MODEL_V2\n", encoding="utf-8")
+        (dist_src / "skills" / "dist-skill" / "SKILL.md").write_text("DIST_SKILL_V2\n", encoding="utf-8")
+        dist_update = run_cli(binary, ["profile", "update", "distdemo", "-y"], cli_profile_env, timeout=30)
+        dist_info2 = run_cli(binary, ["profile", "info", "distdemo"], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "profile.distribution.update-preserves-user-data",
+            dist_update.returncode == 0
+            and "DIST_SOUL_V2" in (dist_profile / "SOUL.md").read_text(encoding="utf-8")
+            and "DIST_SKILL_V2" in (dist_profile / "skills" / "dist-skill" / "SKILL.md").read_text(encoding="utf-8")
+            and "USER_MODEL_OVERRIDE" in (dist_profile / "config.yaml").read_text(encoding="utf-8")
+            and "KEEP_USER_MEMORY" in (dist_profile / "memories" / "user-note.txt").read_text(encoding="utf-8")
+            and "KEEP_USER_SKILL" in (dist_profile / "skills" / "user-skill" / "SKILL.md").read_text(encoding="utf-8")
+            and "DIST_AMBER_KEY=USER_SECRET" in (dist_profile / ".env").read_text(encoding="utf-8")
+            and "Version:      1.1.0" in dist_info2.stdout,
+            f"rc={dist_update.returncode} info={(dist_info2.stdout + dist_info2.stderr)[:220]} out={(dist_update.stdout + dist_update.stderr)[:220]}",
+        )
+        dist_force = run_cli(binary, ["profile", "update", "distdemo", "--force-config", "-y"], cli_profile_env, timeout=30)
+        migration_surface.check(
+            "profile.distribution.update-force-config",
+            dist_force.returncode == 0
+            and "DIST_MODEL_V2" in (dist_profile / "config.yaml").read_text(encoding="utf-8")
+            and "KEEP_USER_MEMORY" in (dist_profile / "memories" / "user-note.txt").read_text(encoding="utf-8"),
+            f"rc={dist_force.returncode} out={(dist_force.stdout + dist_force.stderr)[:240]}",
+        )
+        dist_exists = run_cli(binary, ["profile", "install", str(dist_src), "--name", "distdemo", "-y"], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "profile.distribution.refuses-existing-without-force",
+            dist_exists.returncode != 0 and "already exists" in (dist_exists.stdout + dist_exists.stderr),
+            f"rc={dist_exists.returncode} out={(dist_exists.stdout + dist_exists.stderr)[:240]}",
+        )
+
+        # ------------------------------------------------------------ Foreign sessions import + profile identity
+        foreign_root = temp_root / "foreign-sessions"
+        (foreign_root / "claude-project").mkdir(parents=True, exist_ok=True)
+        (foreign_root / "codex-sessions").mkdir(parents=True, exist_ok=True)
+        claude_fixture = foreign_root / "claude-project" / "claude-session.jsonl"
+        claude_fixture.write_text("\n".join(json.dumps(row) for row in [
+            {"type": "summary", "summary": "Claude Harness Fixture"},
+            {"type": "user", "cwd": str(temp_root), "sessionId": "claude-sess-1",
+             "message": {"role": "user", "content": [{"type": "text", "text": "Hello from Claude"}]}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Claude reply"}]}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Read", "input": {}}]}},
+        ]) + "\n", encoding="utf-8")
+        codex_fixture = foreign_root / "codex-sessions" / "rollout-harness.jsonl"
+        codex_fixture.write_text("\n".join(json.dumps(row) for row in [
+            {"type": "session_meta", "payload": {"id": "codex-sess-1", "cwd": str(temp_root)}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hello from Codex"}]}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Codex reply"}]}},
+        ]) + "\n", encoding="utf-8")
+        ident_create = run_cli(binary, ["profile", "create", "identa"], cli_profile_env, timeout=20)
+        ident_home = cli_profile_home / "profiles" / "identa"
+        claude_import = run_cli(binary, ["--profile", "identa", "sessions", "import", str(claude_fixture)], cli_profile_env, timeout=20)
+        codex_import = run_cli(binary, ["--profile", "identa", "sessions", "import", "--from", "codex", str(codex_fixture)], cli_profile_env, timeout=20)
+        imported_ids = {"claude": "", "codex": ""}
+        for key, result in (("claude", claude_import), ("codex", codex_import)):
+            match = re.search(r"Imported .* session as ([^\s]+)", result.stdout)
+            if match:
+                imported_ids[key] = match.group(1)
+        ident_db = ident_home / "state.db"
+        rows = []
+        if ident_db.is_file():
+            conn = None
+            try:
+                conn = sqlite3.connect(str(ident_db))
+                rows = conn.execute("SELECT id, profile, title FROM sessions ORDER BY started_at").fetchall()
+            except Exception:
+                rows = []
+            finally:
+                if conn is not None:
+                    conn.close()
+        claude_list = run_cli(binary, ["--profile", "identa", "sessions", "list"], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "sessions.import.foreign-claude+codex",
+            ident_create.returncode == 0 and claude_import.returncode == 0 and codex_import.returncode == 0
+            and bool(imported_ids["claude"]) and bool(imported_ids["codex"])
+            and len(rows) == 2 and all(row[1] == "identa" for row in rows)
+            and any("Claude Harness Fixture" in (row[2] or "") or "Hello from Claude" in (row[2] or "") for row in rows)
+            and any("Hello from Codex" in (row[2] or "") for row in rows)
+            and imported_ids["claude"] in claude_list.stdout and imported_ids["codex"] in claude_list.stdout,
+            f"rc=({claude_import.returncode},{codex_import.returncode}) ids={imported_ids} rows={rows} out={(claude_import.stdout + claude_import.stderr + codex_import.stdout + codex_import.stderr)[:320]}",
+        )
+        bad_source = run_cli(binary, ["--profile", "identa", "sessions", "import", str(claude_fixture), "--from", "unknown"], cli_profile_env, timeout=20)
+        missing_import = run_cli(binary, ["--profile", "identa", "sessions", "import", str(temp_root / "missing-session.jsonl")], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "sessions.import.errors-visible",
+            bad_source.returncode != 0 and "Unknown foreign session source" in (bad_source.stdout + bad_source.stderr)
+            and missing_import.returncode != 0 and "file not found" in (missing_import.stdout + missing_import.stderr),
+            f"bad={(bad_source.stdout + bad_source.stderr)[:160]} missing={(missing_import.stdout + missing_import.stderr)[:160]}",
+        )
+        ident_rename = run_cli(binary, ["profile", "rename", "identa", "identb"], cli_profile_env, timeout=20)
+        ident_b = cli_profile_home / "profiles" / "identb"
+        ident_b_db = ident_b / "state.db"
+        renamed_rows = []
+        if ident_b_db.is_file():
+            conn = None
+            try:
+                conn = sqlite3.connect(str(ident_b_db))
+                renamed_rows = conn.execute("SELECT id, profile FROM sessions").fetchall()
+            except Exception:
+                renamed_rows = []
+            finally:
+                if conn is not None:
+                    conn.close()
+        previous_yaml = (ident_b / "profile.yaml").read_text(encoding="utf-8") if (ident_b / "profile.yaml").is_file() else ""
+        migration_surface.check(
+            "profile.identity.rename-rekeys-sessions",
+            ident_rename.returncode == 0 and ident_b.is_dir() and len(renamed_rows) == 2
+            and all(row[1] == "identb" for row in renamed_rows)
+            and "identa" in previous_yaml and imported_ids["claude"] in [row[0] for row in renamed_rows],
+            f"rc={ident_rename.returncode} rows={renamed_rows} yaml={previous_yaml[:180]} out={(ident_rename.stdout + ident_rename.stderr)[:220]}",
+        )
+        ident_migrate = run_cli(binary, ["profile", "migrate-identity", "identa", "identb"], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "profile.identity.migrate-identity-retry",
+            ident_migrate.returncode == 0 and "migrated" in (ident_migrate.stdout + ident_migrate.stderr).lower(),
+            (ident_migrate.stdout + ident_migrate.stderr)[:220],
+        )
+        ident_delete = run_cli(binary, ["profile", "delete", "identb", "--yes"], cli_profile_env, timeout=20)
+        ident_purge = run_cli(binary, ["profile", "purge-identity", "identb"], cli_profile_env, timeout=20)
+        ident_purge2 = run_cli(binary, ["profile", "purge-identity", "identb"], cli_profile_env, timeout=20)
+        migration_surface.check(
+            "profile.identity.purge-identity-retry",
+            ident_delete.returncode == 0 and not ident_b.exists()
+            and ident_purge.returncode == 0 and "purged" in (ident_purge.stdout + ident_purge.stderr).lower()
+            and ident_purge2.returncode == 0,
+            f"delete={ident_delete.returncode} purge={ident_purge.returncode} purge2={ident_purge2.returncode} out={(ident_purge.stdout + ident_purge.stderr)[:220]}",
+        )
+
         # ------------------------------------------------------------ Providers / dashboard API
         print("[stage] providers/dashboard", flush=True)
         # Deterministic Codex subscription fixture: even when a custom endpoint is the active
         # provider, openai-codex must stay in /api/model/options with its live account models.
         codex_hits: list[str] = []
+        codex_oauth_hits: list[str] = []
         def codex_responder(path: str, method: str, headers: dict[str, str], body: Any, requests: list[Any]) -> tuple[int, str, bytes]:
             if method == "GET" and path.startswith("/backend-api/codex/models"):
                 codex_hits.append(path)
@@ -868,6 +1158,26 @@ def main() -> int:
                     {"slug": "gpt-5.6-luna", "priority": 2, "visibility": "list"},
                 ]}).encode("utf-8")
                 return 200, "application/json", payload
+            if method == "POST" and path == "/api/accounts/deviceauth/usercode":
+                codex_oauth_hits.append(path)
+                return 200, "application/json", json.dumps({
+                    "device_auth_id": "codex-device-fixture-1",
+                    "user_code": "CODEX-1234",
+                    "interval": "3",
+                }).encode("utf-8")
+            if method == "POST" and path == "/api/accounts/deviceauth/token":
+                codex_oauth_hits.append(path)
+                return 200, "application/json", json.dumps({
+                    "authorization_code": "codex-auth-code-fixture",
+                    "code_verifier": "codex-code-verifier-fixture",
+                }).encode("utf-8")
+            if method == "POST" and path == "/oauth/token":
+                codex_oauth_hits.append(path)
+                return 200, "application/json", json.dumps({
+                    "access_token": "codex-access-new",
+                    "refresh_token": "codex-refresh-new",
+                    "expires_in": 3600,
+                }).encode("utf-8")
             return 404, "application/json", b'{"error":"not found"}'
         codex_provider = MockProvider(responder=codex_responder)
         providers.append(codex_provider)
@@ -923,6 +1233,7 @@ def main() -> int:
                 expected_catalog_models[slug] = wanted
         codex_env = exec_env(user_home, codex_profile, decoy)
         codex_env["HERMEX_CODEX_BASE_URL"] = codex_provider.base_url + "/backend-api/codex"
+        codex_env["HERMEX_CODEX_OAUTH_ISSUER"] = codex_provider.base_url
         codex_dash = start_dashboard(binary, codex_env, temp_root, "codex")
         try:
             codex_base, codex_token = codex_dash["base"], codex_dash["token"]
@@ -969,6 +1280,53 @@ def main() -> int:
                 "providers.all-catalog-models",
                 status == 200 and not model_gaps,
                 {"checked": len(expected_catalog_models), "missing": model_gaps},
+            )
+            # OpenAI Codex device sign-in must start through the provider's own flow, not fall
+            # into the generic "Unknown provider openai-codex" branch. The loopback fixture
+            # implements the real deviceauth + token-exchange contract so the whole sign-in
+            # completes and stores fresh tokens.
+            status, start_body, start_raw = api_request(codex_base, codex_token, "POST", "/api/providers/oauth/openai-codex/start", {})
+            start_session = start_body.get("session_id") if isinstance(start_body, dict) else None
+            provider_surface.check(
+                "providers.codex.oauth-start",
+                status == 200 and isinstance(start_session, str) and bool(start_session)
+                and start_body.get("flow") == "device_code" and start_body.get("user_code") == "CODEX-1234"
+                and "/api/accounts/deviceauth/usercode" in codex_oauth_hits,
+                {"status": status, "body": start_body, "raw": start_raw[:220], "hits": codex_oauth_hits},
+            )
+            approved = False
+            poll_body: Any = None
+            if isinstance(start_session, str):
+                poll_deadline = time.time() + 12
+                while time.time() < poll_deadline:
+                    poll_status, poll_body, _ = api_request(codex_base, codex_token, "GET", f"/api/providers/oauth/openai-codex/poll/{start_session}")
+                    if isinstance(poll_body, dict) and poll_body.get("status") in ("approved", "error"):
+                        approved = poll_body.get("status") == "approved"
+                        break
+                    time.sleep(0.25)
+            auth_after = {}
+            try:
+                auth_after = json.loads((codex_profile / "auth.json").read_text(encoding="utf-8"))
+            except Exception:
+                auth_after = {}
+            stored_tokens = (((auth_after.get("providers") or {}).get("openai-codex") or {}).get("tokens") or {})
+            provider_surface.check(
+                "providers.codex.oauth-signin-completes",
+                approved and stored_tokens.get("access_token") == "codex-access-new"
+                and "/api/accounts/deviceauth/token" in codex_oauth_hits and "/oauth/token" in codex_oauth_hits,
+                {"poll": poll_body, "tokens": stored_tokens, "hits": codex_oauth_hits},
+            )
+            status, post_oauth, _ = api_request(codex_base, codex_token, "GET", "/api/providers/oauth")
+            post_card = next((c for c in (post_oauth.get("providers", []) if isinstance(post_oauth, dict) else []) if c.get("id") == "openai-codex"), {})
+            status_opts, post_options, _ = api_request(codex_base, codex_token, "GET", "/api/model/options?explicit_only=1&refresh=1")
+            post_codex = next((r for r in (post_options.get("providers", []) if isinstance(post_options, dict) else []) if r.get("slug") == "openai-codex"), {})
+            post_models = post_codex.get("models", []) if isinstance(post_codex, dict) else []
+            provider_surface.check(
+                "providers.codex.post-signin-luna-listed",
+                status == 200 and status_opts == 200
+                and (post_card.get("status") or {}).get("logged_in") is True
+                and "gpt-6-luna" in post_models and "gpt-5.6-luna" in post_models,
+                {"card": post_card, "models": post_models, "row": post_codex},
             )
         finally:
             stop_dashboard(codex_dash)
@@ -1415,6 +1773,110 @@ def main() -> int:
                     deploy_tls_surface.check("deploy.tls.gateway-ready", False, tls_log.name)
                 kill_process(tls_proc)
                 tls_log.close()
+
+                # Exact Pargon Deploy path: named provider `deploy`, base URL with /api/v1,
+                # model deepseek-ai/deepseek-v4.1-flash-1214, streaming desktop gateway turn
+                # (no tools attached). This catches empty `"tools":[]` and close_notify bugs.
+                tls_fixture["observed"]["requests"].clear()
+                exact_profile = temp_root / "deploy-exact-profile"
+                exact_profile.mkdir(parents=True)
+                exact_base = f"https://localhost:{tls_port}/api/v1"
+                (exact_profile / ".env").write_text(
+                    "CUSTOM_ENDPOINT_DEPLOY_API_KEY=sk-live-exact-probe\n",
+                    encoding="utf-8",
+                )
+                (exact_profile / "config.yaml").write_text(
+                    f"""model:
+  api_mode: chat_completions
+  base_url: {exact_base}
+  default: deepseek-ai/deepseek-v4.1-flash-1214
+  key_env: CUSTOM_ENDPOINT_DEPLOY_API_KEY
+  provider: deploy
+providers:
+  deploy:
+    api_mode: chat_completions
+    base_url: {exact_base}
+    discover_models: true
+    key_env: CUSTOM_ENDPOINT_DEPLOY_API_KEY
+    model: deepseek-ai/deepseek-v4.1-flash-1214
+    models:
+      deepseek-ai/deepseek-v4.1-flash-1214: {{}}
+    name: Deploy
+""",
+                    encoding="utf-8",
+                )
+                exact_env = exec_env(user_home, exact_profile, decoy)
+                exact_env["HERMEX_PROVIDER_CA_BUNDLE"] = str(tls_fixture["cert"])
+                exact_log_path = temp_root / "deploy-exact-serve.log"
+                exact_proc, exact_log = spawn_logged(
+                    [binary, "serve", "--port", "0", "--json"],
+                    exact_env,
+                    exact_log_path,
+                )
+                track_proc(exact_proc)
+                exact_ready: dict[str, Any] = {}
+                exact_deadline = time.time() + 15
+                while time.time() < exact_deadline and exact_proc.poll() is None:
+                    if exact_log_path.exists():
+                        try:
+                            for line in exact_log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                                line = line.strip()
+                                if line.startswith("{") and "gateway_port" in line:
+                                    exact_ready = json.loads(line)
+                                    break
+                        except Exception:
+                            pass
+                    if exact_ready:
+                        break
+                    time.sleep(0.15)
+                exact_ok = False
+                exact_detail: dict[str, Any] = {"ready": exact_ready}
+                if exact_ready.get("web_port") and exact_ready.get("gateway_port") and exact_ready.get("token"):
+                    exact_base_url = f"http://127.0.0.1:{exact_ready['web_port']}"
+                    ticket_status, ticket_body, ticket_raw = api_request(
+                        exact_base_url, exact_ready["token"], "POST", "/api/remote/ticket"
+                    )
+                    exact_ticket = ticket_body.get("ticket") if isinstance(ticket_body, dict) else None
+                    if ticket_status == 200 and exact_ticket:
+                        exact_probe_env = exact_env.copy()
+                        exact_probe_env["HERMEX_PROBE_PROMPT"] = "Reply with DEPLOY_TLS_OK"
+                        exact_res = subprocess.run(
+                            ["node", str(HARNESS / "gateway_probe.mjs"),
+                             f"ws://127.0.0.1:{exact_ready['gateway_port']}/api/ws",
+                             exact_ticket, "__chat_smoke"],
+                            env=exact_probe_env, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=30,
+                        )
+                        try:
+                            exact_probe = json.loads(exact_res.stdout.strip().splitlines()[-1])
+                        except Exception:
+                            exact_probe = None
+                        exact_smoke = (((exact_probe or {}).get("results", {}).get("__chat_smoke") or {}).get("result", {})) if isinstance(exact_probe, dict) else {}
+                        exact_terminal = (exact_smoke.get("terminal") or {}).get("payload", {}) if isinstance(exact_smoke, dict) else {}
+                        exact_requests = tls_fixture["observed"]["requests"]
+                        exact_body_text = exact_requests[-1] if exact_requests else ""
+                        try:
+                            exact_body = json.loads(exact_body_text) if exact_body_text else {}
+                        except Exception:
+                            exact_body = {}
+                        exact_ok = (
+                            exact_terminal.get("status") == "complete"
+                            and exact_terminal.get("text") == "DEPLOY_TLS_OK"
+                            and exact_body.get("model") == "deepseek-ai/deepseek-v4.1-flash-1214"
+                            and exact_body.get("stream") is True
+                            and "tools" not in exact_body
+                        )
+                        exact_detail = {
+                            "terminal": exact_terminal,
+                            "keys": sorted(exact_body.keys()) if isinstance(exact_body, dict) else [],
+                            "body": exact_body_text[:500],
+                            "probe": (exact_res.stdout + exact_res.stderr)[-220:],
+                        }
+                    else:
+                        exact_detail = {"ticket": ticket_raw[:220], "status": ticket_status}
+                deploy_tls_surface.check("deploy.exact-path.roundtrip", exact_ok, exact_detail)
+                kill_process(exact_proc)
+                exact_log.close()
             finally:
                 try:
                     tls_fixture["server"].shutdown()
@@ -1502,8 +1964,241 @@ def main() -> int:
         update_surface.check("uninstall.gui-summary-json", gui_ok and isinstance(gui_json, (dict, list)), gui_raw[:220])
         dry = run_cli(binary, ["uninstall", "--dry-run"], main_env, timeout=20)
         update_surface.check("uninstall.dry-run", dry.returncode == 0 and "DRY_RUN" in (dry.stdout + dry.stderr), (dry.stdout + dry.stderr)[:220])
-        update_surface.check("install.binary-version", version_res.returncode == 0 and "Hermex v1.1.1" in version_res.stdout, version_res.stdout.strip())
+        update_surface.check("install.binary-version", version_res.returncode == 0 and "Hermex v1.1.2" in version_res.stdout, version_res.stdout.strip())
         update_surface.check("install.installed-layout", (pathlib.Path(binary).parent / "install.ps1").exists() or (REPO / "packaging" / "windows" / "install.ps1").exists(), pathlib.Path(binary).parent)
+
+        if IS_WINDOWS:
+            # ------------------------------------------------------------ Enterprise upgrade + TUI
+            print("[stage] upgrade first-try / rollback / TUI", flush=True)
+            version_match = re.search(r"Hermex v([^\s]+)", version_res.stdout)
+            current_version = version_match.group(1) if version_match else ""
+            if not current_version:
+                update_surface.check("upgrade.fixture-version", False, version_res.stdout[:200])
+            else:
+                old_alias = make_fake_version(current_version, "8")
+                remote_tag = "v" + current_version if "-" in current_version else "v" + current_version + "-rs"
+
+                def make_upgrade_zip(exe_bytes: bytes) -> tuple[bytes, str]:
+                    buf = io.BytesIO()
+                    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+                        archive.writestr("hermex.exe", exe_bytes)
+                    zip_bytes = buf.getvalue()
+                    return zip_bytes, hashlib.sha256(zip_bytes).hexdigest() + "  hermex-windows-x64.zip\n"
+
+                main_bytes = pathlib.Path(binary).read_bytes()
+                old_bytes = patch_binary_version(binary, current_version, old_alias)
+                new_zip, new_sha = make_upgrade_zip(main_bytes)
+                old_zip, old_sha = make_upgrade_zip(old_bytes)
+                fixture = UpgradeFixture(new_zip, new_sha, remote_tag)
+                upgrade_home = temp_root / "upgrade-profile"
+                upgrade_home.mkdir(parents=True, exist_ok=True)
+                base_upgrade_env = exec_env(user_home, upgrade_home, decoy)
+                base_upgrade_env["NO_COLOR"] = "1"
+                base_upgrade_env["HERMEX_UPDATE_API_URL"] = fixture.base_url + "/releases/latest"
+                base_upgrade_env["HERMEX_UPDATE_DOWNLOAD_BASE"] = fixture.base_url
+                try:
+                    def make_old_target(label: str) -> pathlib.Path:
+                        target = temp_root / f"upgrade-{label}" / "hermex.exe"
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(old_bytes)
+                        return target
+
+                    # 1) First-try upgrade: one invocation swaps, verifies and logs old -> new.
+                    target1 = make_old_target("first-try")
+                    env1 = base_upgrade_env.copy()
+                    env1["HERMEX_UPDATE_TARGET"] = str(target1)
+                    res1 = run_cli(binary, ["upgrade", "--yes", "--no-gateway-restart"], env1, timeout=90, stdin="")
+                    out1 = res1.stdout + res1.stderr
+                    prev1 = pathlib.Path(str(target1) + ".prev")
+                    log1 = upgrade_home / "logs" / "update.log"
+                    log_entry = {}
+                    if log1.is_file():
+                        for line in log1.read_text(encoding="utf-8", errors="replace").splitlines():
+                            try:
+                                candidate = json.loads(line)
+                                if isinstance(candidate, dict) and "previous_version" in candidate:
+                                    log_entry = candidate
+                            except Exception:
+                                pass
+                    update_surface.check(
+                        "upgrade.first-try.single-invocation",
+                        res1.returncode == 0 and target1.read_bytes() == main_bytes
+                        and prev1.is_file() and prev1.read_bytes() == old_bytes
+                        and "Self-verified" in out1 and old_alias in out1
+                        and current_version in out1 and "already up to date" not in out1
+                        and "█" not in out1,  # captured/non-TTY run must use plain fallback
+                        f"rc={res1.returncode} out={out1[:700]}",
+                    )
+                    update_surface.check(
+                        "upgrade.first-try.self-verified-and-logged",
+                        log_entry.get("previous_version") == old_alias
+                        and log_entry.get("version") == current_version
+                        and log_entry.get("verified") is True
+                        and log_entry.get("signed") in (True, False),
+                        {"log": log_entry, "log_exists": log1.is_file()},
+                    )
+
+                    # 2) Locked-binary case: a live process is running the target executable.
+                    lock_home = temp_root / "upgrade-lock-home"
+                    lock_home.mkdir(parents=True, exist_ok=True)
+                    target2 = make_old_target("locked")
+                    lock_env = exec_env(user_home, lock_home, decoy)
+                    lock_log_path = temp_root / "upgrade-lock-serve.log"
+                    lock_proc, lock_log = spawn_logged(
+                        [str(target2), "serve", "--port", "0", "--json"],
+                        lock_env,
+                        lock_log_path,
+                    )
+                    track_proc(lock_proc)
+                    lock_ready = False
+                    lock_deadline = time.time() + 12
+                    while time.time() < lock_deadline and lock_proc.poll() is None:
+                        if lock_log_path.exists() and "gateway_port" in lock_log_path.read_text(encoding="utf-8", errors="replace"):
+                            lock_ready = True
+                            break
+                        time.sleep(0.15)
+                    env2 = base_upgrade_env.copy()
+                    env2["HERMEX_UPDATE_TARGET"] = str(target2)
+                    res2 = run_cli(binary, ["upgrade", "--yes", "--no-gateway-restart"], env2, timeout=90, stdin="")
+                    kill_process(lock_proc)
+                    lock_log.close()
+                    out2 = res2.stdout + res2.stderr
+                    prev2 = pathlib.Path(str(target2) + ".prev")
+                    update_surface.check(
+                        "upgrade.locked-binary.first-try",
+                        lock_ready and res2.returncode == 0 and target2.read_bytes() == main_bytes
+                        and prev2.is_file() and prev2.read_bytes() == old_bytes
+                        and "Self-verified" in out2 and "could not move" not in out2,
+                        f"lock_ready={lock_ready} rc={res2.returncode} out={out2[:700]}",
+                    )
+
+                    # 3) Corrupt download: SHA-256 mismatch must leave target untouched.
+                    target3 = make_old_target("corrupt-download")
+                    fixture.corrupt = True
+                    env3 = base_upgrade_env.copy()
+                    env3["HERMEX_UPDATE_TARGET"] = str(target3)
+                    res3 = run_cli(binary, ["upgrade", "--yes", "--no-gateway-restart"], env3, timeout=90, stdin="")
+                    fixture.corrupt = False
+                    out3 = res3.stdout + res3.stderr
+                    update_surface.check(
+                        "upgrade.corrupt-download.rollback",
+                        res3.returncode != 0 and target3.read_bytes() == old_bytes
+                        and not pathlib.Path(str(target3) + ".prev").exists()
+                        and "SHA-256 mismatch" in out3,
+                        f"rc={res3.returncode} out={out3[:700]}",
+                    )
+
+                    # 4) Valid archive but wrong staged binary version: fail before swap, unchanged.
+                    fixture.zip_bytes, fixture.sha_text = old_zip, old_sha
+                    target4 = make_old_target("staged-mismatch")
+                    env4 = base_upgrade_env.copy()
+                    env4["HERMEX_UPDATE_TARGET"] = str(target4)
+                    res4 = run_cli(binary, ["upgrade", "--yes", "--no-gateway-restart"], env4, timeout=90, stdin="")
+                    out4 = res4.stdout + res4.stderr
+                    update_surface.check(
+                        "upgrade.staged-version-mismatch.no-swap",
+                        res4.returncode != 0 and target4.read_bytes() == old_bytes
+                        and not pathlib.Path(str(target4) + ".prev").exists()
+                        and ("staged binary reports" in out4 or "nothing was swapped" in out4),
+                        f"rc={res4.returncode} out={out4[:700]}",
+                    )
+
+                    # 5) Already latest: no-op before any archive download.
+                    fixture.zip_bytes, fixture.sha_text = new_zip, new_sha
+                    target5 = temp_root / "upgrade-latest" / "hermex.exe"
+                    target5.parent.mkdir(parents=True, exist_ok=True)
+                    target5.write_bytes(main_bytes)
+                    before_zip_requests = fixture.zip_requests
+                    env5 = base_upgrade_env.copy()
+                    env5["HERMEX_UPDATE_TARGET"] = str(target5)
+                    res5 = run_cli(binary, ["upgrade", "--yes", "--no-gateway-restart"], env5, timeout=60, stdin="")
+                    out5 = res5.stdout + res5.stderr
+                    update_surface.check(
+                        "upgrade.already-latest.noop",
+                        res5.returncode == 0 and target5.read_bytes() == main_bytes
+                        and fixture.zip_requests == before_zip_requests
+                        and "already up to date" in out5,
+                        f"rc={res5.returncode} zips={fixture.zip_requests}/{before_zip_requests} out={out5[:500]}",
+                    )
+
+                    # 6) Forced TUI render (non-TTY evidence) with progress bars + success screen.
+                    target6 = make_old_target("tui")
+                    env6 = base_upgrade_env.copy()
+                    env6["HERMEX_UPDATE_TARGET"] = str(target6)
+                    env6["HERMEX_FORCE_TUI"] = "1"
+                    res6 = run_cli(binary, ["upgrade", "--yes", "--no-gateway-restart"], env6, timeout=90, stdin="")
+                    out6 = res6.stdout + res6.stderr
+                    evidence_path = None
+                    if args.json_out:
+                        evidence_path = pathlib.Path(args.json_out).resolve().parent / "upgrade-tui-evidence.txt"
+                        try:
+                            evidence_path.parent.mkdir(parents=True, exist_ok=True)
+                            evidence_path.write_text(out6, encoding="utf-8")
+                        except Exception:
+                            evidence_path = None
+                    update_surface.check(
+                        "upgrade.tui.frame",
+                        res6.returncode == 0 and "HERMEX" in out6 and "Hermex Updater" in out6
+                        and "Hermex upgraded" in out6 and "█" in out6 and "[ok]" not in out6,
+                        f"rc={res6.returncode} evidence={evidence_path} out={out6[-900:]}",
+                    )
+
+                    # 7) Installer TUI evidence + plain fallback in isolated LOCALAPPDATA/USERPROFILE.
+                    installer_script = REPO / "packaging" / "windows" / "install.ps1"
+                    def run_installer_tui(label: str, force_tui: bool) -> tuple[subprocess.CompletedProcess[str], dict[str, str], pathlib.Path]:
+                        local = temp_root / f"install-{label}-localappdata"
+                        home = temp_root / f"install-{label}-home"
+                        roaming = temp_root / f"install-{label}-appdata"
+                        itmp = temp_root / f"install-{label}-tmp"
+                        for directory in (local, home, roaming, itmp):
+                            directory.mkdir(parents=True, exist_ok=True)
+                        ienv = os.environ.copy()
+                        ienv.update({
+                            "LOCALAPPDATA": str(local),
+                            "USERPROFILE": str(home),
+                            "HOME": str(home),
+                            "APPDATA": str(roaming),
+                            "TEMP": str(itmp),
+                            "TMP": str(itmp),
+                            "HERMEX_HOME": str(home / ".hermex"),
+                            "HERMEX_NO_TUI": "" if force_tui else "1",
+                            "HERMEX_FORCE_TUI": "1" if force_tui else "0",
+                            "NO_COLOR": "1",
+                        })
+                        proc = subprocess.run(
+                            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(installer_script),
+                             "-Source", binary, "-NoPath", "-NoShortcuts"],
+                            env=ienv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                        )
+                        return proc, ienv, local / "Programs" / "Hermex" / "hermex.exe"
+
+                    inst_proc, _, inst_exe = run_installer_tui("tui", True)
+                    inst_out = inst_proc.stdout + inst_proc.stderr
+                    inst_evidence = None
+                    if args.json_out:
+                        inst_evidence = pathlib.Path(args.json_out).resolve().parent / "installer-tui-evidence.txt"
+                        try:
+                            inst_evidence.write_text(inst_out, encoding="utf-8")
+                        except Exception:
+                            inst_evidence = None
+                    update_surface.check(
+                        "installer.tui.frame",
+                        inst_proc.returncode == 0 and inst_exe.is_file()
+                        and "HERMEX" in inst_out and "Installer" in inst_out and "[ok]" in inst_out
+                        and "Self-verified" in inst_out and "Hermex is installed" in inst_out
+                        and "[" in inst_out and "#" in inst_out,
+                        f"rc={inst_proc.returncode} evidence={inst_evidence} exe={inst_exe.is_file()} out={inst_out[-1000:]}",
+                    )
+                    plain_proc, _, plain_exe = run_installer_tui("plain", False)
+                    plain_out = plain_proc.stdout + plain_proc.stderr
+                    update_surface.check(
+                        "installer.tui.plain-fallback",
+                        plain_proc.returncode == 0 and plain_exe.is_file()
+                        and "=== HERMEX" not in plain_out and "Hermex is installed" in plain_out,
+                        f"rc={plain_proc.returncode} out={plain_out[-500:]}",
+                    )
+                finally:
+                    fixture.close()
 
         # ------------------------------------------------------------ Desktop UI (single hidden CDP instance)
         print("[stage] desktop UI", flush=True)

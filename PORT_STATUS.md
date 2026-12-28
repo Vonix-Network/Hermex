@@ -36,9 +36,11 @@ Source: `parity/inventory/index.json` (inline obligations run `v1.1.0-inline-obl
 | HTTP routes | 480 |
 | environment variables | 586 |
 
-CLI family coverage: **27 of 65** upstream subcommand families have a Rust front-door command
-(`parity/CLI-COVERAGE.md`). The 18-case recorded v1.1.0 CLI corpus replays **18/18**
-(`parity/cli-parity.json`). Counts bound the work; they are not a completion percentage.
+CLI family coverage: **64 of 64** upstream `subcommands/` families are wired in the Rust
+front door (`src/cli/families.rs`; the older generated `parity/CLI-COVERAGE.md` is historical), plus
+the parser-registered extras and port-owned commands. The 18-case recorded v1.1.0 CLI corpus
+replays **18/18** (`parity/cli-parity.json`). Counts bound the work; they are not a completion
+percentage.
 
 ## Candidate state
 
@@ -155,9 +157,9 @@ owner-side proofs:
 - Live third-party OAuth accounts (Qwen/MiniMax/xAI/Anthropic/Claude Code/other Codex account)
   remain owner-account-only; OpenAI Codex is connected and exercised live.
 - L14-05 Container image runtime verification (D11) — no container runtime on the build host.
-- Profile subcommands not yet ported (non-owner): distribution `install`/`update`/`info`,
-  identity `purge-identity`/`migrate-identity` retries, and foreign-session
-  `sessions import` (`docs/MIGRATION-TO-HERMEX.md`).
+- Profile/session parity non-owner gaps are closed: distribution `install`/`update`/`info`,
+  identity `purge-identity`/`migrate-identity` retries, and foreign-session `sessions import`
+  (Claude Code/Codex CLI) live-verified by the harness.
 - L19/D24/D28/D29 desktop lane — Tauri ships the pinned upstream v1.1.1 renderer (Hermex overlay
   applied); a visual Electron-oracle pixel diff remains an owner-approved follow-up.
 - GPUI desktop is experimental on `feat/gpui-native-gui` and does not replace Tauri.

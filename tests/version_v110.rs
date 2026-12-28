@@ -6,7 +6,7 @@ use hermes_agent_rs::provider::catalog;
 use std::fs;
 use std::path::PathBuf;
 
-const VERSION: &str = "1.1.1";
+const VERSION: &str = "1.1.2";
 
 fn read_repo_file(relative: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);

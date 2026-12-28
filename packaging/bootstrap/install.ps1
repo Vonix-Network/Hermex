@@ -18,7 +18,7 @@ script from Vonix-Network/Hermex main), or run this file directly:
   # opt-in flags (a piped script takes no arguments - set env vars instead):
   $env:HERMEX_INSTALL_TRAY = "1"; irm https://hermex.vonix.network/installer | iex
   $env:HERMEX_INSTALL_AUTOSTART = "1"; irm https://hermex.vonix.network/installer | iex
-  $env:HERMEX_INSTALL_VERSION = "v1.1.1-rs"; irm https://hermex.vonix.network/installer | iex
+  $env:HERMEX_INSTALL_VERSION = "v1.1.2-rs"; irm https://hermex.vonix.network/installer | iex
 
   # or call it as a script block to pass real parameters:
   & ([scriptblock]::Create((irm https://hermex.vonix.network/installer))) -Tray
@@ -41,6 +41,93 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+
+# Branded console UI with a live step list and progress bars. Interactive terminals get the
+# redrawn TUI; redirected/CI/NO_COLOR/piped runs fall back to plain output.
+$script:HermexTui = @{ Enabled = $false; Console = $false; Title = ""; Subtitle = ""; Steps = @() }
+function Initialize-HermexTui {
+    param([string]$Title, [string]$Subtitle, [string[]]$StepLabels)
+    $redirected = $true
+    try { $redirected = [Console]::IsOutputRedirected } catch {}
+    $force = ($env:HERMEX_FORCE_TUI -eq "1")
+    $enabled = (-not $env:HERMEX_NO_TUI) -and ($force -or ((-not $redirected) -and -not $env:CI))
+    $steps = @()
+    foreach ($label in $StepLabels) { $steps += @{ Label = $label; State = "pending"; Detail = "" } }
+    $script:HermexTui = @{ Enabled = $enabled; Console = (-not $redirected); Title = $Title; Subtitle = $Subtitle; Steps = $steps }
+}
+function Write-HermexTuiLine {
+    param([string]$Text, [string]$Color = "Gray")
+    if (-not $script:HermexTui.Enabled) { return }
+    if ($script:HermexTui.Console) { Write-Host $Text -ForegroundColor $Color } else { Write-Output $Text }
+}
+function Show-HermexTui {
+    if (-not $script:HermexTui.Enabled) { return }
+    if ($script:HermexTui.Console) {
+        try { [Console]::Clear() } catch {}
+        try { [Console]::SetCursorPosition(0, 0) } catch {}
+        Write-HermexTuiLine ("  +" + ("-" * 60) + "+") "DarkCyan"
+        Write-HermexTuiLine ("  |  HERMEX  " + $script:HermexTui.Title.PadRight(49) + "|") "Cyan"
+        Write-HermexTuiLine ("  |  " + $script:HermexTui.Subtitle.PadRight(56) + "|") "DarkGray"
+        Write-HermexTuiLine ("  +" + ("-" * 60) + "+") "DarkCyan"
+        Write-HermexTuiLine ""
+    } else {
+        Write-Output ""
+        Write-Output ("=== HERMEX  " + $script:HermexTui.Title + " ===")
+        Write-Output ("  " + $script:HermexTui.Subtitle)
+    }
+    $index = 0
+    foreach ($step in $script:HermexTui.Steps) {
+        $index++
+        $marker = "[ ]"; $color = "DarkGray"
+        switch ($step.State) {
+            "active" { $marker = "[>]"; $color = "Yellow" }
+            "done" { $marker = "[ok]"; $color = "Green" }
+            "failed" { $marker = "[!!]"; $color = "Red" }
+        }
+        Write-HermexTuiLine ("  {0} {1:D2}. {2}" -f $marker, $index, $step.Label) $color
+        if ($step.Detail) { Write-HermexTuiLine ("         " + $step.Detail) "DarkGray" }
+    }
+    if ($script:HermexTui.Console) {
+        Write-HermexTuiLine ""
+        Write-HermexTuiLine "  Keyboard: Ctrl+C cancels before install; Enter closes the final screen." "DarkGray"
+    }
+}
+function Update-HermexTui {
+    param([int]$Index, [string]$State, [string]$Detail = "")
+    if (-not $script:HermexTui.Enabled) { return }
+    if ($Index -ge 0 -and $Index -lt $script:HermexTui.Steps.Count) {
+        $script:HermexTui.Steps[$Index].State = $State
+        if ($PSBoundParameters.ContainsKey("Detail")) { $script:HermexTui.Steps[$Index].Detail = $Detail }
+    }
+    Show-HermexTui
+}
+function Show-HermexTuiProgress {
+    param([int]$Index, [int]$Percent, [string]$Detail = "")
+    if (-not $script:HermexTui.Enabled) { return }
+    $p = [Math]::Max(0, [Math]::Min(100, $Percent))
+    $filled = [int][Math]::Round($p * 24 / 100)
+    $bar = ("[" + ("#" * $filled) + ("-" * (24 - $filled)) + "] {0,3}%" -f $p)
+    $d = if ($Detail) { "$bar  $Detail" } else { $bar }
+    Update-HermexTui -Index $Index -State "active" -Detail $d
+}
+function Complete-HermexTui {
+    param([bool]$Success, [string]$Message, [string]$NextSteps = "")
+    if (-not $script:HermexTui.Enabled) { return }
+    Show-HermexTui
+    $prefix = if ($Success) { "[ok]" } else { "[!!]" }
+    $color = if ($Success) { "Green" } else { "Red" }
+    Write-Host ""
+    if ($script:HermexTui.Console) { Write-Host ("  $prefix $Message") -ForegroundColor $color } else { Write-Output ("$prefix $Message") }
+    if ($NextSteps) {
+        if ($script:HermexTui.Console) { Write-Host $NextSteps } else { Write-Output $NextSteps }
+    }
+    if ($script:HermexTui.Console) {
+        Write-Host ""
+        Write-Host "  Press Enter to close." -ForegroundColor DarkGray
+        try { [void][Console]::ReadLine() } catch {}
+    }
+}
+
 $Repo = "Vonix-Network/Hermex"
 $Ua = "hermex-installer/1.0"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -79,6 +166,13 @@ function Test-HermexSha256([string]$File, [string]$ShaFile, [string]$Name) {
     Write-Host "  sha256 ok   $Name"
 }
 
+Initialize-HermexTui -Title "Installer" -Subtitle "Hermex for Windows | official one-command installer" -StepLabels @(
+    "Resolve release",
+    "Download archive",
+    "Verify checksum and signature",
+    "Unpack and install Hermex",
+    "Self-verify installation"
+)
 $base = if ($Version -eq "latest") {
     "https://github.com/$Repo/releases/latest/download"
 } else {
@@ -93,12 +187,38 @@ $stage = Join-Path $env:TEMP ("hermex-install-" + [Guid]::NewGuid().ToString("N"
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 try {
+    Update-HermexTui -Index 0 -State "active" -Detail "Release: $Version | repository: $Repo"
+    Update-HermexTui -Index 0 -State "done" -Detail ("Download base: " + $base)
     Write-Host "Downloading Hermex ($Version) from $Repo ..."
+    Update-HermexTui -Index 1 -State "active" -Detail "Fetching $kitZip.sha256"
+    Show-HermexTuiProgress -Index 1 -Percent 15 -Detail "downloading checksum sidecar"
     Get-HermexFile "$base/$kitZip.sha256" (Join-Path $stage "$kitZip.sha256")
+    Show-HermexTuiProgress -Index 1 -Percent 50 -Detail "downloading $kitZip"
     Get-HermexFile "$base/$kitZip" (Join-Path $stage $kitZip)
+    Show-HermexTuiProgress -Index 1 -Percent 100 -Detail "archive downloaded"
+    Update-HermexTui -Index 1 -State "done" -Detail ("Downloaded " + $kitZip)
+    Update-HermexTui -Index 2 -State "active" -Detail "Checking SHA-256 against published sidecar"
     Test-HermexSha256 (Join-Path $stage $kitZip) (Join-Path $stage "$kitZip.sha256") $kitZip
+    Update-HermexTui -Index 2 -State "active" -Detail "Checking Authenticode signature when present"
     $kitDir = Join-Path $stage "hermex-windows-x64"
     Expand-Archive -LiteralPath (Join-Path $stage $kitZip) -DestinationPath $kitDir -Force
+    $kitExe = Get-ChildItem -LiteralPath $kitDir -Recurse -Filter "hermex.exe" -File | Select-Object -First 1
+    if ($kitExe) {
+        $kitSig = Get-AuthenticodeSignature -LiteralPath $kitExe.FullName
+        $kitSigStatus = [string]$kitSig.Status
+        if ($kitSigStatus -ne "Valid" -and $kitSigStatus -ne "NotSigned") {
+            throw "Authenticode signature verification failed for hermex.exe ($kitSigStatus). Nothing was installed."
+        }
+        if ($kitSigStatus -eq "Valid") {
+            Update-HermexTui -Index 2 -State "done" -Detail ("SHA-256 + signature valid (" + $kitSig.SignerCertificate.Subject + ")")
+        } else {
+            Update-HermexTui -Index 2 -State "done" -Detail "SHA-256 verified; binary is unsigned (checksum matched)"
+            Write-Warning "hermex.exe is not Authenticode-signed ($kitSigStatus); SHA-256 matched the published sidecar. See docs/CODE-SIGNING.md."
+        }
+    } else {
+        Update-HermexTui -Index 2 -State "done" -Detail "SHA-256 verified"
+    }
+    Update-HermexTui -Index 3 -State "active" -Detail "Extracting kit"
 
     $kitInstaller = Get-ChildItem -LiteralPath $kitDir -Recurse -Filter "install.ps1" -File | Select-Object -First 1
     if (-not $kitInstaller) { throw "install.ps1 was not found in $kitZip. Nothing was installed." }
@@ -120,6 +240,7 @@ try {
         Copy-Item -LiteralPath $desktopExe.FullName -Destination (Join-Path $kitInstaller.DirectoryName "hermex-desktop.exe") -Force
     }
 
+    Update-HermexTui -Index 3 -State "active" -Detail "Running bundled installer"
     Write-Host "Installing Hermex ..."
     # Run the bundled installer in memory. Stock Windows execution policy (Restricted)
     # blocks invoking a .ps1 file from disk ("UnauthorizedAccess"), while in-memory
@@ -142,12 +263,27 @@ try {
     } else {
         $installerText = $rootAssignment + $installerText
     }
-    & ([scriptblock]::Create($installerText)) -Autostart:$Autostart -Tray:$Tray
+    $outerTui = $script:HermexTui.Enabled
+    $previousNoTui = $env:HERMEX_NO_TUI
+    if ($outerTui) { $env:HERMEX_NO_TUI = "1" }
+    try {
+        & ([scriptblock]::Create($installerText)) -Autostart:$Autostart -Tray:$Tray
+    } finally {
+        if ($outerTui) {
+            if ($null -eq $previousNoTui) {
+                Remove-Item Env:HERMEX_NO_TUI -ErrorAction SilentlyContinue
+            } else {
+                $env:HERMEX_NO_TUI = $previousNoTui
+            }
+        }
+    }
 
     $installedExe = Join-Path $env:LOCALAPPDATA "Programs\Hermex\hermex.exe"
     if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
         throw "The Hermex installer finished but $installedExe was not found. Nothing was installed."
     }
+    Update-HermexTui -Index 3 -State "done" -Detail ("Installed " + $installedExe)
+    Update-HermexTui -Index 4 -State "active" -Detail "Checking installed binary --version"
     # The release installer writes the user PATH registry value directly (keeping
     # REG_EXPAND_SZ); broadcast WM_SETTINGCHANGE so a fresh Start-menu terminal picks
     # up the PATH entry without a sign-out. Also clear MOTW if a browser-downloaded
@@ -175,11 +311,23 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wPa
     } catch {
         Write-Warning "Could not read the Authenticode signature of ${installedExe}: $($_.Exception.Message)"
     }
+    $installedVersion = (& $installedExe --version 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $installedVersion -notmatch 'Hermex v') {
+        throw "Self-verification failed: installed hermex.exe --version did not report a Hermex version: $installedVersion"
+    }
+    Update-HermexTui -Index 4 -State "done" -Detail ("Verified: " + (($installedVersion -split "`r?`n")[0]))
+    Write-Host "Self-verified: $installedVersion"
     Write-Host ""
     Write-Host "Hermex is installed."
     Write-Host "  Open 'Hermex' from the Start Menu, or run:  hermex --version"
     Write-Host "  Install dir: $env:LOCALAPPDATA\Programs\Hermex"
     Write-Host "  Profile:     $env:USERPROFILE\.hermex   (your existing .hermes is untouched)"
+    Complete-HermexTui $true "Hermex is installed" ("Next steps:`n  - Open 'Hermex' from the Start Menu, or run: hermex --version`n  - Install dir: " + (Join-Path $env:LOCALAPPDATA "Programs\Hermex") + "`n  - Profile: " + (Join-Path $env:USERPROFILE ".hermex") + " (your existing .hermes is untouched)")
+} catch {
+    if ($script:HermexTui.Enabled) {
+        try { Complete-HermexTui $false $_.Exception.Message "Nothing was installed. Review the error and rerun the official installer." } catch {}
+    }
+    throw
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 }

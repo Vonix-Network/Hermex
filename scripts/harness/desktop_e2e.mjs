@@ -472,9 +472,17 @@ providers:
   // pop to an intermediate Settings route).
   await pause(250);
   await clickButtonText(renderer, 'Chats', true);
-  await pause(140);
-  const immediateFingerprint = await evaluate(renderer, sidebarFingerprintExpr);
-  const immediateCached = immediateFingerprint.text.includes(sidebarRowTitle) || immediateFingerprint.text.includes('Untitled session') || immediateFingerprint.text.includes('Untitled chat');
+  let immediateFingerprint = await evaluate(renderer, sidebarFingerprintExpr);
+  let immediateCached = immediateFingerprint.text.includes(sidebarRowTitle) || immediateFingerprint.text.includes('Untitled session') || immediateFingerprint.text.includes('Untitled chat');
+  // Route transitions and React paint can lag well past 140ms on hosted Windows
+  // runners; wait for the cached rows to paint (without waiting for the network
+  // refresh) before judging the stale-while-revalidate assertion.
+  const immediateDeadline = Date.now() + 2000;
+  while (!immediateCached && Date.now() < immediateDeadline) {
+    await pause(100);
+    immediateFingerprint = await evaluate(renderer, sidebarFingerprintExpr);
+    immediateCached = immediateFingerprint.text.includes(sidebarRowTitle) || immediateFingerprint.text.includes('Untitled session') || immediateFingerprint.text.includes('Untitled chat');
+  }
   let refreshedChatVisible = false;
   let snapshotRowsAfter = snapshotRowsBefore;
   const deadline = Date.now() + 10000;

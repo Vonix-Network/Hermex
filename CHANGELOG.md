@@ -24,7 +24,9 @@
   `deploy` while `/api/model/options?explicit_only=1&refresh=1` listed `openai-codex` with
   `["gpt-6-luna","gpt-5.6-luna"]` and `models_error:null`; `chat` with `gpt-5.6-luna` returned
   `CODEX_LIVE_OK` (exit 0); `/api/providers/oauth` listed all seven provider cards with Codex
-  `logged_in:true`. Audit of `d957da5..HEAD` (this morning to now) found no files or provider
+  `logged_in:true`. The desktop sidebar cached-row assertion now waits briefly for React paint
+  on hosted Windows runners instead of assuming a fixed 140ms route transition. Audit of
+  `d957da5..HEAD` (this morning to now) found no files or provider
   implementations deleted: only `1455c86` changed billing/cloud to Hermex Router placeholders,
   removed dead `secrets list` compatibility usage/aliases while keeping Bitwarden/1Password
   secrets commands, repointed official doc links to the Hermex repository, and updated

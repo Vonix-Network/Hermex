@@ -300,6 +300,14 @@ Google Cloud OAuth client and must not reuse Nous Research's client credentials.
 is an independent Zeryn Agents project and is not affiliated with or endorsed by Nous
 Research.
 
+**Google OAuth / fork credentials.** Hermex ships no Google Cloud OAuth client ID or
+secret and does not reuse Nous Research's registered Google client (including the
+upstream Google AI Ultra plugin's Nous Portal client handoff). Gemini access uses your
+own `GOOGLE_API_KEY` / `GEMINI_API_KEY` or your own Vertex service-account JSON/ADC. Any
+Google OAuth integration you enable requires your own Google Cloud OAuth client created
+in the Google Cloud Console and configured in your profile; the MIT license does not
+grant permission to reuse Nous Research's credentials.
+
 ---
 
 <p align="center">

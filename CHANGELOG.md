@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **OAuth fork-credential audit**: confirmed Hermex source, git history, binaries, and the
+  v1.1.2-rs release assets contain no Google Cloud OAuth client ID/secret, Google OAuth token
+  endpoint, or upstream Google AI Ultra / Nous Portal client handoff. Updated `README.md` and
+  `docs/MIGRATION-TO-HERMEX.md` to record that Gemini uses the user's API key or Vertex
+  credentials and that any Google OAuth integration requires the user's own Google Cloud OAuth
+  client; Codex and xAI OAuth retain those providers' public CLI client IDs (not Nous Research
+  credentials).
+
 ## v1.1.2-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 
 - **1.1.2 stable review — Deploy 400 root cause, Codex sign-in 400, remaining profile/session parity, enterprise upgrade and installer TUI**:

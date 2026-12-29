@@ -102,6 +102,13 @@ Re-establish credentials through official flows inside the new Hermex profile:
 - Provider sign-in/OAuth and API-key entry through `hermex auth add <provider>`, `hermex auth
   status`, `hermex auth list`, `hermex logout`, the dashboard, or Desktop provider setup; verify
   each required provider with a real test turn in the pilot.
+- **Google OAuth requires your own client:** Hermex does not ship or reuse Nous Research's
+  Google Cloud OAuth client. Gemini works with your own `GOOGLE_API_KEY` / `GEMINI_API_KEY` or
+  Vertex service-account/ADC credentials (`GOOGLE_APPLICATION_CREDENTIALS` /
+  `VERTEX_CREDENTIALS_PATH`). If you enable a Google OAuth integration (such as Google
+  Workspace, Gmail, or Calendar), create your own Google Cloud OAuth client in the Google Cloud
+  Console and configure it in the Hermex profile; never copy Hermes `google_client_secret.json`,
+  `google_token.json`, `google_oauth.json`, or `google_oauth_pending.json`.
 - For external secret managers, configure the source reference in Hermex, verify with
   `hermex secrets list`, and use `hermex vault` for the local encrypted autofill store.
 - Recreate only non-secret routing settings (`model`, provider URL, feature flags) with supported

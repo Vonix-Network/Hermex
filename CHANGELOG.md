@@ -103,12 +103,21 @@
     - Plain/TUI `hermex upgrade` output prints one progress sequence plus the archive SHA-256
       receipt (the old duplicate summary block is gone) and keeps the explicit `Self-verified`
       line in the self-check step result.
+    - Windows release metadata is decoded from PowerShell stdout as UTF-8: real GitHub release
+      notes with non-OEM Unicode (em dashes/arrows) were turned into control bytes such as
+      `0x1A` by PowerShell 5.1 output encoding and broke JSON parsing on the first real
+      `hermex upgrade`. The metadata script now forces UTF-8 console output, and the harness
+      upgrade fixture release body includes em-dash/arrow characters to catch regressions.
     - Verification after these fixes: local full `agent_e2e.py --cdp-port 9223` against the
-      rebuilt Tauri desktop binary passed **13/13 surfaces / 252 checks with 0 failed** (3
-      external-only owner-account/Azure-signing/WhatsApp notes); `update.install` 15/15
-      including all six upgrade/rollback/no-op/TUI checks plus both installer TUI checks;
-      `--skip-desktop` earlier passed 12/12 surfaces / 201 checks; targeted Rust tests passed;
-      the pinned Windows installer previous-release install passed locally.
+      rebuilt Tauri desktop binary (final source state) passed **13/13 surfaces / 252 checks
+      with 0 failed** (3 external-only owner-account/Azure-signing/WhatsApp notes);
+      `update.install` 15/15 including all six upgrade/rollback/no-op/TUI checks plus both
+      installer TUI checks; `--skip-desktop` earlier passed 12/12 surfaces / 201 checks;
+      targeted Rust tests passed; the pinned Windows installer previous-release install passed
+      locally. The real GitHub release path (`v8.8.8` temp target -> `v1.1.2-rs` via the
+      published release with Unicode release notes) completed metadata query, download,
+      SHA-256/sidecar match, staged version check, atomic swap, rollback copy, and
+      `Self-verified` status check in one invocation.
 - **CLI profile lifecycle parity + main-CI failure fixes**:
   `hermex profile` now exposes the previously advertised lifecycle actions: `show [profile]`,
   `delete <profile> -y`, `export <profile> [-o output]`, `import <archive> [--name NAME]`,

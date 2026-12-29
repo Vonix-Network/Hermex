@@ -406,6 +406,11 @@ class UpgradeFixture:
                     base = f"http://127.0.0.1:{outer.port}"
                     payload = json.dumps({
                         "tag_name": outer.tag,
+                        # Real GitHub release notes contain Unicode (em dashes, arrows). Windows
+                        # PowerShell 5.1 redirects pipeline output through the OEM code page, which
+                        # turned these into control bytes (e.g. 0x1A) and broke JSON parsing until
+                        # the metadata script forced UTF-8 output.
+                        "body": "Hermex — release notes with em dash → arrow",
                         "assets": [
                             {"name": "hermex-windows-x64.zip", "browser_download_url": f"{base}/hermex-windows-x64.zip"},
                             {"name": "hermex-windows-x64.zip.sha256", "browser_download_url": f"{base}/hermex-windows-x64.zip.sha256"},

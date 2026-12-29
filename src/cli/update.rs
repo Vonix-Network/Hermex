@@ -442,6 +442,7 @@ fn windows_self_update(
     let metadata_script = r#"
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
 $last=$null
 for($i=1;$i -le 3;$i++){
   try {

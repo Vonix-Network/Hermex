@@ -1,14 +1,20 @@
 # Changelog
 
-## Unreleased
+## v1.1.2-p1-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 
-- **OAuth fork-credential audit**: confirmed Hermex source, git history, binaries, and the
-  v1.1.2-rs release assets contain no Google Cloud OAuth client ID/secret, Google OAuth token
-  endpoint, or upstream Google AI Ultra / Nous Portal client handoff. Updated `README.md` and
-  `docs/MIGRATION-TO-HERMEX.md` to record that Gemini uses the user's API key or Vertex
-  credentials and that any Google OAuth integration requires the user's own Google Cloud OAuth
-  client; Codex and xAI OAuth retain those providers' public CLI client IDs (not Nous Research
-  credentials).
+- **OAuth fork-credential audit and policy fix**: confirmed Hermex source, git history, binaries,
+  and v1.1.2-rs release assets contain no Google Cloud OAuth client ID/secret, Google OAuth token
+  endpoint, or upstream Google AI Ultra / Nous Portal client handoff. Removed the copied public
+  third-party CLI OAuth client IDs from Codex and xAI provider flows: Codex now reads
+  `HERMEX_CODEX_OAUTH_CLIENT_ID` (profile `.env` or process environment, or CLI `--client-id`),
+  xAI reads `HERMEX_XAI_OAUTH_CLIENT_ID` (or CLI `--client-id`), and both fail with actionable
+  400/CLI guidance when unset while API-key paths remain fully supported. Refresh paths likewise
+  require a configured client ID. Added Rust tests for missing/configured client IDs and updated
+  the harness Codex fixture plus negative no-client checks.
+- **License and notices packaging**: release archives, desktop package, MSIX, and installers now
+  stage `LICENSE`, `THIRD-PARTY-NOTICES.md`, and (Linux) `README.md`; `hermex --version` prints
+  the MIT/fork notice; added `docs/COMPLIANCE.md` and updated README/migration docs; added
+  packaging contract assertions so future release workflows cannot drop attribution files.
 
 ## v1.1.2-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 

@@ -134,6 +134,8 @@ else
            "$ROOT/packaging/windows/hermex-tray.ps1" \
            "$ROOT/packaging/windows/start-hermex.cmd" \
            "$ROOT/packaging/windows/README.md" \
+           "$ROOT/LICENSE" \
+           "$ROOT/THIRD-PARTY-NOTICES.md" \
            "$STAGE_DIR/"
   if command -v zip >/dev/null 2>&1; then
     rm -f -- "$ZIP_PATH"

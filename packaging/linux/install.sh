@@ -105,7 +105,7 @@ if [ -d "$SOURCE_DIR/skills" ]; then
     cp -R "$SOURCE_DIR/skills" "$LIBDIR/skills"
 fi
 tui_step 2 done "Bundled skills and docs installed"
-for doc in README.md CHANGELOG.md PORTING.md; do
+for doc in README.md CHANGELOG.md PORTING.md LICENSE THIRD-PARTY-NOTICES.md; do
     [ -f "$SOURCE_DIR/$doc" ] && cp "$SOURCE_DIR/$doc" "$LIBDIR/$doc"
 done
 cat > "$PREFIX/bin/hermex" <<'EOF'

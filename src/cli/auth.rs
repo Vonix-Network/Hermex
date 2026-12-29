@@ -328,13 +328,12 @@ fn add_credential(home: &ProfileHome, provider: &str, args: &AddArgs) -> Result<
     // ---- OAuth login ----
     match provider.as_str() {
         "openai-codex" => login_codex(home, args),
-        "xai-oauth" => login_generic_device(
-            home,
-            "xai-oauth",
-            TokenLayout::Nested,
-            DeviceFlowConfig::xai(),
-            args,
-        ),
+        "xai-oauth" => {
+            let env = provider_runtime::profile_environment(home);
+            let config = DeviceFlowConfig::xai_with_client_id(args.client_id.as_deref(), &env)
+                .map_err(|error| AppError::Config(error.message().to_owned()))?;
+            login_generic_device(home, "xai-oauth", TokenLayout::Nested, config, args)
+        }
         "openrouter" => login_openrouter(home, args),
         "minimax-oauth" => Err(AppError::Provider(
             "MiniMax OAuth login requires its browser/device handshake which is not wired in this build; set `MINIMAX_API_KEY` and use the `minimax` provider instead."
@@ -413,7 +412,7 @@ fn login_codex(home: &ProfileHome, args: &AddArgs) -> Result<String, AppError> {
                 .into(),
         ));
     }
-    let start = provider_runtime::codex_request_device_code()?;
+    let start = provider_runtime::codex_request_device_code(home, args.client_id.as_deref())?;
     output.push_str("To continue, follow these steps:\n\n");
     output.push_str("  1. Open this URL in your browser:\n");
     output.push_str(&format!("     {}\n\n", start.verification_uri));
@@ -875,10 +874,23 @@ fn refresh_credential(
                 )));
             };
             let (token_url, client_id) = match family {
-                crate::provider::auth::ProviderFamily::Xai => (
-                    crate::provider::auth::XAI_OAUTH_TOKEN_URL.to_owned(),
-                    crate::provider::auth::XAI_OAUTH_CLIENT_ID.to_owned(),
-                ),
+                crate::provider::auth::ProviderFamily::Xai => {
+                    let env = provider_runtime::profile_environment(home);
+                    let client_id = crate::provider::auth::oauth_client_id_from_env(
+                        &env,
+                        crate::provider::auth::XAI_OAUTH_CLIENT_ID_ENV,
+                    )
+                    .ok_or_else(|| {
+                        AppError::Config(format!(
+                            "xAI OAuth token refresh requires your own xAI-issued OAuth client ID. Set {} in the profile .env or process environment, or use XAI_API_KEY instead.",
+                            crate::provider::auth::XAI_OAUTH_CLIENT_ID_ENV
+                        ))
+                    })?;
+                    (
+                        crate::provider::auth::XAI_OAUTH_TOKEN_URL.to_owned(),
+                        client_id,
+                    )
+                }
                 _ => {
                     return Err(AppError::Provider(format!(
                         "Token refresh for {provider} is not wired in this build; sign in again with `hermex auth add {provider} --type oauth`."

@@ -3110,13 +3110,22 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
 /// A provider without a registered `external_process` + `login_args` profile keeps the
 /// deterministic "has no sign-in Hermes can run" 400 for accounts, so the existing contract is
 /// unchanged when the seam is unused.
-fn device_flow_config_for(provider_id: &str) -> Option<crate::provider::auth::DeviceFlowConfig> {
+fn supports_device_flow(provider_id: &str) -> bool {
+    matches!(provider_id, "openai-codex" | "xai-oauth")
+}
+
+fn device_flow_config_for(
+    home: &crate::home::ProfileHome,
+    provider_id: &str,
+) -> Result<Option<crate::provider::auth::DeviceFlowConfig>, crate::provider::auth::OAuthError> {
     use crate::provider::auth::DeviceFlowConfig;
     match provider_id {
         "xai-oauth" => {
-            Some(DeviceFlowConfig::xai().with_request_timeout(std::time::Duration::from_secs(12)))
+            let env = crate::provider::runtime::profile_environment(home);
+            DeviceFlowConfig::xai_with_client_id(None, &env)
+                .map(|config| Some(config.with_request_timeout(std::time::Duration::from_secs(12))))
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -3128,11 +3137,15 @@ fn start_device_session(state: &Arc<ServerState>, provider_id: &str) -> Response
         return start_codex_device_session(state);
     }
     use crate::provider::auth::{DeviceFlow, HttpOAuthTransport, OAuthTokenStore, TokenLayout};
-    let Some(config) = device_flow_config_for(provider_id) else {
-        return oauth_detail(
-            400,
-            format!("{provider_id} device sign-in is not available in this build"),
-        );
+    let config = match device_flow_config_for(&state.config.profile, provider_id) {
+        Ok(Some(config)) => config,
+        Ok(None) => {
+            return oauth_detail(
+                400,
+                format!("{provider_id} device sign-in is not available in this build"),
+            )
+        }
+        Err(error) => return oauth_detail(400, error.message()),
     };
     let transport = HttpOAuthTransport;
     let flow = DeviceFlow::new(config.clone(), &transport);
@@ -3221,9 +3234,16 @@ fn start_device_session(state: &Arc<ServerState>, provider_id: &str) -> Response
 
 /// OpenAI Codex device login for the desktop Providers screen (`device_code` flow).
 fn start_codex_device_session(state: &Arc<ServerState>) -> Response {
-    let start = match crate::provider::runtime::codex_request_device_code() {
+    let profile = state.config.profile.clone();
+    let start = match crate::provider::runtime::codex_request_device_code(&profile, None) {
         Ok(start) => start,
-        Err(error) => return oauth_detail(502, error.to_string()),
+        Err(error) => {
+            let status = match &error {
+                crate::error::AppError::InvalidInput(_) | crate::error::AppError::Config(_) => 400,
+                _ => 502,
+            };
+            return oauth_detail(status, error.to_string());
+        }
     };
     let session_id = new_oauth_session_id();
     let poll_interval = start.interval_secs.max(3);
@@ -3249,7 +3269,7 @@ fn start_codex_device_session(state: &Arc<ServerState>) -> Response {
                 status: Arc::clone(&status),
             },
         );
-    let home = state.config.profile.clone();
+    let home = profile;
     std::thread::spawn(move || {
         let result = crate::provider::runtime::codex_poll_device_code(
             &start,
@@ -3384,9 +3404,9 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
             Some(Value::String(_)) => CLI_LOGIN_PRIMARY,
             Some(_) => return oauth_detail(400, "account must be a string"),
         };
-        // Codex has its own device flow (request/poll endpoints + login store shape); it must
-        // reach start_device_session even though it has no generic DeviceFlowConfig entry.
-        if provider_id == "openai-codex" || device_flow_config_for(provider_id).is_some() {
+        // Codex and xAI use device flows; route them here even when their OAuth client ID is
+        // not configured so the start response carries the actionable setup error.
+        if supports_device_flow(provider_id) {
             return start_device_session(state, provider_id);
         }
         let Some(profile) = cli_login_profile(provider_id) else {

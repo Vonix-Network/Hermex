@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
@@ -94,6 +95,7 @@ def exec_env(user_home: pathlib.Path, profile_home: pathlib.Path, decoy_hermes: 
         "XAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "NOUS_API_KEY",
         "HERMES_MOCK_RESPONSE", "HERMEX_PORTAL_URL", "HERMES_PORTAL_URL",
         "HERMEX_TELEGRAM_API_BASE", "TELEGRAM_API_BASE", "HERMEX_DISCORD_API_BASE",
+        "HERMEX_CODEX_OAUTH_CLIENT_ID", "HERMEX_XAI_OAUTH_CLIENT_ID",
     ):
         env.pop(key, None)
     bundled = REPO / "skills"
@@ -1179,6 +1181,8 @@ def main() -> int:
         # provider, openai-codex must stay in /api/model/options with its live account models.
         codex_hits: list[str] = []
         codex_oauth_hits: list[str] = []
+        codex_oauth_client_ids: list[str] = []
+        codex_oauth_token_client_ids: list[str] = []
         def codex_responder(path: str, method: str, headers: dict[str, str], body: Any, requests: list[Any]) -> tuple[int, str, bytes]:
             if method == "GET" and path.startswith("/backend-api/codex/models"):
                 codex_hits.append(path)
@@ -1189,6 +1193,8 @@ def main() -> int:
                 return 200, "application/json", payload
             if method == "POST" and path == "/api/accounts/deviceauth/usercode":
                 codex_oauth_hits.append(path)
+                if isinstance(body, dict) and isinstance(body.get("client_id"), str):
+                    codex_oauth_client_ids.append(body["client_id"])
                 return 200, "application/json", json.dumps({
                     "device_auth_id": "codex-device-fixture-1",
                     "user_code": "CODEX-1234",
@@ -1202,6 +1208,10 @@ def main() -> int:
                 }).encode("utf-8")
             if method == "POST" and path == "/oauth/token":
                 codex_oauth_hits.append(path)
+                if isinstance(body, dict) and isinstance(body.get("_raw"), str):
+                    form = urllib.parse.parse_qs(body["_raw"])
+                    if form.get("client_id"):
+                        codex_oauth_token_client_ids.append(form["client_id"][0])
                 return 200, "application/json", json.dumps({
                     "access_token": "codex-access-new",
                     "refresh_token": "codex-refresh-new",
@@ -1222,6 +1232,7 @@ def main() -> int:
         with (codex_profile / ".env").open("a", encoding="utf-8") as env_file:
             for key in seeded_env_keys:
                 env_file.write(f"{key}=sk-harness-{key.lower()}\n")
+            env_file.write("HERMEX_CODEX_OAUTH_CLIENT_ID=hermex-codex-profile-client\n")
         seeded_auth = {
             "openai-codex": {
                 "auth_mode": "chatgpt",
@@ -1323,6 +1334,11 @@ def main() -> int:
                 and "/api/accounts/deviceauth/usercode" in codex_oauth_hits,
                 {"status": status, "body": start_body, "raw": start_raw[:220], "hits": codex_oauth_hits},
             )
+            provider_surface.check(
+                "providers.codex.oauth-uses-own-client",
+                codex_oauth_client_ids == ["hermex-codex-profile-client"],
+                {"client_ids": codex_oauth_client_ids},
+            )
             approved = False
             poll_body: Any = None
             if isinstance(start_session, str):
@@ -1342,8 +1358,9 @@ def main() -> int:
             provider_surface.check(
                 "providers.codex.oauth-signin-completes",
                 approved and stored_tokens.get("access_token") == "codex-access-new"
-                and "/api/accounts/deviceauth/token" in codex_oauth_hits and "/oauth/token" in codex_oauth_hits,
-                {"poll": poll_body, "tokens": stored_tokens, "hits": codex_oauth_hits},
+                and "/api/accounts/deviceauth/token" in codex_oauth_hits and "/oauth/token" in codex_oauth_hits
+                and codex_oauth_token_client_ids == ["hermex-codex-profile-client"],
+                {"poll": poll_body, "tokens": stored_tokens, "hits": codex_oauth_hits, "token_client_ids": codex_oauth_token_client_ids},
             )
             status, post_oauth, _ = api_request(codex_base, codex_token, "GET", "/api/providers/oauth")
             post_card = next((c for c in (post_oauth.get("providers", []) if isinstance(post_oauth, dict) else []) if c.get("id") == "openai-codex"), {})
@@ -1374,6 +1391,25 @@ def main() -> int:
             provider_surface.check("api.auth.requires-bearer", unauth_status == 401, f"status={unauth_status}")
             status, status_body, _ = api_request(base, token, "GET", "/api/status")
             provider_surface.check("api.status.provider-configured", status == 200 and status_body.get("provider_configured") is True, status_body)
+            binary_bytes = pathlib.Path(binary).read_bytes()
+            provider_surface.check(
+                "oauth.no-bundled-public-client-ids",
+                b"app_EMoamEEZ73f0CkXaXp7hrann" not in binary_bytes
+                and b"b1a00492-073a-47ea-816f-4c329264a828" not in binary_bytes,
+                "binary scan for upstream public CLI OAuth client IDs",
+            )
+            status, codex_missing, raw = api_request(base, token, "POST", "/api/providers/oauth/openai-codex/start", {})
+            provider_surface.check(
+                "oauth.codex-requires-own-client",
+                status == 400 and "HERMEX_CODEX_OAUTH_CLIENT_ID" in raw,
+                f"{status} {raw[:240]}",
+            )
+            status, xai_missing, raw = api_request(base, token, "POST", "/api/providers/oauth/xai-oauth/start", {})
+            provider_surface.check(
+                "oauth.xai-requires-own-client",
+                status == 400 and "HERMEX_XAI_OAUTH_CLIENT_ID" in raw,
+                f"{status} {raw[:240]}",
+            )
 
             for query in ("explicit_only=1", "explicit_only=1&refresh=1"):
                 status, options, raw = api_request(base, token, "GET", f"/api/model/options?{query}")
@@ -2228,6 +2264,12 @@ providers:
                         and "Self-verified" in inst_out and "Hermex is installed" in inst_out
                         and "[" in inst_out and "#" in inst_out,
                         f"rc={inst_proc.returncode} evidence={inst_evidence} exe={inst_exe.is_file()} out={inst_out[-1000:]}",
+                    )
+                    update_surface.check(
+                        "installer.license-notices-installed",
+                        (inst_exe.parent / "LICENSE").is_file()
+                        and (inst_exe.parent / "THIRD-PARTY-NOTICES.md").is_file(),
+                        f"install_dir={inst_exe.parent}",
                     )
                     plain_proc, _, plain_exe = run_installer_tui("plain", False)
                     plain_out = plain_proc.stdout + plain_proc.stderr

@@ -10,8 +10,9 @@
 
 use super::api_mode::{ApiMode, ApiModeProvider};
 use super::auth::{
-    AuthFileStore, Environment, HttpOAuthTransport, MapEnvironment, ProviderFamily,
-    ResolvedCredential, StoredCredentialSource, MODEL_API_KEY_ENV,
+    oauth_client_id_from_env, AuthFileStore, Environment, HttpOAuthTransport, MapEnvironment,
+    ProviderFamily, ResolvedCredential, StoredCredentialSource, CODEX_OAUTH_CLIENT_ID_ENV,
+    MODEL_API_KEY_ENV,
 };
 use super::plugin::{CodexCredentialResolver, ProviderAuthResolver, CODEX_PROVIDER};
 use super::{catalog, LocalOpenAiProvider, Provider, ProviderRoute};
@@ -191,7 +192,7 @@ pub fn validate_custom_endpoint_route(route: &ProviderRoute) -> Result<(), AppEr
 }
 
 /// Profile `.env` values layered over the process environment.
-fn profile_environment(home: &ProfileHome) -> MapEnvironment {
+pub(crate) fn profile_environment(home: &ProfileHome) -> MapEnvironment {
     let mut map = MapEnvironment::new();
     if let Ok(text) = std::fs::read_to_string(home.home.join(".env")) {
         for line in text.lines() {
@@ -813,8 +814,6 @@ pub fn configured_route(config_value: &serde_yaml::Value) -> Option<ProviderRout
 
 // ── OpenAI Codex OAuth login (device code + Codex CLI adoption) ──────────────────────────────
 
-/// Constant from upstream `auth_constants.py`.
-pub const CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub const CODEX_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub const CODEX_OAUTH_ISSUER: &str = "https://auth.openai.com";
 pub const CODEX_DEVICE_VERIFY_URL: &str = "https://auth.openai.com/codex/device";
@@ -841,12 +840,27 @@ fn codex_oauth_token_url() -> String {
     }
 }
 
+fn codex_oauth_client_id(env: &MapEnvironment, override_client_id: Option<&str>) -> Option<String> {
+    override_client_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| oauth_client_id_from_env(env, CODEX_OAUTH_CLIENT_ID_ENV))
+}
+
+fn missing_codex_oauth_client_id() -> AppError {
+    AppError::Config(format!(
+        "OpenAI Codex OAuth requires your own provider-issued OAuth client ID. Set {CODEX_OAUTH_CLIENT_ID_ENV} in the profile .env or process environment and restart Hermex (or pass --client-id), or use OPENAI_API_KEY instead. Hermex does not bundle any public CLI OAuth client ID."
+    ))
+}
+
 #[derive(Clone, Debug)]
 pub struct CodexDeviceStart {
     pub device_auth_id: String,
     pub user_code: String,
     pub verification_uri: String,
     pub interval_secs: u64,
+    client_id: String,
 }
 
 fn jwt_expiry_epoch(token: &str) -> Option<i64> {
@@ -865,11 +879,18 @@ pub fn codex_access_token_expiring(access_token: &str, skew_seconds: i64) -> boo
         .is_some_and(|exp| exp <= chrono::Utc::now().timestamp() + skew_seconds.max(0))
 }
 
-/// Step 1 of the Codex device flow (`_codex_request_device_code`).
-pub fn codex_request_device_code() -> Result<CodexDeviceStart, AppError> {
+/// Step 1 of the Codex device flow (`_codex_request_device_code`). Requires a caller-supplied
+/// or profile/environment `HERMEX_CODEX_OAUTH_CLIENT_ID` provider-issued client ID.
+pub fn codex_request_device_code(
+    home: &ProfileHome,
+    override_client_id: Option<&str>,
+) -> Result<CodexDeviceStart, AppError> {
+    let env = profile_environment(home);
+    let client_id = codex_oauth_client_id(&env, override_client_id)
+        .ok_or_else(missing_codex_oauth_client_id)?;
     let http = HttpOAuthTransport;
     let issuer = codex_oauth_issuer();
-    let body = serde_json::json!({"client_id": CODEX_OAUTH_CLIENT_ID}).to_string();
+    let body = serde_json::json!({"client_id": client_id.as_str()}).to_string();
     let url = format!("{issuer}/api/accounts/deviceauth/usercode");
     let mut last_status = 0_u16;
     let mut last_text = String::new();
@@ -920,6 +941,7 @@ pub fn codex_request_device_code() -> Result<CodexDeviceStart, AppError> {
                 user_code,
                 verification_uri,
                 interval_secs: interval,
+                client_id,
             });
         }
         last_text = String::from_utf8_lossy(&response.body).trim().to_owned();
@@ -1026,7 +1048,7 @@ pub fn codex_poll_device_code(
                 ("grant_type", "authorization_code"),
                 ("code", authorization_code),
                 ("redirect_uri", &redirect_uri),
-                ("client_id", CODEX_OAUTH_CLIENT_ID),
+                ("client_id", start.client_id.as_str()),
                 ("code_verifier", code_verifier),
             ],
             Duration::from_secs(15),
@@ -1300,9 +1322,11 @@ pub fn codex_refresh_stored_tokens(home: &ProfileHome) -> Result<(), AppError> {
                     .into(),
             )
         })?;
+    let env = profile_environment(home);
+    let client_id = codex_oauth_client_id(&env, None).ok_or_else(missing_codex_oauth_client_id)?;
     let http = HttpOAuthTransport;
     let token_url = codex_oauth_token_url();
-    let config = RefreshConfig::new(&token_url, CODEX_OAUTH_CLIENT_ID);
+    let config = RefreshConfig::new(&token_url, client_id);
     let refreshed = refresh_tokens(&http, &config, &tokens).map_err(|error| {
         AppError::Provider(format!("Codex token refresh failed: {}", error.message()))
     })?;

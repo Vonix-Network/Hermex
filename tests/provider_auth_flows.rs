@@ -1072,3 +1072,37 @@ fn refresh_without_a_refresh_token_is_refused_without_the_access_token() {
     assert_eq!(error.code(), Some("missing_refresh_token"));
     assert!(!error.to_string().contains("access-secret-fixture"));
 }
+
+#[test]
+fn refresh_requires_a_configured_oauth_client_id() {
+    let tokens = OAuthTokens::new(
+        "access-secret-fixture",
+        Some("refresh-secret-fixture".into()),
+        None,
+    );
+    let error = refresh_tokens(
+        &HTTP,
+        &RefreshConfig::new("http://127.0.0.1:1/token", ""),
+        &tokens,
+    )
+    .expect_err("missing client id");
+    assert_eq!(error.code(), Some("oauth_client_not_configured"));
+    assert!(error.message().contains("client ID"));
+    assert!(!error.to_string().contains("secret-fixture"));
+}
+
+#[test]
+fn xai_oauth_requires_a_configured_client_id() {
+    let empty = MapEnvironment::new();
+    let error =
+        DeviceFlowConfig::xai_with_client_id(None, &empty).expect_err("missing xAI client id");
+    assert_eq!(error.code(), Some("oauth_client_not_configured"));
+    assert!(error.message().contains("HERMEX_XAI_OAUTH_CLIENT_ID"));
+
+    let env = MapEnvironment::new().with("HERMEX_XAI_OAUTH_CLIENT_ID", "own-xai-client");
+    let config = DeviceFlowConfig::xai_with_client_id(None, &env).expect("env client id");
+    assert_eq!(config.client_id, "own-xai-client");
+    let override_config =
+        DeviceFlowConfig::xai_with_client_id(Some("cli-xai-client"), &env).expect("override");
+    assert_eq!(override_config.client_id, "cli-xai-client");
+}

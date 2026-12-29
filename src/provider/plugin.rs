@@ -24,8 +24,9 @@
 use crate::home::ProfileHome;
 use crate::plugins::{parse_manifest, PluginManifest, MAX_PLUGIN_MANIFEST_BYTES};
 use crate::provider::auth::{
-    ensure_fresh_tokens, resolve_provider_credential, Environment, OAuthHttp, OAuthTokenStore,
-    ProviderCredentialRequest, RefreshConfig, TokenLayout,
+    ensure_fresh_tokens, oauth_client_id_from_env, resolve_provider_credential, Environment,
+    OAuthHttp, OAuthTokenStore, ProviderCredentialRequest, RefreshConfig, TokenLayout,
+    CODEX_OAUTH_CLIENT_ID_ENV,
 };
 use crate::tls::HttpStream;
 use base64::Engine as _;
@@ -917,7 +918,6 @@ impl From<ProviderNotSignedIn> for ProviderRequestError {
 // ── Codex credential resolver (real auth-store seam) ────────────────────────────────────────────
 
 pub const CODEX_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
-pub const CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub const CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS: i64 = 120;
 pub const DEFAULT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 
@@ -984,11 +984,13 @@ impl<'a> CodexCredentialResolver<'a> {
         env: &'a dyn Environment,
         oauth_http: &'a dyn OAuthHttp,
     ) -> Self {
+        let client_id =
+            oauth_client_id_from_env(env, CODEX_OAUTH_CLIENT_ID_ENV).unwrap_or_default();
         Self {
             home,
             env,
             oauth_http,
-            refresh_config: RefreshConfig::new(CODEX_OAUTH_TOKEN_URL, CODEX_OAUTH_CLIENT_ID),
+            refresh_config: RefreshConfig::new(CODEX_OAUTH_TOKEN_URL, client_id),
             base_url: None,
         }
     }
@@ -1037,6 +1039,20 @@ impl ProviderAuthResolver for CodexCredentialResolver<'_> {
         acquire_auth_lock(&lock)?;
 
         let store = OAuthTokenStore::new(self.home, CODEX_PROVIDER, TokenLayout::Nested);
+        let expired_without_client_id = self.refresh_config.client_id.trim().is_empty()
+            && matches!(
+                store.load(),
+                Ok(Some(tokens))
+                    if tokens.is_expiring(
+                        CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+                        crate::provider::auth::now_epoch(),
+                    )
+            );
+        if expired_without_client_id {
+            return Err(ProviderRequestError::Transport(format!(
+                "Codex OAuth token expired and no OAuth client ID is configured. Set {CODEX_OAUTH_CLIENT_ID_ENV} in the profile .env or process environment, sign in again, or use OPENAI_API_KEY."
+            )));
+        }
         let token = match ensure_fresh_tokens(
             &store,
             self.oauth_http,

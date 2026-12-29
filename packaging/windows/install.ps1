@@ -293,9 +293,12 @@ foreach ($name in @("hermex-tray.ps1", "start-hermex.cmd", "uninstall.ps1")) {
 }
 
 # Optional helper/docs shipped by the release kit (the local cross-build stage may omit them).
-foreach ($name in @("conpty-helper.ps1", "README.md")) {
+foreach ($name in @("conpty-helper.ps1", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md")) {
     $from = Join-Path $PSScriptRoot $name
     $to = Join-Path $InstallDir $name
+    if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
+        $from = Join-Path (Join-Path $PSScriptRoot "..\..") $name
+    }
     if (Test-Path -LiteralPath $from -PathType Leaf) {
         if ($from.TrimEnd('\').ToLowerInvariant() -ne $to.TrimEnd('\').ToLowerInvariant()) {
             Copy-Item -LiteralPath $from -Destination $to -Force

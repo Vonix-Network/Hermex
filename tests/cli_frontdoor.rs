@@ -95,6 +95,8 @@ fn version_is_hermex_branded() {
     assert_eq!(text, lf(&frontdoor::version_text()));
     assert!(text.contains("Hermex v1.1.2"));
     assert!(text.contains("upstream Hermes Agent 4f19896848cf"));
+    assert!(text.contains("License: MIT"));
+    assert!(text.contains("independent fork"));
     assert!(!text.contains("/home/vibegonex"));
     assert!(!text.contains("Python:"));
     assert!(!text.contains("OpenAI SDK:"));

@@ -57,9 +57,13 @@ by the `agent-e2e` job; it is never shipped in the release archive.
 - **providers.custom**: dashboard auth, health/status, model options + refresh (including
   signed-in `openai-codex` and every credentialed catalog/OAuth provider even when another route
   is active; Codex device `/start` -> poll -> token exchange sign-in completion against a loopback
-  OAuth fixture stores fresh tokens and keeps Luna listed), custom endpoint local/remote scope +
-  persistence across restart, remote error labels/logging, env round-trip, browser real-profile
-  discovery, core API shapes, and no `unsupported_host`.
+  OAuth fixture stores fresh tokens and keeps Luna listed), own-client OAuth policy (the fixture
+  supplies `HERMEX_CODEX_OAUTH_CLIENT_ID` via the profile `.env` and asserts the fixture received
+  it; a binary scan asserts no upstream public CLI client IDs are bundled; start without a
+  configured client ID returns HTTP 400 pointing at `HERMEX_CODEX_OAUTH_CLIENT_ID` /
+  `HERMEX_XAI_OAUTH_CLIENT_ID`), custom endpoint local/remote scope + persistence across restart,
+  remote error labels/logging, env round-trip, browser real-profile discovery, core API shapes, and
+  no `unsupported_host`.
 - **desktop.ui / TUI evidence**: on Windows the harness writes `upgrade-tui-evidence.txt` and
   `installer-tui-evidence.txt` next to the JSON report when `--json-out` is supplied; tests run
   hidden/isolated by default, and operator-instance tests are only performed when the owner
@@ -86,8 +90,8 @@ by the `agent-e2e` job; it is never shipped in the release archive.
   Windows adds enterprise upgrade checks: single-invocation first-try swap + self-verification +
   receipt log, upgrade while the target binary is locked by a live `serve` process, corrupt-download
   SHA-256 rollback (target unchanged), staged-version mismatch no-swap, already-latest no-op with
-  no archive request, forced TUI frame evidence, and installer TUI + plain fallback in an isolated
-  `LOCALAPPDATA`/`USERPROFILE`.
+  no archive request, forced TUI frame evidence, installer TUI + plain fallback in an isolated
+  `LOCALAPPDATA`/`USERPROFILE`, and license/notices staged into the install directory.
 - **providers.deploy_tls**: local CA+leaf HTTPS fixture that returns Deploy's exact 400 HTML if a
   TLS close_notify arrives before the response and rejects an empty `tools: []` array exactly like
   real Deploy; asserts no close_notify, expected request shape, gateway round-trip `DEPLOY_TLS_OK`,

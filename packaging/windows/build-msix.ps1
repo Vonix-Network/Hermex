@@ -128,12 +128,18 @@ $manifest.Save($manifestPath)
 
 Copy-Item -LiteralPath $Source -Destination (Join-Path $StageDir $ExeName) -Force
 Copy-Item -LiteralPath $DesktopSource -Destination (Join-Path $StageDir $DesktopExeName) -Force
-foreach ($extra in @("install.ps1", "uninstall.ps1", "hermex-tray.ps1", "start-hermex.cmd", "conpty-helper.ps1", "README.md", "MicrosoftEdgeWebView2Setup.exe")) {
-    $path = Join-Path $PSScriptRoot $extra
-    if (Test-Path -LiteralPath $path) {
-        Copy-Item -LiteralPath $path -Destination (Join-Path $StageDir $extra) -Force
-    }
-}
+ foreach ($extra in @("install.ps1", "uninstall.ps1", "hermex-tray.ps1", "start-hermex.cmd", "conpty-helper.ps1", "README.md", "MicrosoftEdgeWebView2Setup.exe")) {
+     $path = Join-Path $PSScriptRoot $extra
+     if (Test-Path -LiteralPath $path) {
+         Copy-Item -LiteralPath $path -Destination (Join-Path $StageDir $extra) -Force
+     }
+ }
+ foreach ($notice in @("LICENSE", "THIRD-PARTY-NOTICES.md")) {
+     $path = Join-Path $Root $notice
+     if (Test-Path -LiteralPath $path) {
+         Copy-Item -LiteralPath $path -Destination (Join-Path $StageDir $notice) -Force
+     }
+ }
 
 $bundledSkills = @(
     (Join-Path $PSScriptRoot "skills"),

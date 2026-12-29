@@ -58,7 +58,7 @@ pub fn version_text() -> String {
         "~/.hermex"
     };
     format!(
-        "Hermex v{} (2026.9.24) · stable · upstream Hermes Agent {}\nInstall method: standalone\nProfile home: {profile_home}\n",
+        "Hermex v{} (2026.9.24) · stable · upstream Hermes Agent {}\nInstall method: standalone\nProfile home: {profile_home}\nLicense: MIT — see LICENSE (upstream Hermes Agent © Nous Research; Hermex is an independent fork)\n",
         crate::operations::build_version(),
         &crate::operations::UPSTREAM_COMMIT[..12]
     )

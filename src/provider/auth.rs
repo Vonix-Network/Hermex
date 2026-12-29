@@ -194,6 +194,19 @@ impl Environment for MapEnvironment {
     }
 }
 
+/// Environment variable names for provider-issued OAuth clients. Hermex does not bundle
+/// public third-party CLI OAuth client IDs; users must supply their own provider-issued
+/// client ID (or use the provider's API-key path).
+pub const CODEX_OAUTH_CLIENT_ID_ENV: &str = "HERMEX_CODEX_OAUTH_CLIENT_ID";
+pub const XAI_OAUTH_CLIENT_ID_ENV: &str = "HERMEX_XAI_OAUTH_CLIENT_ID";
+
+/// Read a trimmed, non-empty OAuth client ID from an injected environment.
+pub fn oauth_client_id_from_env(env: &dyn Environment, key: &str) -> Option<String> {
+    env.get(key)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 /// Stored-credential access under the profile home.
 pub trait StoredCredentialSource {
     fn load(&self, provider: &str) -> Result<Option<Secret>, AuthError>;
@@ -1110,7 +1123,6 @@ fn response_json(response: &HttpResponse) -> Result<serde_json::Value, OAuthErro
 
 pub const XAI_OAUTH_DEVICE_CODE_URL: &str = "https://auth.x.ai/oauth2/device/code";
 pub const XAI_OAUTH_TOKEN_URL: &str = "https://auth.x.ai/oauth2/token";
-pub const XAI_OAUTH_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 pub const XAI_OAUTH_SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
 
 /// One device authorization request: the IdP endpoints, client id and scope.
@@ -1149,14 +1161,30 @@ impl DeviceFlowConfig {
         self
     }
 
-    /// xAI's RFC 8628 device endpoint pair (`auth_xai.py`).
-    pub fn xai() -> Self {
-        Self::new(
-            XAI_OAUTH_DEVICE_CODE_URL,
-            XAI_OAUTH_TOKEN_URL,
-            XAI_OAUTH_CLIENT_ID,
+    /// xAI's RFC 8628 device endpoint pair (`auth_xai.py`). Requires a caller-supplied or
+    /// `HERMEX_XAI_OAUTH_CLIENT_ID` provider-issued client ID; the upstream public CLI client
+    /// ID is intentionally not bundled (provider terms compliance).
+    pub fn xai_with_client_id(
+        client_id: Option<&str>,
+        env: &dyn Environment,
+    ) -> Result<Self, OAuthError> {
+        let client_id = client_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| oauth_client_id_from_env(env, XAI_OAUTH_CLIENT_ID_ENV))
+            .ok_or_else(|| {
+                OAuthError::with_code(
+                    format!(
+                        "xAI OAuth requires your own xAI-issued OAuth client ID. Set {XAI_OAUTH_CLIENT_ID_ENV} in the profile .env or process environment and restart Hermex (or pass --client-id), or use XAI_API_KEY instead."
+                    ),
+                    "oauth_client_not_configured",
+                )
+            })?;
+        Ok(
+            Self::new(XAI_OAUTH_DEVICE_CODE_URL, XAI_OAUTH_TOKEN_URL, client_id)
+                .with_scope(XAI_OAUTH_SCOPE),
         )
-        .with_scope(XAI_OAUTH_SCOPE)
     }
 }
 
@@ -1557,6 +1585,12 @@ pub fn refresh_tokens(
     config: &RefreshConfig,
     tokens: &OAuthTokens,
 ) -> Result<OAuthTokens, OAuthError> {
+    if config.client_id.trim().is_empty() {
+        return Err(OAuthError::with_code(
+            "OAuth client ID is not configured; set your own provider-issued OAuth client ID before refreshing.",
+            "oauth_client_not_configured",
+        ));
+    }
     let refresh_token = tokens.refresh_token().ok_or_else(|| {
         OAuthError::with_code(
             "No refresh token is available; run the login again.",
@@ -1600,7 +1634,7 @@ pub fn refresh_tokens(
     parse_oauth_tokens(&payload, Some(refresh_token), now_epoch())
 }
 
-fn now_epoch() -> i64 {
+pub(crate) fn now_epoch() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)

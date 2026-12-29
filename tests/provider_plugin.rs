@@ -522,7 +522,7 @@ fn codex_resolver_reads_fresh_token_refreshes_and_scopes_headers() {
 
     let temp = TempDir::new("codex");
     let home = profile_home(&temp);
-    let env = MapEnvironment::new();
+    let env = MapEnvironment::new().with("HERMEX_CODEX_OAUTH_CLIENT_ID", "codex-test-client");
     let http = FakeOAuthHttp::new(
         200,
         json!({"access_token": "fresh-token", "refresh_token": "rotated", "expires_in": 3600}),
@@ -610,6 +610,40 @@ fn codex_resolver_reads_fresh_token_refreshes_and_scopes_headers() {
     )
     .unwrap_err();
     assert!(prepared_error.to_string().contains("custom endpoint"));
+}
+
+#[test]
+fn codex_resolver_requires_configured_client_id_to_refresh() {
+    use hermes_agent_rs::provider::plugin::CodexCredentialResolver;
+    use hermes_agent_rs::provider::plugin::ProviderAuthResolver;
+
+    let temp = TempDir::new("codex-no-client");
+    let home = profile_home(&temp);
+    let env = MapEnvironment::new();
+    let http = FakeOAuthHttp::new(
+        200,
+        json!({"access_token": "unused", "refresh_token": "unused", "expires_in": 3600}),
+    );
+    let store = OAuthTokenStore::new(&home, CODEX_PROVIDER, TokenLayout::Nested);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    store
+        .save(&hermes_agent_rs::provider::auth::OAuthTokens::new(
+            "expired-token",
+            Some("refresh-old".to_owned()),
+            Some(now - 60),
+        ))
+        .unwrap();
+    let error = CodexCredentialResolver::new(&home, &env, &http)
+        .resolve(CODEX_PROVIDER, "https://chatgpt.com/x")
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("HERMEX_CODEX_OAUTH_CLIENT_ID"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(*http.calls.borrow(), 0);
 }
 
 #[test]

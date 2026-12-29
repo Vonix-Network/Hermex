@@ -23,6 +23,8 @@ fn packaging_files_exist() {
         "packaging/windows/AppxManifest.xml",
         "packaging/windows/build-msix.ps1",
         "scripts/windows-build.sh",
+        "LICENSE",
+        "THIRD-PARTY-NOTICES.md",
     ] {
         assert!(
             repo_path(relative).is_file(),
@@ -59,6 +61,8 @@ fn install_script_installs_both_exes_with_opt_in_tray_and_autostart() {
         "[switch]$Tray",
         "WebView2",
         "MicrosoftEdgeWebView2Setup.exe",
+        "LICENSE",
+        "THIRD-PARTY-NOTICES.md",
         "Could not restrict ACLs on ${ProfileDir}",
     ] {
         assert!(
@@ -223,6 +227,8 @@ fn build_msix_stages_assets_packs_with_makeappx_and_documents_add_appxpackage() 
         "conpty-helper.ps1",
         "MicrosoftEdgeWebView2Setup.exe",
         "skills",
+        "LICENSE",
+        "THIRD-PARTY-NOTICES.md",
     ] {
         assert!(
             script.contains(needle),
@@ -253,6 +259,8 @@ fn build_script_stages_windows_zip() {
         "Compress-Archive",
         "hermex-tray.ps1",
         "start-hermex.cmd",
+        "LICENSE",
+        "THIRD-PARTY-NOTICES.md",
     ] {
         assert!(
             script.contains(needle),
@@ -284,6 +292,7 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
         "vars.ARTIFACT_SIGNING_ENDPOINT != ''",
         "secrets.AZURE_SUBSCRIPTION_ID != ''",
         "files-folder: dist",
+        "Copy-Item LICENSE, THIRD-PARTY-NOTICES.md",
     ] {
         assert!(
             desktop.contains(needle),
@@ -303,6 +312,8 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
         "azure/artifact-signing-action@v2",
         "vars.ARTIFACT_SIGNING_PROFILE != ''",
         "secrets.AZURE_TENANT_ID != ''",
+        "cp LICENSE THIRD-PARTY-NOTICES.md README.md",
+        "Copy-Item LICENSE, THIRD-PARTY-NOTICES.md",
     ] {
         assert!(
             release.contains(needle),

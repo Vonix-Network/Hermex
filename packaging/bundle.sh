@@ -2,7 +2,8 @@
 # Build a deterministic release tarball:
 #   hermex-<version>-<target>.tar.gz
 # containing bin/hermex (plus bin/hermes-agent-rs compat copy), LICENSE,
-# README.md, hermex.service and SHA256SUMS. Prints the archive's sha256.
+# THIRD-PARTY-NOTICES.md, README.md, hermex.service and SHA256SUMS. Prints the
+# archive's sha256.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -55,7 +56,7 @@ if [ -z "$TARGET" ]; then
   esac
 fi
 
-for member in LICENSE packaging/README.md packaging/hermex.service; do
+for member in LICENSE THIRD-PARTY-NOTICES.md packaging/README.md packaging/hermex.service; do
   [ -f "$ROOT/$member" ] || die "missing bundle member: $ROOT/$member"
 done
 
@@ -68,13 +69,14 @@ mkdir -p -- "$PKG/bin"
 install -m 755 -- "$BINARY" "$PKG/bin/hermex"
 install -m 755 -- "$BINARY" "$PKG/bin/hermes-agent-rs"
 install -m 644 -- "$ROOT/LICENSE" "$PKG/LICENSE"
+install -m 644 -- "$ROOT/THIRD-PARTY-NOTICES.md" "$PKG/THIRD-PARTY-NOTICES.md"
 install -m 644 -- "$ROOT/packaging/README.md" "$PKG/README.md"
 install -m 644 -- "$ROOT/packaging/hermex.service" "$PKG/hermex.service"
 
 # Fixed member order, content hashes only, no paths outside the package.
 (
   cd -- "$PKG"
-  sha256sum LICENSE README.md bin/hermex bin/hermes-agent-rs hermex.service > SHA256SUMS
+  sha256sum LICENSE THIRD-PARTY-NOTICES.md README.md bin/hermex bin/hermes-agent-rs hermex.service > SHA256SUMS
 )
 chmod 644 -- "$PKG/SHA256SUMS"
 

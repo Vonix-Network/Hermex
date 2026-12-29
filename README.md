@@ -70,9 +70,9 @@ extra assurance.
 
 | Platform | Package | Contents |
 | --- | --- | --- |
-| Windows x64 | `hermex-windows-x64.zip` | `hermex.exe`, PowerShell installer/uninstaller, tray + autostart launchers, MSIX manifest, bundled skills |
+| Windows x64 | `hermex-windows-x64.zip` | `hermex.exe`, PowerShell installer/uninstaller, tray + autostart launchers, MSIX manifest, `LICENSE`, third-party notices, bundled skills |
 | Windows x64 (desktop) | `hermex-desktop-windows.zip` | `hermex-desktop.exe` — Hermex Desktop Tauri v2 shell; place beside `install.ps1` for the unified Desktop + CLI install |
-| Linux x64 | `hermes-agent-rs-linux-x64.tar.gz` | `hermes-agent-rs` binary, packaging, bundled skills |
+| Linux x64 | `hermes-agent-rs-linux-x64.tar.gz` | `hermes-agent-rs` binary, packaging, `LICENSE`, third-party notices, bundled skills |
 
 ### Windows
 
@@ -307,6 +307,15 @@ own `GOOGLE_API_KEY` / `GEMINI_API_KEY` or your own Vertex service-account JSON/
 Google OAuth integration you enable requires your own Google Cloud OAuth client created
 in the Google Cloud Console and configured in your profile; the MIT license does not
 grant permission to reuse Nous Research's credentials.
+
+**OAuth client policy.** Hermex does not bundle public third-party CLI OAuth client
+IDs. Codex subscription OAuth requires your own provider-issued client ID in
+`HERMEX_CODEX_OAUTH_CLIENT_ID` and xAI OAuth requires `HERMEX_XAI_OAUTH_CLIENT_ID`
+(set in `~/.hermex/.env` or the process environment; CLI `--client-id` is also
+accepted where available). Without one, those sign-in flows fail with setup guidance
+instead of using a shared client; `OPENAI_API_KEY` and `XAI_API_KEY` remain fully
+supported. Release archives and installed directories include `LICENSE` and
+`THIRD-PARTY-NOTICES.md`; see [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md).
 
 ---
 

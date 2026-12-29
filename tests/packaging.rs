@@ -349,6 +349,7 @@ fn bundle_is_deterministic_and_self_verifying() {
         "bin/hermex",
         "bin/hermes-agent-rs",
         "LICENSE",
+        "THIRD-PARTY-NOTICES.md",
         "README.md",
         "hermex.service",
         "SHA256SUMS",
@@ -376,6 +377,15 @@ fn bundle_is_deterministic_and_self_verifying() {
         assert!(!member.starts_with('/'), "absolute member {member}");
         assert!(!member.contains(".."), "escaping member {member}");
     }
+}
+
+#[test]
+fn linux_installer_copies_license_and_notices() {
+    let script = fs::read_to_string(Path::new(ROOT).join("packaging/linux/install.sh")).unwrap();
+    assert!(
+        script.contains("LICENSE THIRD-PARTY-NOTICES.md"),
+        "packaging/linux/install.sh must install LICENSE and THIRD-PARTY-NOTICES.md"
+    );
 }
 
 fn dockerfile_lines() -> Vec<String> {

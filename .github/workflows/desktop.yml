@@ -157,6 +157,7 @@ jobs:
           # Test-only legacy-named alias/zip for the harness scripts (never uploaded to a release).
           Copy-Item desktop/tauri/target/release/hermex-desktop.exe "dist/hermex-desktop/hermex-desktop.exe" -Force
           Copy-Item packaging/windows/README.md "dist/hermex-desktop/README.md" -Force
+          Copy-Item LICENSE, THIRD-PARTY-NOTICES.md "dist/hermex-desktop/" -Force
           Compress-Archive -Path "dist/hermex-desktop/*" -DestinationPath "dist/hermex-desktop-windows.zip" -Force
           $hash = (Get-FileHash "dist/hermex-desktop-windows.zip" -Algorithm SHA256).Hash.ToLower()
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist").Path "hermex-desktop-windows.zip.sha256"), "$hash  hermex-desktop-windows.zip`n")

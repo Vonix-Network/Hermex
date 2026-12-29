@@ -102,6 +102,11 @@ Re-establish credentials through official flows inside the new Hermex profile:
 - Provider sign-in/OAuth and API-key entry through `hermex auth add <provider>`, `hermex auth
   status`, `hermex auth list`, `hermex logout`, the dashboard, or Desktop provider setup; verify
   each required provider with a real test turn in the pilot.
+- **Codex and xAI OAuth require your own client:** Hermex does not bundle the upstream public
+  Codex or xAI CLI OAuth client IDs. Set `HERMEX_CODEX_OAUTH_CLIENT_ID` or
+  `HERMEX_XAI_OAUTH_CLIENT_ID` in `~/.hermex/.env` (or the process environment) to a client ID
+  your provider issued you (CLI `--client-id` is also accepted where available), or use
+  `OPENAI_API_KEY` / `XAI_API_KEY` instead. Do not copy OAuth token files from Hermes.
 - **Google OAuth requires your own client:** Hermex does not ship or reuse Nous Research's
   Google Cloud OAuth client. Gemini works with your own `GOOGLE_API_KEY` / `GEMINI_API_KEY` or
   Vertex service-account/ADC credentials (`GOOGLE_APPLICATION_CREDENTIALS` /

@@ -67,6 +67,8 @@ hermex-tray.ps1
 start-hermex.cmd
 conpty-helper.ps1
 README.md
+LICENSE
+THIRD-PARTY-NOTICES.md
 skills/
 ```
 

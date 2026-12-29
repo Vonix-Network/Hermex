@@ -66,7 +66,7 @@ jobs:
           cp target/release/hermes-agent-rs "dist/${{ matrix.artifact }}/hermes-agent-rs"
           cp -r packaging "dist/${{ matrix.artifact }}/packaging"
           cp -r skills "dist/${{ matrix.artifact }}/skills"
-          cp PORTING.md CHANGELOG.md Dockerfile .dockerignore "dist/${{ matrix.artifact }}/"
+          cp LICENSE THIRD-PARTY-NOTICES.md README.md PORTING.md CHANGELOG.md Dockerfile .dockerignore "dist/${{ matrix.artifact }}/"
           tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C dist "${{ matrix.artifact }}"
           (cd dist && sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256")
           # One-release compatibility alias for the pre-rename asset name.
@@ -97,6 +97,7 @@ jobs:
           Copy-Item target/release/hermes-agent-rs.exe "$dir/hermex.exe"
           Copy-Item packaging/windows/* "$dir/" -Recurse -Force
           Copy-Item skills "$dir/skills" -Recurse -Force
+          Copy-Item LICENSE, THIRD-PARTY-NOTICES.md "$dir/" -Force
           Copy-Item PORTING.md, CHANGELOG.md, Dockerfile, .dockerignore "$dir/" -ErrorAction SilentlyContinue
 
       - name: Report Windows signing prerequisites

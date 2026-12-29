@@ -805,6 +805,16 @@ Write-Output $out
 
     ui.step_active(4, "Running new binary --version and status health check...");
     let verify_result = (|| -> Result<(String, bool), String> {
+        let install_dir = exe
+            .parent()
+            .ok_or_else(|| "installed binary has no parent directory".to_owned())?;
+        for notice in ["LICENSE", "THIRD-PARTY-NOTICES.md"] {
+            let source = temp.join("extract").join(notice);
+            if source.is_file() {
+                fs::copy(&source, install_dir.join(notice))
+                    .map_err(|error| format!("cannot install {notice}: {error}"))?;
+            }
+        }
         let output = crate::util::hidden_command(exe)
             .arg("--version")
             .output()

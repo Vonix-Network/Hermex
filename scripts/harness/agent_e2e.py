@@ -2047,6 +2047,10 @@ providers:
                     buf = io.BytesIO()
                     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
                         archive.writestr("hermex.exe", exe_bytes)
+                        for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
+                            notice_path = REPO / notice
+                            if notice_path.is_file():
+                                archive.writestr(notice, notice_path.read_bytes())
                     zip_bytes = buf.getvalue()
                     return zip_bytes, hashlib.sha256(zip_bytes).hexdigest() + "  hermex-windows-x64.zip\n"
 
@@ -2102,6 +2106,11 @@ providers:
                         and log_entry.get("verified") is True
                         and log_entry.get("signed") in (True, False),
                         {"log": log_entry, "log_exists": log1.is_file()},
+                    )
+                    update_surface.check(
+                        "upgrade.license-notices-installed",
+                        all((target1.parent / name).is_file() for name in ("LICENSE", "THIRD-PARTY-NOTICES.md")),
+                        f"install_dir={target1.parent}",
                     )
 
                     # 2) Locked-binary case: a live process is running the target executable.

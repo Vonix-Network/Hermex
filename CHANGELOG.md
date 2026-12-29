@@ -11,10 +11,11 @@
   400/CLI guidance when unset while API-key paths remain fully supported. Refresh paths likewise
   require a configured client ID. Added Rust tests for missing/configured client IDs and updated
   the harness Codex fixture plus negative no-client checks.
-- **License and notices packaging**: release archives, desktop package, MSIX, and installers now
-  stage `LICENSE`, `THIRD-PARTY-NOTICES.md`, and (Linux) `README.md`; `hermex --version` prints
-  the MIT/fork notice; added `docs/COMPLIANCE.md` and updated README/migration docs; added
-  packaging contract assertions so future release workflows cannot drop attribution files.
+- **License and notices packaging**: release archives, desktop package, MSIX, installers, and the
+  Windows in-place upgrade path now stage/install `LICENSE`, `THIRD-PARTY-NOTICES.md`, and
+  (Linux) `README.md`; `hermex --version` prints the MIT/fork notice; added `docs/COMPLIANCE.md`
+  and updated README/migration docs; added packaging contract assertions so future release
+  workflows cannot drop attribution files.
 
 ## v1.1.2-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 

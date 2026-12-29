@@ -91,7 +91,8 @@ by the `agent-e2e` job; it is never shipped in the release archive.
   receipt log, upgrade while the target binary is locked by a live `serve` process, corrupt-download
   SHA-256 rollback (target unchanged), staged-version mismatch no-swap, already-latest no-op with
   no archive request, forced TUI frame evidence, installer TUI + plain fallback in an isolated
-  `LOCALAPPDATA`/`USERPROFILE`, and license/notices staged into the install directory.
+  `LOCALAPPDATA`/`USERPROFILE`, and license/notices staged into the install directory (including
+  the in-place upgrade path).
 - **providers.deploy_tls**: local CA+leaf HTTPS fixture that returns Deploy's exact 400 HTML if a
   TLS close_notify arrives before the response and rejects an empty `tools: []` array exactly like
   real Deploy; asserts no close_notify, expected request shape, gateway round-trip `DEPLOY_TLS_OK`,

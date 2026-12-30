@@ -1,5 +1,225 @@
 # Changelog
 
+## v1.1.2-p2-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
+
+- **MCP default enablement, configurable toolsets, and plugin provenance**:
+  - `GET /api/tools/toolsets` now returns the real upstream-shaped configurator rows instead of
+    `[]`: configurable builtin toolsets with labels/descriptions/tool lists, the installed
+    `secure_input` plugin row, and configured MCP servers as `mcp-<name>` rows (enabled by
+    default unless `enabled: false`/`disabled: true`). `PUT /api/tools/toolsets/{name}` now
+    validates the target and persists builtin selections in `platform_toolsets.cli` (with `stt`
+    in `stt.enabled`, MCP in `mcp_servers.<name>.enabled`, and `secure_input` in plugin config);
+    `GET /api/tools/toolsets/{name}` returns the row when no legacy config exists.
+  - Added a bounded MCP runtime (`src/mcp_runtime.rs`): parses the normal upstream `mcp_servers`
+    config shape (`command`/`args`/`cwd`/`env`, `url`/`headers`, `enabled` default true,
+    `timeout_seconds`, `tools.include`/`exclude`, `${VAR}` expansion from profile/process env),
+    connects over stdio or Streamable HTTP, performs `initialize` + `notifications/initialized`
+    + paginated `tools/list` and `tools/call`, filters tools, and registers
+    `mcp__<sanitized_server>__<sanitized_tool>` (64-char clamp with stable SHA-256 suffix) into
+    the default production runtime for CLI, desktop, and gateway sessions. Tool names are
+    preserved across builtin toolset selections; disabling the server removes them. Discovery is
+    cached per profile/config fingerprint for 60s and invalidated on config mutations.
+    `/api/mcp/servers/{name}/test` now probes stdio servers through the same runtime (not only
+    HTTP). Profile config/filter handling honors `platform_toolsets.cli` and
+    `agent.disabled_toolsets` in `production_for_home`; `secure_input` respects
+    `plugins.disabled` / `plugins.entries.secure-input.enabled`.
+  - Added thorough plugin descriptions and original-source references: new `plugins/README.md`
+    catalog; `plugins/secure-input/README.md` now maps each oracle file (`__init__.py`,
+    `store.py`, `discord_form.py`) and related Hermes gateway/tool hooks to Rust owners;
+    `plugin.yaml` description includes its native owner and original; Hermex skill pack README
+    and plugin skills updated to the pinned v1.1.1 oracle with an "Original and references"
+    table and provenance checklist; tools/runtime and CLI references document MCP defaults,
+    toolset toggles, and plugin provenance.
+  - Tests/harness: new `tests/mcp_runtime.rs` (loopback HTTP JSON-RPC fixture proving default
+    enablement, schema passthrough, include/exclude filters, tool call, toolset rows/toggles,
+    MCP preservation across builtin toggles, sanitize/clamp naming); updated
+    `tests/web_api_routes.rs` (real toolsets rows, MCP create/test/toggle/delete route
+    round-trip, stdio probe); harness adds `api.mcp.*`, `api.toolsets.*`,
+    `tool.mcp.default-enabled-stdio` (default CLI with no `--tools` calling a stdio MCP
+    fixture), and `plugin.provenance.descriptions-and-references`.
+- **Session system prompt, memory, skills, and tools**:
+  - Every chat/tool provider request now carries the profile system prompt built from `SOUL.md`
+    (falling back to the Hermex identity), `memories/MEMORY.md` + `USER.md`, the profile skills
+    index, tool guidance, and output rules. Previously the non-tool chat path, existing-session
+    turns, web dashboard `/api/chat`, and gateway-owned desktop turns passed no system prompt to
+    the provider, so the model could not see `SOUL.md` identity, memory, or the skills index.
+  - Gateway sessions with no explicit capability toolsets now use the production tool runtime
+    (files, terminal, web, memory, skills, cron, delegation, etc.) instead of an empty registry;
+    explicit `clarify`/`code_execution` capability sessions keep their least-privilege surface.
+    Detached gateway side agents also receive the profile system prompt. Added Rust regressions
+    for non-tool chat, desktop gateway system prompt + production tools, and harness checks for
+    CLI and actual hidden-desktop CDP requests.
+  - CLI `chat` and the REPL now run the production tool loop by default like upstream Hermes
+    (`--tools` remains accepted; hidden `--no-tools` opts out). Existing `--tools` limit flags no
+    longer require the redundant flag.
+
+- **Remaining parity closed — `/update`, `/debug`, own-client MiniMax OAuth, live `update --check`**:
+  - `/update` in the REPL now asks for confirmation on a TTY (or accepts `--yes`/`-y`), relaunches
+    through the current binary's `update` command preserving the active profile and
+    `--ignore-user-config`, and returns the updater's exit code instead of claiming live updates
+    are unimplemented. Installed Windows builds now perform live release-feed metadata discovery
+    for `hermex update --check` and report up-to-date or available releases; offline `--plan`
+    preflight remains deterministic. Release-tag matching now accepts `v1.1.2-pN-rs` patch tags
+    for an untagged base-version build (and still treats distinct patch tags as updates). Setup/
+    update preflight notes no longer claim interactive setup or network discovery is missing.
+  - `hermex debug share` now uploads an allowlisted public summary (config keys, log scan counts,
+    version/platform; no log text, messages, paths, or env values), defaults to 1-day expiry,
+    requires `--yes` in non-interactive runs, falls back to dpaste with an explicit warning,
+    tracks paste.rs uploads in `pastes/pending.json`, and deletes paste.rs uploads through
+    `hermex debug delete` (dpaste refuses deletion). `--nous` fails closed with Hermex Router
+    guidance. Added `/debug [local|upload]` to the REPL with a no-upload privacy notice by default.
+    Added loopback paste fixtures and harness checks for public-summary redaction, delete, dpaste
+    fallback/refusal, and `/debug` no-upload.
+  - Added MiniMax own-client OAuth user-code/PKCE flow (`src/provider/minimax.rs`):
+    `HERMEX_MINIMAX_OAUTH_CLIENT_ID` (profile `.env`, process env, or `--client-id`) with global/CN
+    endpoints, state validation, token exchange, refresh, CLI `auth add minimax-oauth --type oauth`
+    and desktop `/api/providers/oauth/minimax-oauth/{start,poll}` routes. Qwen OAuth now imports an
+    existing external Qwen CLI credential file instead of refusing the provider. Runtime resolves
+    and refreshes stored MiniMax and xAI tokens using the operator's own client ID; binary scans
+    assert upstream public MiniMax/Qwen client IDs are absent. Updated `docs/COMPLIANCE.md`,
+    README, and migration guidance.
+  - Memory provider OAuth start/status now return the upstream-shaped 404
+    `{name} does not support OAuth connect` instead of 501; updated route tests and docs.
+
+- **Session auto-naming parity**:
+  - The first real user message on an untitled eligible session now receives an instant
+    deterministic derived title ported from upstream `agent/title_generator.py` prompt/rules
+    (including word-boundary truncation with a 48-character ellipsis), persisted to the durable
+    session row and emitted as `session.title` followed by refreshed `session.info`.
+  - One bounded best-effort provider JSON title upgrade matches upstream guards and respects
+    `auxiliary.title_generation.enabled`, `model_upgrade_enabled`, and `language`. Explicit
+    `session.create`/`session.title` titles and hydrated titles are preserved; a race-safe
+    provenance marker prevents late model titles from overwriting manual renames; duplicate live
+    titles are deduplicated with ` #2`; hidden/oneshot/tool/cron sessions are skipped; provider
+    failure never fails the turn; derived placeholders are retried on user turns 2–3.
+  - Deliberate limitations (recorded as fixed-not-ported-bug notes; not a full-parity claim):
+    no auxiliary provider/model pinning or `response_format`/`max_tokens` knobs; the upgrade uses
+    the configured gateway route and may run concurrently on self-hosted single-slot providers;
+    no auxiliary call is made in the provider-unavailable path.
+  - Tests: `tests/gateway_core.rs` 19 passed and `tests/gateway_desktop.rs` 10 passed; harness
+    adds `desktop.session.auto-name`.
+
+- **Hermex Market — sections, Hermes plugin catalog/download, and deployed-agent workflow**:
+  - `/api/market/overview` now reports the Hermex coming-soon section, available Hermes plugin
+    section, and deploy profiles/models/reasoning levels. `/api/market/hermes/catalog` serves
+    four pinned built-ins with cache/refresh (`HERMEX_MARKET_CATALOG_URL`, honest error fallback)
+    and query filtering; `/api/market/hermes/download` supports GitHub and opt-in local git
+    sources with SHA checkout verification, safe subdirectory copy, size/symlink guards, and
+    reuse.
+  - `/api/market/deployments` implements create/list/get/cancel/install/share with a real async
+    agent spawn (`HERMEX_MARKET_AGENT_BIN` or current executable, brief/reference/workspace,
+    bounded `--in --tools --max-tool-rounds 24 --max-turns 32 --yolo`, log tail). Post-run
+    manifest, entrypoint, and audit validation gates installability; install uses
+    `PluginLifecycle::open/install/enable`; sharing writes a self-contained
+    README/reference.json/tests.json/plugin copy with no upload. Unknown-profile deploy returns
+    the expected transport 404.
+  - Desktop Capabilities page exposes Hermex Market sections, search/refresh, download and
+    deploy dialog with polling/checks/log, Install only after validation, Share path/README
+    preview, custom source, and error states; the Plugins catalog reads
+    `/api/market/hermes/catalog` when the desktop bridge is present (`capabilities/index.tsx`,
+    `catalog/catalog-data.ts`, `market/hermex-market.tsx` + test).
+  - Tests: `tests/market.rs` 5 passed; `cargo check --all-targets --locked` passed; renderer
+    vitest 11 focused / 64 plugins-tab / 108 capabilities passed; Vite build, brand patch
+    (5,578 labels across 45 files), and bridge embed completed. Harness adds `api.market.*`,
+    `api.market.hermes.download-local-git`, and `desktop.market.*`.
+
+- **Version consistency and desktop/remote update**:
+  - Unified version parsing/ordering (`1.1.2-rs < 1.1.2-p1-rs < 1.1.2-p2-rs`) in
+    `src/operations.rs`; `build_version()` now backs `/api/status`, `/api/health`,
+    `system.stats`, dashboard, CLI/version surfaces, and `serve` readiness JSON. The desktop
+    bridge removed its hardcoded `1.1.1` fallback and exposes local app/client plus scoped remote
+    backend versions (readiness, then remote `/api/status` fallback).
+  - Update check selects the highest non-draft release; update apply honestly classifies an
+    installed upgrade, already-current, or source-tree manual fallback; staged/post-swap binaries
+    must match the exact release tag; the unified Windows binary updates both halves. Managed
+    SSH updates (`hermes:remote:update-managed`, `connections.updateManaged`/`updateAll`) run
+    remote `hermex update --yes --no-gateway-restart`, verify pre/post versions, cycle the
+    tunnel and re-verify health, refuse upstream Hermes honestly, and handle busy,
+    target-changed, and cloud-managed connections.
+  - Known gap: POSIX remote self-update is not implemented — a managed remote update returns an
+    honest `update-failed` with manual guidance when the binary version is unchanged; Windows
+    has the atomic update path.
+  - Tests: `desktop/bridge/desktop-bridge.test.mjs` passed; unit tests in `src/operations.rs`
+    (2) and `src/cli/update.rs` (3) passed; `tests/version_v110.rs` 3 passed;
+    `tests/update_windows.rs` 4 passed; `tests/web_api_routes.rs` 7 passed; Tauri `lib` 19
+    passed; `cargo check --all-targets --locked` and `cargo fmt -- --check` passed.
+
+- **Base skills sync and Hermex skill pack expansion**:
+  - Synced upstream v1.1.1 base skills (`autonomous-ai-agents/computer-use` with references,
+    `autonomous-ai-agents/hermes-agent`, `productivity/microsoft-office`, `productivity/pdf`, and
+    associated skill tests). Hermex-only extras stay under `skills/hermex/` with the expanded
+    `hermex-agent` skill plus four reference docs (`cli-reference.md`,
+    `desktop-gateway-and-release.md`, `profiles-memory-skills.md`, `tools-and-runtime.md`),
+    `hermes-plugin-build`, `hermes-plugin-to-rust`, `hermex-self-upgrade`, and the README
+    oracle/provenance checklist.
+
+- **Sidebar refresh on connection/profile switch and bounded remote timeout**:
+  - `use-sidebar-background-refresh.ts` now keys refresh scope by `(connectionId, profile)`,
+    revalidates on connection/profile switches on the same chat route, and refreshes when the
+    gateway opens, so a remote→local switch no longer leaves a stale or empty list painted.
+    Renderer test 2 passed. Remote SSH request timeout caps raised to 60s in
+    `desktop/bridge/desktop-bridge.js` and `desktop/tauri/src/remote.rs`; harness covers
+    `desktop.sidebar.*` and `desktop.remote-hung.*`.
+
+- **Reasoning pill and gateway policy fields**:
+  - Gateway session create/info/snapshot/mutate now always emit `reasoning_effort`,
+    `reasoning_effort_wire`, `service_tier`, and `fast`, so the Desktop reasoning pill resolves
+    after create/resume instead of waiting forever; `false`/`disabled` normalize to `none`,
+    `ultra` maps to wire `max`, and `session.mutate` updates the fields. Covered by gateway
+    tests (`tests/gateway_core.rs`, `tests/gateway_desktop.rs`) and harness
+    `desktop.reasoning-pill.resolved-after-create`.
+
+- **Harness coverage added for v1.1.2-p2-rs**:
+  - The working-tree harness now includes `desktop.reasoning-pill.resolved-after-create`,
+    Hermex Market API/UI/download checks (`api.market.*`, `api.market.hermes.download-local-git`,
+    `desktop.market.*`), version parity checks (`version.cli-identity`, `version.api.matches-cli`,
+    `version.api.system-stats-parity`, `version.update-check.current-consistent`,
+    `desktop.version.api-status`, `desktop.version.client-backend-parity`), session auto-naming
+    (`desktop.session.auto-name`), bridge/MCP/plugin checks (`tool.mcp.default-enabled-stdio`,
+    `api.mcp.*`, `api.toolsets.*`, `plugin.provenance.descriptions-and-references`), plus
+    `desktop/bridge/desktop-bridge.test.mjs` for remote version/update and honest fallback.
+    Final rebuilt-binary E2E harness passed: `HARNESS_EXIT=0`, 13/13 surfaces, **303 checks
+    passed, 0 failed, 3 external** (`external.owner-accounts`, `external.azure-signing`,
+    `external.whatsapp-accounts`); JSON `target/agent-e2e-p2-final.json`, log
+    `target/agent-e2e-p2-final.log` (temp cleanup false). Surface results: `cli.families` 93,
+    `chat.providers` 3, `providers.custom` 59, `tools` 11+1 ext, `sessions` 5, `gateway` 8,
+    `messaging` 4, `config.migration` 23, `nous.router` 10, `update.install` 19+1 ext,
+    `desktop.ui` 61+1 ext, `providers.deploy_tls` 4, `isolation` 3. Binaries: CLI
+    `target/release/hermes-agent-rs.exe` SHA-256
+    `3b5b263d694df463a2636c63c5c3922657da37c0274a14ceb0e0c03cea9cbacf` (Hermex v1.1.2-p2-rs);
+    Tauri CDP `desktop/tauri/target/release/hermex-desktop.exe` SHA-256
+    `59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`. Harness-only
+    reliability fixes (`navigateSettingsRow` retry + model picker polling in
+    `desktop_e2e.mjs`) were applied; binaries were unchanged and all checks remained strict.
+    Commit/push/tag/release remain pending until release publication.
+
+- **CLI/agent named custom provider resolution fix**:
+  - `Agent::chat_with_tools_options_inner` bypassed profile-aware `resolve_provider` and called
+    the deterministic registry directly, so default tool-enabled CLI chat rejected configured
+    named custom providers (`providers.<name>` / legacy `custom_providers`) with
+    `unsupported provider "persistmock"` even though status/config/API showed them. Tool turns
+    now use `resolve_provider`; shared custom endpoint lookup supports both `providers.<name>`
+    and legacy `custom_providers` (list/dict) across lookup, base-URL matching, and listing;
+    explicit `--provider <named-custom>` without a model selects that entry's stored model;
+    route validation accepts only actually configured providers with a base URL (unknown still
+    fails); web `/api/chat`, ACP, delegate child, profile model assignment validation, and serve
+    gateway keyless detection all use profile-aware resolution.
+  - Tests: `tests/provider_runtime.rs` 19 passed (named custom provider tool-turn regression),
+    `tests/provider_custom_route.rs` 3 passed (named and legacy `custom_providers` route/
+    credentials/explicit-model regressions), `tests/config_semantics.rs` 12 passed.
+
+- **Deploy exact-path harness check and plugin provenance follow-ups**:
+  - The Deploy exact-path harness assertion now accounts for gateway sessions intentionally
+    advertising production tools: it rejects explicit empty `"tools":[]`/malformed tools and
+    requires any present tools to be non-empty valid OpenAI function-tool objects, while keeping
+    the auth/model/stream/`DEPLOY_TLS_OK` assertions. No product path emits `"tools":[]`
+    (provider encoders guard non-empty; `tests/provider_deploy_shape.rs` pins this).
+    `plugins/README.md` now explicitly references `plugins/secure-input/README.md` so
+    `plugin.provenance.descriptions-and-references` sees every required literal.
+  - Status: fixed locally; final rebuilt-binary harness passed (13/13 surfaces, 303 checks, 0
+    failed, 3 external; JSON/log above). Commit/push/tag/release pending until release
+    publication.
+
 ## v1.1.2-p1-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 
 - **OAuth fork-credential audit and policy fix**: confirmed Hermex source, git history, binaries,

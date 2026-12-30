@@ -3,18 +3,183 @@
 The active target is the **entire Hermes Agent v1.1.1 release** (successor to v1.1.0; pin updated).
 This document is a live ledger of the candidate, not a claim of owner acceptance.
 
-**Ordered work lives in [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md)** — 23 lanes, 218 items, each
-closed only by a passing merged-tree gate plus recorded evidence. That file is the plan of
-record; this ledger states where the candidate stands.
+**Ordered work lives in [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md)** — 23 lanes and 218 closed
+items, plus the open **L23 v1.1.2-p2-rs catch-up** section (lanes, bug lanes, and Rust Anything
+parity lane; fixed locally, focused tests pass; final rebuilt-binary full harness passed — pending
+commit/push/tag/release), each closed only by a passing merged-tree gate plus recorded evidence.
+That file is the plan of record; this ledger states where the candidate stands.
+
+## Current candidate work (v1.1.2-p2-rs) — fixed locally, focused tests pass; final rebuilt-binary full harness passed; pending commit/push/tag/release
+
+Uncommitted working-tree work on top of the published `v1.1.2-p1-rs` tag (`c05d474`); p2 commit,
+tag, CI run, release asset, and release publication are still pending. Feature workers report
+focused tests green (details in `PORT-CHECKLIST.md` → "v1.1.2 patch catch-up — L23"); earlier
+docs-parity-worker evidence for MCP/toolsets/provenance, session prompt/tools,
+`/update`/`/debug`, MiniMax/Qwen OAuth, memory OAuth 404 and live update check is retained in
+`CHANGELOG.md` and lanes L23-01…L23-04. All lanes remain open pending commit/push/tag/release.
+
+**Final rebuilt-binary full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed,
+0 failed, 3 external** (`external.owner-accounts`, `external.azure-signing`,
+`external.whatsapp-accounts`); JSON `target/agent-e2e-p2-final.json`, log
+`target/agent-e2e-p2-final.log` (temp cleanup false). Surfaces: `cli.families` 93,
+`chat.providers` 3, `providers.custom` 59, `tools` 11+1 ext, `sessions` 5, `gateway` 8,
+`messaging` 4, `config.migration` 23, `nous.router` 10, `update.install` 19+1 ext,
+`desktop.ui` 61+1 ext, `providers.deploy_tls` 4, `isolation` 3. Binaries: CLI
+`target/release/hermes-agent-rs.exe` SHA-256
+`3b5b263d694df463a2636c63c5c3922657da37c0274a14ceb0e0c03cea9cbacf` (Hermex v1.1.2-p2-rs);
+Tauri CDP `desktop/tauri/target/release/hermex-desktop.exe` SHA-256
+`59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`. Harness-only reliability
+fixes (`navigateSettingsRow` retry + model picker polling in `desktop_e2e.mjs`) applied; binaries
+unchanged, all checks strict. Follow-up fixes included named custom provider resolution,
+plugin provenance README literal, and the corrected Deploy exact-path assertion.
+**Commit/push/tag/release remain pending until release publication reports.**
+
+- **Parity / bug lanes (fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release):**
+  - L23-01 / BUG-01 — session system prompt (`SOUL.md`), memory, skills index, and default
+    production tools across CLI, dashboard, and gateway/desktop turns.
+  - L23-02 — `/update` REPL confirm/relaunch, `/debug` share/delete, own-client MiniMax OAuth +
+    Qwen credential import, memory OAuth 404, live `update --check`.
+  - L23-03 / BUG-07 — MCP default enablement, configurable toolsets, bounded MCP runtime, stdio
+    probe, and toolset persistence.
+  - L23-04 / BUG-08 — plugin provenance docs/catalog and secure-input toggle.
+  - L23-05 — base upstream skills sync and Hermex skill pack expansion.
+  - L23-06 / BUG-02 — reasoning pill/gateway `reasoning_effort` fields.
+  - L23-07 / BUG-03, BUG-04 — sidebar refresh on connection/profile switch plus 60s remote
+    timeout and stale-session cache revalidation.
+  - L23-08 / BUG-05, BUG-06 — client/backend/remote `build_version` consistency, desktop and
+    remote update apply, release-list check, numeric patch ordering, honest unavailable fallback,
+    remote version mismatch/update handling, and refusal to update upstream Hermes remotes.
+    Known gap: POSIX remote self-update not implemented (honest `update-failed` + manual
+    guidance; Windows atomic path exists).
+  - L23-09 / BUG-09 — session auto-naming parity (deliberate limitations recorded as
+    fixed-not-ported-bug notes; not a full-parity claim).
+  - L23-10 / BUG-10 — Hermex Market sections, direct Hermes plugin download, deployed-agent
+    rebuild/test/install/share workflow, and Desktop UI.
+  - L23-11 / BUG-11 — CLI/agent named custom provider resolution (`providers.<name>` and legacy
+    `custom_providers`; tool turns use profile-aware `resolve_provider`; explicit model selection,
+    route validation, web/ACP/delegate/profile/serve paths profile-aware).
+  - L23-12 / BUG-12 — partial-harness follow-ups: Deploy exact-path assertion corrected for
+    intentional production tools (empty/malformed rejected) and plugin provenance README literal
+    fixed.
+
+### Rust Anything parity lane — verification complete except `size` waiver pending; gate NOT passed
+
+- **Status:** safe-load lane final state: **299/299 recorded cases**; 29 fresh + 30 boundary
+  held-out **0 fail**; fuzz/exhaustive corpora **0 mismatches**; clippy/fmt/tests/unsafe/lockfile/
+  ported/panics/runtime/side-effects/literals/coverage/api/canary/build all pass. ONLY `size`
+  fails in `parity/rust-anything/24-gate-final.json` (`passed: false`, `failed: ["size"]`; ~2,433
+  Rust code lines vs 536; frozen `Cargo.toml` has no YAML crate). `[[size]]` waiver is pending
+  user approval — **do not claim `rust-anything gate` passed.** Artifacts:
+  `parity/rust-anything/{19..24...json}`, `parity/rust-anything/safe-load-rs/src/port.rs`.
+- **Oracle pin:** Hermes Agent v1.1.1 `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`
+  (`parity/UPSTREAM-PIN.json`; snapshot `C:/Users/Richard/tools/hermes-v111`). Workspace tool
+  reports `rust-anything 6.0.0` (historical L0 verification 5.3.0).
+- **Commands:** `rust-anything --help`; `rust-anything setup`; `rust-anything go -- <slow command
+  of this app>`; `rust-anything gate` (plus whole-app `app record/replay` and
+  `obligations --check` in `PORT-CHECKLIST.md` "Gate commands").
+- **Gate criteria:** `rust-anything gate` passes only with recorded behavior matching (no
+  unaccepted known diffs/failures), held-out cases passing, tests baseline present and
+  regression-free, and no silent recording reduction; lane closure also requires the "How a line
+  is closed" rules in `PORT-CHECKLIST.md`. **Current verdict: `passed: false` with
+  `failed: ["size"]` only; waiver pending user approval, so the gate has not passed.**
+- **Policy — do not port upstream bugs:** Hermex must not reproduce upstream defects. Where
+  upstream behavior is buggy, Hermex should do better while staying near/imperceptibly identical
+  for normal users; every intentional divergence/fix is recorded in the parity ledger/report
+  (`docs/PARITY-MATRIX.md`, `PORT-CHECKLIST.md`, `PORT-DECISIONS.md`) with reason and evidence,
+  never as a silent known difference.
+- **Bug → parity line:** BUG-01→L23-01, BUG-02→L23-06, BUG-03/BUG-04→L23-07,
+  BUG-05/BUG-06→L23-08, BUG-07→L23-03, BUG-08→L23-04, BUG-09→L23-09, BUG-10→L23-10,
+  BUG-11→L23-11, BUG-12→L23-12; full table in `PORT-CHECKLIST.md`.
+
+**Pending release steps:** the final rebuilt-binary full harness has passed (13/13 surfaces, 303
+checks, 0 failed, 3 external) and focused tests are green (`gateway_core` 19, `gateway_desktop`
+10, `market` 5, `provider_runtime` 19, `provider_custom_route` 3, `config_semantics` 12, bridge
+test, `version_v110` 3, `update_windows` 4, `web_api_routes` 7, Tauri lib 19; renderer vitest
+11 focused / 64 plugins-tab / 108 capabilities, sidebar test 2; `cargo check --all-targets
+--locked` + rustfmt clean; Vite build/brand patch/bridge embed done). **Still pending:** final
+all-target offline locked release gate, **commit/push/tag `v1.1.2-p2-rs`**, CI/release workflows
+green, release assets SHA-verified, until release publication reports. Rust Anything gate remains
+unpassed solely on the `size` criterion with `[[size]]` waiver pending user approval.
+
+## GPUI lane (experimental, branch-only) — blocked
+
+**Status: BLOCKED.** GPUI is **not present in `main`/the current candidate**: no `desktop/gpui/`,
+no `gpui`/`gpui_platform` entries in root or desktop Cargo manifests/lockfiles, and no
+`.github/workflows/gpui.yml` on `main`. Tauri (`desktop/tauri`) remains the shipping desktop. This
+was a read-only investigation: no GPUI build/test/launch was run here and no UI pass is claimed.
+
+- **Where it exists:** remote branch `origin/feat/gpui-native-gui` @ `3c9c941` (2026-12-24; 7
+  ahead / 106 behind `main` @ `c05d474`; merge-base `020024b` 2026-12-23; no local branch or
+  checkout). `desktop/gpui` is a standalone workspace (`hermex-gpui`) with
+  `gpui = "=0.3.0"`, `gpui_platform = "=0.3.0"` (`x11`, `wayland` features), path dep on root
+  `hermes-agent-rs`, own lockfile, `rust-toolchain.toml` (`nightly`), source modules
+  main/app/backend/chat/sidebar/settings/text_input/markdown/theme/style/icons, 8 unit tests,
+  bundled fonts/icons, `PARITY.md`/`PROGRESS.md`/`REPORT.md`, and
+  `parity/run.sh` (12 baseline shots, threshold 0.985) + `parity/oracle_compare.sh` (6 screens vs
+  Hermes Desktop **v1.1.0** oracle `064c0c9d`). Branch workflow `.github/workflows/gpui.yml`
+  (`GPUI Desktop`) builds/tests ubuntu/macos/windows and runs a Linux-only Xvfb smoke screenshot;
+  latest branch run `51580822989` (2026-12-24) succeeded on all three OS, two earlier runs failed.
+- **Dependency/toolchain access:** crates.io reachable; `cargo search`/`cargo info` resolve
+  `gpui 0.3.0` and `gpui_platform 0.3.0` (Apache-2.0, crates.io; fetched into local cargo cache
+  during inspection, not vendored; branch lockfile includes `gpui_platform_windows`). Branch pins
+  **nightly** (gpui 0.3.0 edition 2024 uses unstable std APIs); local rustup has only stable
+  `1.99.1` msvc/gnu (active `1.99.1-x86_64-pc-windows-msvc`) — **no nightly**, so a local build
+  is blocked. `deny.toml` permits Apache-2.0/crates.io, but dependency/license/notices review and
+  owner approval are pending.
+- **Platform/evidence blockers:** branch docs report Linux 2026-12-24 fmt/clippy clean, `cargo
+  test` 8 passed, 12/12 baseline shots ≥0.985, 6/6 oracle screens (RMSE similarity
+  0.9469–0.9673), startup ~515 ms / idle ~180–194 MiB (Xvfb+lavapipe) — historical branch claims,
+  not verified here. This Windows host lacks `xvfb-run`, `xdotool`, ImageMagick
+  (`import`/`compare`), and lavapipe; Windows/macOS CI only compile/test; Windows titlebar
+  drag/`window_decorations` need real VM smoke; oracle is v1.1.0 only with six screens; known
+  gaps include simplified nested OAuth/model/cron editing and bytes-only attachments
+  (no thumbnails/lightbox/paste/session workspace staging).
+- **Validation prerequisites (all pending):** rebase/merge onto current `main` and resolve
+  v1.1.1/v1.1.2 API drift; install nightly; in `desktop/gpui` run
+  `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+  `cargo build --release`; on Linux run `parity/run.sh` + re-captured v1.1.1 `oracle_compare.sh`;
+  real Windows/macOS GUI smoke; all `GPUI Desktop` workflow jobs green on the PR; upstream UI
+  comparison + owner signoff per `TEAM.md`; license/notices/packaging/release wiring before any
+  Tauri replacement. Full lane details and GPUI-01…05 items are in `PORT-CHECKLIST.md`.
+
+## Shared frontend/runtime + optional headless backend lane (design, pending implementation)
+
+**Status: DESIGN / PENDING IMPLEMENTATION — no implementation or performance measurement is
+claimed.** Read-only audit and implementation-ready design: [`docs/FRONTEND-RUNTIME.md`](docs/FRONTEND-RUNTIME.md)
+(plan items `RT-01…RT-07` in `PORT-CHECKLIST.md`).
+
+- **Today (verified in source):** Tauri (`desktop/tauri`) embeds an in-process web server +
+  gateway on loopback ephemeral ports and Tauri-only single-instance handshake; closes with the
+  window; Windows unified `hermex.exe` is the Tauri build. GPUI (`origin/feat/gpui-native-gui`
+  only) is a separate crate with its own in-process loopback backend and no Tauri/wry/WebView2
+  crates. `hermex serve` is foreground-only, loopback-only, prints a JSON readiness token for
+  SSH attach, and persists `serve.json` without token; no local attach client, no per-profile
+  backend lock, and no static renderer serving (`static_dir` unset). Opt-in packaging entries
+  (Windows `-Autostart` Scheduled Task, `packaging/hermex.service` systemd user unit) call
+  `hermex gateway run`, which the current CLI parser does not implement — no working
+  terminal-free backend/service today. Cron has a per-profile owner lock; MCP caches/servers
+  remain per-process.
+- **Proposed:** split CLI/backend (`hermex`, no Tauri), `hermex-desktop` (Tauri) and
+  `hermex-gpui` launchers sharing one `ProfileHome`; one backend per profile via runtime lock +
+  loopback discovery/token file; frontends attach to a running backend or embed one when none
+  runs; opt-in per-user logon task / systemd user unit / LaunchAgent (`hermex service…`, not
+  Windows SCM service by default; off by default, explicit uninstall); explicit `--web-ui`
+  static serving with no browser auto-launch; token rotation, version handshake, coherent
+  update/restart; measured process-tree RAM/process-count acceptance for GPUI-only (zero
+  Tauri/WebView2), Tauri-only (zero GPUI), backend-only (zero frontends), and shared daemon
+  (one backend). GPUI UI parity still depends on the blocked GPUI lane.
 
 ## Pinned identity
 
 - Candidate root: this repository (`Vonix-Network/Hermex`, branch `main` after PR merges)
-- Latest release tag: `v1.1.1-p7-rs` (profile alias parity plus p6's Codex/all-provider
-  picker restoration, CLI profile lifecycle, v1.1.1 bridge/HTTP/RPC contract closure,
-  installer/harness/CI fixes; published `2026-12-28T05:58:39Z`; installed binary on this host
-  remains `v1.1.1-p4-rs` while operator PID 45048 runs; evidence in `CHANGELOG.md` and
-  `docs/APP-FUNCTIONAL-SWEEP.md`)
+- Latest release tag: `v1.1.2-p1-rs` (`c05d474`, newest tag by
+  `git tag --sort=-v:refname`: OAuth own-client audit/policy fix and license/notices packaging;
+  content in `CHANGELOG.md`). Current working candidate: `v1.1.2-p2-rs` — **fixed locally,
+  focused tests pass; final rebuilt-binary full harness passed; pending commit/push/tag/release**
+  (see "Current candidate work" above). Installed binary on this host
+  remains `v1.1.1-p4-rs` while operator PID 45048 runs; historical release evidence (through
+  `v1.1.1-p7-rs`, published `2026-12-28T05:58:39Z`) remains in `CHANGELOG.md` and
+  `docs/APP-FUNCTIONAL-SWEEP.md`.
 - Upstream tag: `v1.1.1`
 - Upstream commit: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (`parity/UPSTREAM-PIN.json`)
 - Upstream tree: `7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3`
@@ -85,11 +250,14 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 | Parity audit | PASS (`parity/AUDIT.md`, `parity/NON-FUNCTIONAL.json`) |
 | Generated docs | historical `DOCS_OK` against v1.1.0 snapshot; v1.1.1 upstream inventory/contract evidence in `docs/PARITY-MATRIX.md` and `docs/APP-FUNCTIONAL-SWEEP.md` |
 | Release workflow | PASS — `v1.1.1-p7-rs`: build-release run `52233690742`, desktop run `52233690739` (renderer v1.1.1, Tauri Windows, full `agent-e2e` 13/13 incl. alias, release attachment), CI-main `52227860755`/`52229336773` and windows-install-e2e `52227861058` green; p6 runs `52227882309`/`52227882323` also green |
+| Current candidate `v1.1.2-p2-rs` | **fixed locally, focused tests pass; final rebuilt-binary full harness passed — pending commit/push/tag/release** — uncommitted working tree; focused tests reported green (gateway_core 19, gateway_desktop 10, market 5, provider_runtime 19, provider_custom_route 3, config_semantics 12, desktop bridge test, version_v110 3, update_windows 4, web_api_routes 7, Tauri lib 19, renderer vitest 11/64/108, sidebar test 2; `cargo check --all-targets --locked` + rustfmt clean; Vite build/brand patch/bridge embed done). **Final full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed, 0 failed, 3 external; JSON `target/agent-e2e-p2-final.json`, log `target/agent-e2e-p2-final.log`; CLI SHA-256 `3b5b263d694df463a2636c63c5c3922657da37c0274a14ceb0e0c03cea9cbacf` (Hermex v1.1.2-p2-rs), Tauri CDP SHA-256 `59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`; harness-only reliability fixes (`navigateSettingsRow` retry + model picker polling in `desktop_e2e.mjs`) applied, binaries unchanged, checks strict.** Follow-up fixes landed: named custom provider resolution (L23-11), Deploy exact-path assertion and plugin provenance README literal (L23-12). Still pending commit/push/tag/release, CI/release workflows, release assets; POSIX remote self-update gap and Rust Anything `size` waiver pending recorded |
+| GPUI lane (experimental) | **blocked** — branch-only on `origin/feat/gpui-native-gui` @ `3c9c941`; not in `main`/candidate (`desktop/gpui`, gpui deps, `gpui.yml` absent); branch CI run `51580822989` passed ubuntu/macos/windows compile/test (2026-12-24); local validation blocked by no nightly toolchain + missing Linux Xvfb/lavapipe/xdotool/ImageMagick; v1.1.0-only oracle, no Windows GUI smoke, no owner signoff; Tauri remains shipping desktop |
+| Shared frontend/runtime + optional headless backend lane | **design only / pending implementation** — audit and implementation-ready design in [`docs/FRONTEND-RUNTIME.md`](docs/FRONTEND-RUNTIME.md); separate GPUI/Tauri launchers, per-profile single-instance attach/arbitration, opt-in per-user backend service, and RAM/process acceptance criteria are **not implemented and not measured**; no performance claim; `RT-01…RT-07` in `PORT-CHECKLIST.md` |
 | Release assets | `hermex-linux-x64.tar.gz` + compatibility alias `hermes-agent-rs-linux-x64.tar.gz`, unified `hermex-windows-x64.zip` (34,450,967 bytes, SHA-256 `cba6380e84042df98e63d7ddd88465708fb1e2a6b44a099d7e3962013b0efa45`), per-asset `.sha256` + `SHA256SUMS`; SHA-256 verified for p7 |
 | Release envelope | release binary measured in `parity/NON-FUNCTIONAL.json` (cap 24 MiB) |
 | Windows-host proof 2026-12-28 | `v1.1.1-p7-rs` published (assets SHA-verified); CI full desktop harness passed **13/13 surfaces / 229 checks** (`desktop.ui 51/0`, `config.migration 13/0` incl. alias), contract inventory against pinned v1.1.1 **0 known gaps**, live Codex `CODEX_LIVE_OK` and profile CLI lifecycle+alias live-verified; installed binary remains `v1.1.1-p4-rs` because operator PID 45048 is active (no kill/restart/install disturbance). Prior installed proofs p4/p3/p1/v1.1.1/p6-p7 history in `docs/APP-FUNCTIONAL-SWEEP.md`; standing approval in `docs/RELEASE-READINESS.md` §C. |
 | Owner acceptance / release approval | **Standing approval granted** (Pargon, 26 Dec 2026 18:55 EST): builder may tag/publish new Hermex releases without asking; install released build on this Windows host and track upstream sync. Verbatim in `docs/RELEASE-READINESS.md` §C. |
-| Owner acceptance | Releases through `v1.1.1-p7-rs` published under standing approval; installed p4 binary live-verified on this host; p6/p7 live-verified from the release/CI builds; install of p5/p6/p7 deferred while operator PID 45048 is running. |
+| Owner acceptance | Latest tag `v1.1.2-p1-rs` (OAuth own-client policy + license/notices packaging); releases through `v1.1.1-p7-rs` have full CI/release proof in this ledger; `v1.1.2-p2-rs` candidate is fixed locally with focused tests passing and final rebuilt-binary full harness passed (13/13 surfaces, 303 checks), pending commit/push/tag/release. Installed p4 binary live-verified on this host; install of later builds deferred while operator PID 45048 is running. |
 
 ## Latest release proof (v1.1.1-p7-rs)
 
@@ -142,10 +310,11 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 
 ## Open items
 
-`PORT-CHECKLIST.md` is the authoritative plan of record and currently reads **218 / 218 items
-closed** (L18, L20, L21, L22 and L19 included; verified with `scripts/parity/checklist-count.py`).
-No checklist lane item remains open. The remaining non-lane items are the accepted deferrals and
-owner-side proofs:
+`PORT-CHECKLIST.md` is the authoritative plan of record: the legacy table reads **218 / 218 items
+closed** for L16–L22 (verified with `scripts/parity/checklist-count.py`), while the new **L23
+v1.1.2-p2-rs catch-up is open pending commit/push/tag/release** (final rebuilt-binary full harness
+passed; not yet counted in that table).
+The remaining non-lane items are the accepted deferrals and owner-side proofs:
 
 - L14-04 Windows-host install/launch proof (D10) — closed: installed and driven live on this
   Windows 11 host (`v1.1.1-rs` and `v1.1.1-p1-rs`).
@@ -162,7 +331,15 @@ owner-side proofs:
   (Claude Code/Codex CLI) live-verified by the harness.
 - L19/D24/D28/D29 desktop lane — Tauri ships the pinned upstream v1.1.1 renderer (Hermex overlay
   applied); a visual Electron-oracle pixel diff remains an owner-approved follow-up.
-- GPUI desktop is experimental on `feat/gpui-native-gui` and does not replace Tauri.
+- GPUI desktop is experimental on `origin/feat/gpui-native-gui` @ `3c9c941` and does not replace
+  Tauri; it is not merged into `main`/this candidate (`desktop/gpui`, gpui deps and `gpui.yml` are
+  absent here). Validation is blocked locally by no nightly toolchain and no Linux
+  Xvfb/lavapipe/xdotool/ImageMagick; branch CI `51580822989` only proves ubuntu/macos/windows
+  compile/test on 2026-12-24, with a v1.1.0-only oracle, Linux-only GUI smoke and no Windows GUI
+  smoke/owner signoff; see the GPUI lane section above and `PORT-CHECKLIST.md` GPUI-01…05.
+- Shared frontend/runtime and optional headless backend is **design/pending only** — see
+  [`docs/FRONTEND-RUNTIME.md`](docs/FRONTEND-RUNTIME.md) and `RT-01…RT-07` in
+  `PORT-CHECKLIST.md`; no implementation, build, or RAM/process measurement is claimed.
 - Phase 0 team-enablement items live in `TEAM.md` §7; current state is tracked in the PR #1
   ledger (CI gates, protected `main`, `v*-rs` tag rule, draft releases, CODEOWNERS).
 

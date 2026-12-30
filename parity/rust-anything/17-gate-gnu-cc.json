@@ -1,0 +1,200 @@
+{
+  "schema": "rust-anything/gate@1",
+  "at": "2026-12-30T07:08:49Z",
+  "port": "d46a4beab6daa2ef",
+  "verifier_id": "279465cd279374d67cf2b9f733a89ff03a8982e658d14c9b56085d5218863fd7",
+  "passed": false,
+  "failed": [
+    "cargo test",
+    "ported",
+    "panics",
+    "build"
+  ],
+  "answer": "not_ready",
+  "say": "Not ready. The comparison has not run. Not known: recorded calls: the port does not build; the conditions of hermes_yaml.py: they could not be watched; new inputs: the recorded calls come first. Failed checks: cargo test, ported, panics, build.",
+  "claims_schema": "rust-anything/claims@1",
+  "claims": [
+    {
+      "id": "behavior",
+      "against": "original",
+      "outcome": "not_run",
+      "level": "unknown",
+      "scope": "recorded calls",
+      "inputs": null,
+      "bound": null,
+      "tool": null,
+      "reason": "the port does not build",
+      "rests_on": [],
+      "next": {
+        "argv": null,
+        "why": "settle what the failed checks name first"
+      }
+    },
+    {
+      "id": "conditions-unread",
+      "against": "original",
+      "outcome": "not_run",
+      "level": "unknown",
+      "scope": "the conditions of hermes_yaml.py",
+      "inputs": null,
+      "bound": null,
+      "tool": null,
+      "reason": "they could not be watched",
+      "rests_on": [],
+      "next": {
+        "argv": null,
+        "why": "read that part of the original: the tool could not settle it"
+      }
+    },
+    {
+      "id": "held-out",
+      "against": "original",
+      "outcome": "not_run",
+      "level": "unknown",
+      "scope": "new inputs",
+      "inputs": null,
+      "bound": null,
+      "tool": null,
+      "reason": "the recorded calls come first",
+      "rests_on": [],
+      "next": {
+        "argv": null,
+        "why": "settle the recorded calls first, then run the gate again"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "fmt",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "formatted",
+      "duration_ms": 569
+    },
+    {
+      "name": "clippy",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no warnings",
+      "duration_ms": 24473
+    },
+    {
+      "name": "cargo test",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "error: error calling dlltool 'dlltool.exe': program not found\nerror: could not compile `pyo3-ffi` (lib) due to 1 previous error",
+      "fix": "cargo test --manifest-path \"rust\\safe-load-rs/Cargo.toml\"",
+      "duration_ms": 8799
+    },
+    {
+      "name": "unsafe",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no unsafe code",
+      "duration_ms": 5
+    },
+    {
+      "name": "lockfile",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "Cargo.lock matches Cargo.toml",
+      "duration_ms": 271
+    },
+    {
+      "name": "ported",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "1 place in port.rs still `unimplemented!`, `todo!` or a function that only panics",
+      "fix": "port the functions still stubbed in rust\\safe-load-rs/src/port.rs, then `rust-anything gate \"rust\\safe-load-rs\"` again",
+      "duration_ms": 1
+    },
+    {
+      "name": "size",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "5 lines of Rust in 1 file for 162 lines of Python in 1 file (the unit) (0.0x)",
+      "duration_ms": 3
+    },
+    {
+      "name": "literals",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no recorded values written into the port",
+      "duration_ms": 13
+    },
+    {
+      "name": "runtime",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no program started, no library loaded, no file included from outside the crate or from the recording",
+      "duration_ms": 34
+    },
+    {
+      "name": "spawns",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the port starts no other program",
+      "duration_ms": 7
+    },
+    {
+      "name": "tests",
+      "passed": true,
+      "outcome": "not_run",
+      "detail": "0 tests, 0 assertions; saved as the baseline once gate passes",
+      "reason": "no baseline to compare with",
+      "duration_ms": 10
+    },
+    {
+      "name": "error cases",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the original fails on purpose nowhere",
+      "duration_ms": 22
+    },
+    {
+      "name": "side effects",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "found no direct call that changes a file, uses the network or starts a program (direct calls only: what a method of another object, another file or a package does is not read)"
+    },
+    {
+      "name": "panics",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "the original returns an error here, so the port must too (return Err), or mark a state the original also treats as impossible with `// INFALLIBLE: <why>`\nsrc/port.rs:13 `unimplemented!(` in safe_load",
+      "fix": "rust-anything diff \"rust\\safe-load-rs\" to see the cases where the port's errors differ",
+      "duration_ms": 5
+    },
+    {
+      "name": "build",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "   Compiling safe-load-rs v0.1.0 (rust\\safe-load-rs)\n   Compiling once_cell v1.21.4\n   Compiling itoa v1.0.19\n   Compiling memchr v2.8.4\n   Compiling foldhash v0.2.0\n   Compiling cc v1.16.0\n   Compiling indexmap v2.15.0\n   Compiling pyo3-build-config v0.30.1\n   Compiling syn v3.0.12\n   Compiling pyo3-ffi v0.30.1\n   Compiling pyo3 v0.30.1\n   Compiling libmimalloc-sys v0.1.49\nerror: error calling dlltool 'dlltool.exe': program not found\nerror: could not compile `pyo3-ffi` (lib) due to 1 previous error\nwarning: build failed, waiting for other jobs to finish...",
+      "fix": "fix the compile error above, then `rust-anything build \"rust\\safe-load-rs\"`",
+      "duration_ms": 18507
+    },
+    {
+      "name": "recording",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "299 cases recorded, unchanged since `record` wrote it, from an original that has not changed; record generated 299 and dropped 0",
+      "duration_ms": 522
+    },
+    {
+      "name": "coverage",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the recorded cases ran 55 of the original's 117 lines (47%); never ran: hermes_yaml.py: 22, 74-77, 79, 99, 106, 120-133, 152-155, 164-166, 168-187, 189-190, 195-196, 201-209 (add inputs that reach them, e.g. `record --from-tests`); unknown which outcomes of the conditions of hermes_yaml.py were reached (they could not be watched)",
+      "duration_ms": 6
+    }
+  ],
+  "comparison": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "unchecked_messages": 133,
+    "known_diffs": 0,
+    "dropped": 0
+  },
+  "notes": []
+}

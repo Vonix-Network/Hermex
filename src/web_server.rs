@@ -394,7 +394,7 @@ impl WebServer {
             .config
             .provider_factory
             .clone()
-            .unwrap_or_else(default_provider_factory);
+            .unwrap_or_else(|| default_provider_factory(self.config.profile.clone()));
         ensure_private_upload_dir(&self.config.upload_dir)?;
         let listener = TcpListener::bind(self.config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
@@ -533,8 +533,19 @@ pub fn configured_provider_api_key(home: &ProfileHome, provider: &str) -> Option
         .map(|credential| credential.key.expose().to_owned())
 }
 
-fn default_provider_factory() -> ProviderFactory {
-    Arc::new(|route| default_provider_registry().resolve(route))
+fn default_provider_factory(home: ProfileHome) -> ProviderFactory {
+    Arc::new(move |route| {
+        let canonical = crate::provider::runtime::canonical_provider(&route.provider);
+        if canonical == "mock" {
+            return default_provider_registry().resolve(route);
+        }
+        if crate::provider::runtime::supports(&canonical)
+            || crate::custom_endpoints::provider_entry(&home, &route.provider).is_some()
+        {
+            return crate::provider::runtime::build_provider(&home, route);
+        }
+        default_provider_registry().resolve(route)
+    })
 }
 
 fn generate_token() -> String {
@@ -1744,7 +1755,7 @@ fn status_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
         200,
         &json!({
             "status": "ok",
-            "version": crate::operations::RELEASE_VERSION,
+            "version": crate::operations::build_version(),
             "profile": state.config.profile.name,
             "provider_configured": configured,
         }),
@@ -2913,11 +2924,12 @@ fn skills_route(state: &Arc<ServerState>, request: &Request) -> Response {
     Response::json(200, &json!(skills))
 }
 
-fn toolsets_route(request: &Request) -> Response {
+fn toolsets_route(state: &Arc<ServerState>, request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
-    Response::json(200, &json!([]))
+    let rows = crate::toolset_catalog::toolset_rows(&state.config.profile);
+    Response::json(200, &json!(rows))
 }
 
 fn logs_route(state: &Arc<ServerState>, request: &Request) -> Response {
@@ -3111,7 +3123,7 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
 /// deterministic "has no sign-in Hermes can run" 400 for accounts, so the existing contract is
 /// unchanged when the seam is unused.
 fn supports_device_flow(provider_id: &str) -> bool {
-    matches!(provider_id, "openai-codex" | "xai-oauth")
+    matches!(provider_id, "openai-codex" | "xai-oauth" | "minimax-oauth")
 }
 
 fn device_flow_config_for(
@@ -3135,6 +3147,9 @@ fn start_device_session(state: &Arc<ServerState>, provider_id: &str) -> Response
     }
     if provider_id == "openai-codex" {
         return start_codex_device_session(state);
+    }
+    if provider_id == "minimax-oauth" {
+        return start_minimax_device_session(state);
     }
     use crate::provider::auth::{DeviceFlow, HttpOAuthTransport, OAuthTokenStore, TokenLayout};
     let config = match device_flow_config_for(&state.config.profile, provider_id) {
@@ -3227,6 +3242,106 @@ fn start_device_session(state: &Arc<ServerState>, provider_id: &str) -> Response
             "verification_url": authorization.verification_uri,
             "verification_uri_complete": authorization.verification_uri_complete,
             "expires_in": authorization.expires_in,
+            "poll_interval": poll_interval,
+        }),
+    )
+}
+
+/// MiniMax OAuth user-code login for the desktop Providers screen (`device_code` flow).
+fn start_minimax_device_session(state: &Arc<ServerState>) -> Response {
+    use crate::provider::auth::{HttpOAuthTransport, Pkce};
+    use crate::provider::minimax::{
+        expires_in_seconds, poll_interval_seconds, poll_token, random_state, request_user_code,
+        MiniMaxOAuthConfig,
+    };
+    let profile = state.config.profile.clone();
+    let env = crate::provider::runtime::profile_environment(&profile);
+    let config = match MiniMaxOAuthConfig::from_env(None, &env) {
+        Ok(config) => config.with_request_timeout(std::time::Duration::from_secs(12)),
+        Err(error) => {
+            let status = if error.code() == Some("oauth_client_not_configured") {
+                400
+            } else {
+                502
+            };
+            return oauth_detail(status, error.message());
+        }
+    };
+    let http = HttpOAuthTransport;
+    let pkce = Pkce::generate();
+    let oauth_state = random_state();
+    let authorization = match request_user_code(&http, &config, &pkce, &oauth_state) {
+        Ok(authorization) => authorization,
+        Err(error) => return oauth_detail(502, error.message()),
+    };
+    let session_id = new_oauth_session_id();
+    let poll_interval = poll_interval_seconds(authorization.interval_ms);
+    let expires_in = expires_in_seconds(authorization.expired_in);
+    let user_code = authorization.user_code.clone();
+    let verification_uri = authorization.verification_uri.clone();
+    let status = Arc::new(Mutex::new(DeviceSessionStatus {
+        status: "pending".to_owned(),
+        error_message: None,
+        user_code: user_code.clone(),
+        verification_url: verification_uri.clone(),
+        verification_uri_complete: None,
+        expires_in,
+        poll_interval,
+    }));
+    state
+        .oauth_device_sessions
+        .lock()
+        .expect("oauth device sessions")
+        .insert(
+            session_id.clone(),
+            DeviceSessionEntry {
+                provider: "minimax-oauth".to_owned(),
+                status: Arc::clone(&status),
+            },
+        );
+    std::thread::spawn(move || {
+        let result = poll_token(
+            &http,
+            &config,
+            &authorization.user_code,
+            pkce.verifier(),
+            authorization.expired_in,
+            authorization.interval_ms,
+        )
+        .map_err(|error| error.message().to_owned())
+        .and_then(|tokens| {
+            crate::provider::runtime::minimax_save_login(&profile, &tokens, &config)
+                .map_err(|error| error.to_string())?;
+            crate::provider::runtime::mark_provider_active_if_unset(&profile, "minimax-oauth")
+                .map_err(|error| error.to_string())?;
+            crate::provider::runtime::ensure_configured_provider(&profile, "minimax-oauth")
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        });
+        let mut guard = match status.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        match result {
+            Ok(()) => {
+                guard.status = "approved".to_owned();
+                guard.error_message = None;
+            }
+            Err(error) => {
+                guard.status = "error".to_owned();
+                guard.error_message = Some(error);
+            }
+        }
+    });
+    Response::json(
+        200,
+        &json!({
+            "session_id": session_id,
+            "flow": "device_code",
+            "user_code": user_code,
+            "verification_url": verification_uri,
+            "verification_uri_complete": null,
+            "expires_in": expires_in,
             "poll_interval": poll_interval,
         }),
     )
@@ -3764,6 +3879,7 @@ fn new_api_routes(state: &Arc<ServerState>, request: &Request) -> Option<Respons
         .or_else(|| crate::web_skills::handle(request, home))
         .or_else(|| crate::web_profiles::handle(request, home))
         .or_else(|| crate::web_sessions::handle(request, home))
+        .or_else(|| crate::web_market::handle(request, home))
 }
 
 fn gap_route_response(_request: &Request) -> Response {
@@ -3995,7 +4111,7 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
     } else if request.path == "/api/skills" || request.path == "/api/skills/" {
         skills_route(state, request)
     } else if request.path == "/api/tools/toolsets" {
-        toolsets_route(request)
+        toolsets_route(state, request)
     } else if request.path == "/api/logs" {
         logs_route(state, request)
     } else if request.path == "/api/analytics/usage" {
@@ -4143,7 +4259,7 @@ fn health_response(state: &ServerState, request: &Request) -> Response {
         200,
         &json!({
             "status": "ok",
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": crate::operations::build_version(),
             "profile": state.config.profile.name,
             "uptime_seconds": state.started.elapsed().as_secs(),
         }),

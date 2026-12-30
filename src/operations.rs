@@ -2,6 +2,7 @@ use crate::config;
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use serde_json::{json, Value};
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,65 @@ pub fn build_version() -> &'static str {
         Some(tag) if tag.starts_with('v') && tag.len() > 1 => &tag[1..],
         Some(tag) if !tag.is_empty() && tag != "main" && tag != "HEAD" => tag,
         _ => RELEASE_VERSION,
+    }
+}
+
+/// Parse a Hermex build version or release tag into its numeric core and optional
+/// patch number. Release tags use `v<upstream>-rs` for an upstream release and
+/// `v<upstream>-pN-rs` for local patches (`p1`, `p2`, …), so the patch number is
+/// the release ordering inside one upstream version.
+pub fn parse_build_version(text: &str) -> Option<(Vec<u64>, u64)> {
+    let trimmed = text.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut segments = trimmed.split(['-', '+']);
+    let core = segments.next().unwrap_or(trimmed);
+    let parts = core
+        .split('.')
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<Vec<u64>>>()?;
+    if parts.is_empty() {
+        return None;
+    }
+    let patch = segments
+        .filter_map(|segment| segment.strip_prefix(['p', 'P']))
+        .find_map(|digits| digits.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some((parts, patch))
+}
+
+/// Compare two build versions/tags by numeric core, then by patch number.
+/// Returns `None` when either value is not a parseable version.
+pub fn compare_build_versions(left: &str, right: &str) -> Option<Ordering> {
+    let (left_parts, left_patch) = parse_build_version(left)?;
+    let (right_parts, right_patch) = parse_build_version(right)?;
+    let len = left_parts.len().max(right_parts.len());
+    for index in 0..len {
+        let left_value = left_parts.get(index).copied().unwrap_or(0);
+        let right_value = right_parts.get(index).copied().unwrap_or(0);
+        match left_value.cmp(&right_value) {
+            Ordering::Equal => {}
+            other => return Some(other),
+        }
+    }
+    Some(left_patch.cmp(&right_patch))
+}
+
+/// Whether `latest` is a newer build than `current`.
+pub fn build_version_gt(latest: &str, current: &str) -> Option<bool> {
+    Some(compare_build_versions(latest, current)? == Ordering::Greater)
+}
+
+/// Whether two version strings identify the same release build (ignoring a
+/// leading `v` and equivalent `-rs` / no-suffix spellings of patch 0).
+pub fn same_build_version(left: &str, right: &str) -> bool {
+    match (parse_build_version(left), parse_build_version(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => {
+            left.trim().trim_start_matches(['v', 'V'])
+                == right.trim().trim_start_matches(['v', 'V'])
+        }
     }
 }
 pub const RELEASE_DATE: &str = "2026.9.24";
@@ -35,7 +95,7 @@ pub fn setup_preflight(
             "section": section,
             "checks": checks,
             "notes": [
-                "interactive setup is not implemented in this candidate",
+                "non-interactive preflight only; pass a section or --reset/--reconfigure/--quick to configure",
                 "no configuration, dependency, service, or credential changes were attempted"
             ]
         }),
@@ -64,7 +124,7 @@ pub fn update_preflight(
             "availability": null,
             "changes": [],
             "notes": [
-                "network update discovery is not implemented in this candidate",
+                "offline update preflight; installed Windows builds query the release feed for --check",
                 "no repository, dependency, service, or profile changes were attempted"
             ]
         }),
@@ -202,7 +262,7 @@ pub fn unsupported_effect(effect: &str) -> AppError {
 
 fn release_json() -> Value {
     json!({
-        "version": RELEASE_VERSION,
+        "version": build_version(),
         "date": RELEASE_DATE,
         "upstream_commit": UPSTREAM_COMMIT,
     })
@@ -470,5 +530,38 @@ fn package_file_status(path: &Path) -> &'static str {
         Ok(_) => "unsafe_type",
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
         Err(_) => "inaccessible",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_version_order_ranks_patch_tags_in_numeric_order() {
+        assert_eq!(parse_build_version("v1.1.2-rs"), Some((vec![1, 1, 2], 0)));
+        assert_eq!(parse_build_version("1.1.2-p1-rs"), Some((vec![1, 1, 2], 1)));
+        assert_eq!(
+            parse_build_version("V1.1.2-P10-rs"),
+            Some((vec![1, 1, 2], 10))
+        );
+        assert_eq!(parse_build_version("not-a-version"), None);
+        assert_eq!(build_version_gt("v1.1.2-p1-rs", "1.1.2-rs"), Some(true));
+        assert_eq!(build_version_gt("v1.1.2-p2-rs", "1.1.2-p1-rs"), Some(true));
+        assert_eq!(build_version_gt("v1.1.2-p10-rs", "1.1.2-p2-rs"), Some(true));
+        assert_eq!(build_version_gt("v1.1.2-p1-rs", "1.1.2-p2-rs"), Some(false));
+        assert_eq!(build_version_gt("v1.1.2-rs", "1.1.2"), Some(false));
+        assert_eq!(build_version_gt("v1.1.3-rs", "1.1.2-p9-rs"), Some(true));
+        assert_eq!(build_version_gt("v1.1.2-p2-rs", "1.1.2-p2-rs"), Some(false));
+        assert_eq!(build_version_gt("garbage", "1.1.2"), None);
+    }
+
+    #[test]
+    fn same_build_version_treats_base_and_rs_alike_but_not_patches() {
+        assert!(same_build_version("1.1.2", "v1.1.2-rs"));
+        assert!(same_build_version("1.1.2-p1-rs", "v1.1.2-p1-rs"));
+        assert!(!same_build_version("1.1.2", "v1.1.2-p1-rs"));
+        assert!(!same_build_version("1.1.2-p1-rs", "v1.1.2-p2-rs"));
+        assert!(!same_build_version("1.1.2-rs", "v1.1.3-rs"));
     }
 }

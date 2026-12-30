@@ -717,7 +717,13 @@ async fn epoch_mismatch_requires_a_snapshot_on_reconnect() {
     let ready = next_json(&mut socket).await;
     assert_eq!(ready["params"]["type"], "gateway.ready");
 
-    let created = call_ok(&mut socket, 1, "session.create", json!({"source": "tui"})).await;
+    let created = call_ok(
+        &mut socket,
+        1,
+        "session.create",
+        json!({"source": "tui", "title": "epoch fixture"}),
+    )
+    .await;
     let session_id = created["session_id"].as_str().unwrap().to_owned();
     call_ok(
         &mut socket,
@@ -1534,6 +1540,11 @@ async fn session_create_desktop_payload_tolerates_canonical_additive_fields() {
         .await;
         assert_eq!(created["info"]["source"], source);
         assert!(created["session_id"].as_str().is_some());
+        // Desktop's reasoning pill waits on this key: an absent/None value
+        // leaves the resumed-session loader spinning forever.
+        assert_eq!(created["info"]["reasoning_effort"], "high");
+        assert_eq!(created["info"]["reasoning_effort_wire"], "high");
+        assert_eq!(created["info"]["fast"], true);
     }
 
     socket.close(None).await.unwrap();
@@ -1966,6 +1977,20 @@ async fn canonical_session_mutate_model_and_reasoning_support_custom_provider() 
     assert!(reasoning["revision"].as_u64().unwrap() > model_revision);
     let info_event = next_json(&mut socket).await;
     assert_eq!(info_event["params"]["type"], "session.info");
+    assert_eq!(info_event["params"]["payload"]["reasoning_effort"], "high");
+    assert_eq!(
+        info_event["params"]["payload"]["reasoning_effort_wire"],
+        "high"
+    );
+    let refreshed_info = call_ok(
+        &mut socket,
+        40,
+        "session.info",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(refreshed_info["reasoning_effort"], "high");
+    assert_eq!(refreshed_info["reasoning_effort_wire"], "high");
     let config_text = fs::read_to_string(harness.root.join("config.yaml")).unwrap();
     let config_value: serde_yaml::Value = serde_yaml::from_str(&config_text).unwrap();
     assert_eq!(

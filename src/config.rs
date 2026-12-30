@@ -957,7 +957,9 @@ pub fn validate_model_route(config: &Value) -> Result<ModelRoute, AppError> {
                     .into(),
             ));
         }
-    } else if !known_provider(&normalized) {
+    } else if !known_provider(&normalized)
+        && crate::custom_endpoints::provider_entry_from_config(config, &normalized).is_none()
+    {
         return Err(AppError::Config(format!(
             "Unknown provider '{provider}'. Check 'hermes model' for available providers."
         )));

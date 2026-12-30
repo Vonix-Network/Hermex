@@ -652,7 +652,7 @@ pub fn dump(home: &ProfileHome, ignore: bool, args: DumpArgs) -> Result<String, 
         "--- hermes dump ---".to_owned(),
         format!(
             "version:          {} ({}, {})",
-            crate::operations::RELEASE_VERSION,
+            crate::operations::build_version(),
             crate::operations::RELEASE_DATE,
             crate::operations::UPSTREAM_COMMIT
         ),

@@ -55,8 +55,7 @@ pub fn write_clipboard(payload: &Value) -> bool {
         if which("wl-copy") && run_with_stdin("wl-copy", &[], text.as_bytes()) {
             return true;
         }
-        if which("xclip")
-            && run_with_stdin("xclip", &["-selection", "clipboard"], text.as_bytes())
+        if which("xclip") && run_with_stdin("xclip", &["-selection", "clipboard"], text.as_bytes())
         {
             return true;
         }
@@ -69,7 +68,11 @@ pub fn write_clipboard(payload: &Value) -> bool {
     {
         let script = "[Console]::In.ReadToEnd() | Set-Clipboard";
         let _ = text;
-        run_with_stdin("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script], text.as_bytes())
+        run_with_stdin(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-Command", script],
+            text.as_bytes(),
+        )
     }
     #[cfg(all(not(target_os = "linux"), not(windows)))]
     {
@@ -316,14 +319,7 @@ pub fn fetch_bytes(url: &str, max: usize) -> Result<Vec<u8>, String> {
     {
         let limit = max.max(1024).to_string();
         let output = crate::util::hidden_command("curl")
-            .args([
-                "-fsSL",
-                "--max-time",
-                "25",
-                "--max-filesize",
-                &limit,
-                url,
-            ])
+            .args(["-fsSL", "--max-time", "25", "--max-filesize", &limit, url])
             .output()
             .map_err(|e| format!("download failed: {e}"))?;
         if !output.status.success() {
@@ -399,34 +395,247 @@ pub fn save_image_from_url(payload: &Value) -> Result<bool, String> {
         "filters": [{ "name": "Images", "extensions": ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }],
     });
     let result = files::save_download_to_dialog(&bytes, &options)?;
-    Ok(result.get("saved").and_then(|v| v.as_bool()).unwrap_or(false))
+    Ok(result
+        .get("saved")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false))
 }
 
 fn parse_version(text: &str) -> Option<(Vec<u64>, u64)> {
-    let trimmed = text.trim().trim_start_matches(['v', 'V']);
-    let mut segments = trimmed.split(['-', '+']);
-    let core = segments.next().unwrap_or(trimmed);
-    let parts: Option<Vec<u64>> = core.split('.').map(|p| p.parse::<u64>().ok()).collect();
-    let parts = parts.filter(|p| !p.is_empty())?;
-    let patch = segments
-        .filter_map(|segment| segment.strip_prefix('p'))
-        .find_map(|digits| digits.parse::<u64>().ok())
-        .unwrap_or(0);
-    Some((parts, patch))
+    hermes_agent_rs::operations::parse_build_version(text)
 }
 
 fn version_gt(latest: &str, current: &str) -> Option<bool> {
-    let (a, ap) = parse_version(latest)?;
-    let (b, bp) = parse_version(current)?;
-    let len = a.len().max(b.len());
-    for i in 0..len {
-        let av = a.get(i).copied().unwrap_or(0);
-        let bv = b.get(i).copied().unwrap_or(0);
-        if av != bv {
-            return Some(av > bv);
+    hermes_agent_rs::operations::build_version_gt(latest, current)
+}
+
+fn updater_tail(combined: &str) -> String {
+    combined
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(500)
+        .collect()
+}
+
+/// Interpret the updater child's output truthfully: only the installed updater's
+/// verified `Hermex upgraded:` line proves the binary was replaced. A source-tree
+/// `hermes update --yes` fallback prints "Hermes is up to date" and writes a
+/// receipt without touching the binary, so it must never be reported as updated.
+fn classify_updater_run(success: bool, status_label: &str, combined: &str) -> Value {
+    let tail = updater_tail(combined);
+    if !success {
+        return json!({
+            "ok": false,
+            "error": if tail.is_empty() { format!("updater exited with {status_label}") } else { tail.clone() },
+            "message": if tail.is_empty() {
+                format!("Self-update failed (exited with {status_label}). Run `hermex update --yes` in a terminal.")
+            } else {
+                format!("Self-update failed: {tail}. Run `hermex update --yes` in a terminal.")
+            },
+        });
+    }
+    let lower = combined.to_ascii_lowercase();
+    if lower.contains("hermex upgraded:") {
+        return json!({
+            "ok": true,
+            "updateAvailable": true,
+            "backendUpdated": true,
+            "guiUpdated": true,
+            "manualRestart": true,
+            "message": format!("Hermex updated; restart Hermex to load the new client and backend together. {tail}"),
+        });
+    }
+    if lower.contains("already up to date") {
+        return json!({
+            "ok": true,
+            "updateAvailable": false,
+            "backendUpdated": false,
+            "guiUpdated": false,
+            "message": if tail.is_empty() { "Hermex is already up to date.".to_owned() } else { tail },
+        });
+    }
+    if lower.contains("hermes is up to date") || combined.contains("Update receipt:") {
+        return json!({
+            "ok": false,
+            "manual": true,
+            "updateAvailable": false,
+            "backendUpdated": false,
+            "guiUpdated": false,
+            "command": "git pull && cargo build --release",
+            "error": "source-build",
+            "message": "This Hermex build is running from a source/development tree, so the in-app updater cannot replace it; nothing was changed. Rebuild/reinstall from the source tree or install an official release.",
+        });
+    }
+    json!({
+        "ok": false,
+        "manual": true,
+        "updateAvailable": false,
+        "backendUpdated": false,
+        "guiUpdated": false,
+        "command": "hermex update --yes",
+        "error": "updater-did-not-replace-binary",
+        "message": "The updater finished without replacing the installed Hermex binary; nothing was changed. Run `hermex update --yes` in a terminal and check its output.",
+    })
+}
+
+/// Run the unified `hermex update --yes --no-gateway-restart` flow from the
+/// desktop update overlay. The same executable carries both client and
+/// embedded backend, so replacing it updates both halves together; the user
+/// restarts Hermex to load the replaced binary.
+pub fn updates_apply() -> Value {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            return json!({
+                "ok": false,
+                "manual": true,
+                "command": "hermex update --yes",
+                "error": format!("cannot resolve running executable: {error}"),
+                "message": format!("Could not resolve the running Hermex binary: {error}. Run `hermex update --yes` in a terminal."),
+            });
+        }
+    };
+    let output = match crate::util::hidden_command(&exe)
+        .args(["update", "--yes", "--no-gateway-restart"])
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => {
+            return json!({
+                "ok": false,
+                "manual": true,
+                "command": "hermex update --yes",
+                "error": format!("could not start updater: {error}"),
+                "message": format!("Could not start the updater: {error}. Run `hermex update --yes` in a terminal."),
+            });
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let combined = format!("{stdout}\n{stderr}");
+    let status_label = output
+        .status
+        .code()
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "signal".to_owned());
+    classify_updater_run(output.status.success(), &status_label, &combined)
+}
+
+fn release_entry(payload: &Value) -> Option<(String, String)> {
+    let tag = payload
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())?
+        .to_owned();
+    let url = payload
+        .get("html_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    Some((tag, url))
+}
+
+/// Pick the highest non-draft, non-prerelease release tag on the version
+/// ordering (`v1.1.2-rs` < `v1.1.2-p1-rs` < `v1.1.2-p2-rs`), independent of the
+/// order GitHub returns releases in.
+fn select_latest_release(releases: &[Value]) -> Option<(String, String)> {
+    let mut best: Option<(String, String)> = None;
+    for release in releases {
+        if release.get("draft").and_then(Value::as_bool) == Some(true)
+            || release.get("prerelease").and_then(Value::as_bool) == Some(true)
+        {
+            continue;
+        }
+        let Some((tag, url)) = release_entry(release) else {
+            continue;
+        };
+        match &best {
+            None => best = Some((tag, url)),
+            Some((current_tag, _)) => {
+                if version_gt(&tag, current_tag).unwrap_or(false) {
+                    best = Some((tag, url));
+                }
+            }
         }
     }
-    Some(ap > bp)
+    best
+}
+
+fn release_from_body(text: &str) -> Option<(String, String)> {
+    let parsed: Value = serde_json::from_str(text).ok()?;
+    if let Some(releases) = parsed.as_array() {
+        return select_latest_release(releases);
+    }
+    release_entry(&parsed)
+}
+
+fn updates_check_with(
+    repo: &str,
+    current: &str,
+    fetched_at: u64,
+    fetch: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Value {
+    let releases_url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
+    let latest_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let mut first_error = None;
+    let mut selected = None;
+    for url in [&releases_url, &latest_url] {
+        match fetch(url) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                if let Some(found) = release_from_body(&text) {
+                    selected = Some(found);
+                    break;
+                }
+            }
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    let Some((tag, url)) = selected else {
+        if let Some(error) = first_error {
+            return json!({
+                "supported": true,
+                "ok": false,
+                "reason": "offline",
+                "message": format!("Release check unavailable: {error}"),
+                "currentVersion": current,
+                "fetchedAt": fetched_at,
+            });
+        }
+        return json!({
+            "supported": true,
+            "ok": false,
+            "reason": "no-release",
+            "message": "The release feed returned no release tag.",
+            "currentVersion": current,
+            "fetchedAt": fetched_at,
+        });
+    };
+    let available = version_gt(&tag, current).unwrap_or(false);
+    let html_url = if url.is_empty() {
+        format!("https://github.com/{repo}/releases/latest")
+    } else {
+        url
+    };
+    json!({
+        "supported": true,
+        "ok": true,
+        "updateAvailable": available,
+        "currentVersion": current,
+        "latestTag": if available { tag.clone() } else { String::new() },
+        "releaseUrl": html_url,
+        "mechanism": "external",
+        "fetchedAt": fetched_at,
+    })
 }
 
 pub fn updates_check() -> Value {
@@ -436,52 +645,8 @@ pub fn updates_check() -> Value {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let repo = std::env::var("HERMEX_RELEASES_REPO").unwrap_or_else(|_| UPDATE_REPO.to_string());
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    match fetch_bytes(&url, 1024 * 1024) {
-        Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes);
-            let parsed: Option<Value> = serde_json::from_str(&text).ok();
-            let tag = parsed
-                .as_ref()
-                .and_then(|v| v.get("tag_name").and_then(|t| t.as_str()))
-                .unwrap_or("")
-                .to_string();
-            if tag.is_empty() {
-                return json!({
-                    "supported": true,
-                    "ok": false,
-                    "reason": "no-release",
-                    "message": "The release feed returned no release tag.",
-                    "currentVersion": current,
-                    "fetchedAt": fetched_at,
-                });
-            }
-            let available = version_gt(&tag, current).unwrap_or(false);
-            let html_url = parsed
-                .as_ref()
-                .and_then(|v| v.get("html_url").and_then(|t| t.as_str()))
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("https://github.com/{repo}/releases/latest"));
-            json!({
-                "supported": true,
-                "ok": true,
-                "updateAvailable": available,
-                "currentVersion": current,
-                "latestTag": if available { tag.clone() } else { String::new() },
-                "releaseUrl": html_url,
-                "mechanism": "external",
-                "fetchedAt": fetched_at,
-            })
-        }
-        Err(err) => json!({
-            "supported": true,
-            "ok": false,
-            "reason": "offline",
-            "message": format!("Release check unavailable: {err}"),
-            "currentVersion": current,
-            "fetchedAt": fetched_at,
-        }),
-    }
+    let mut fetch = |url: &str| fetch_bytes(url, 8 * 1024 * 1024);
+    updates_check_with(&repo, current, fetched_at, &mut fetch)
 }
 
 fn spawn_detached(cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<(), String> {
@@ -650,7 +815,10 @@ pub fn resolve_favicon(payload: &Value) -> String {
     let favicon_url = format!("{origin}/favicon.ico");
     match fetch_bytes(&favicon_url, 512 * 1024) {
         Ok(bytes) if !bytes.is_empty() => {
-            format!("data:image/x-icon;base64,{}", crate::util::b64_encode(&bytes))
+            format!(
+                "data:image/x-icon;base64,{}",
+                crate::util::b64_encode(&bytes)
+            )
         }
         _ => String::new(),
     }
@@ -758,10 +926,7 @@ pub fn sanitize_workspace_cwd(payload: &Value) -> Value {
 
 /// Save a local workspace file (or a gateway download) through a save dialog.
 pub fn save_gateway_file(payload: &Value) -> Result<Value, String> {
-    let path = payload
-        .get("path")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
     if path.is_empty() {
         return Err("Missing gateway file path".into());
     }
@@ -793,4 +958,141 @@ pub fn save_gateway_file(payload: &Value) -> Result<Value, String> {
         "defaultPath": downloads.join(&name).to_string_lossy(),
     });
     files::save_download_to_dialog(&bytes, &options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_gt_orders_patch_tags_numerically() {
+        assert_eq!(parse_version("v1.1.2-rs"), Some((vec![1, 1, 2], 0)));
+        assert_eq!(parse_version("1.1.2-p1-rs"), Some((vec![1, 1, 2], 1)));
+        assert_eq!(parse_version("v1.1.2-p2-rs"), Some((vec![1, 1, 2], 2)));
+        assert_eq!(version_gt("v1.1.2-p1-rs", "1.1.2-rs"), Some(true));
+        assert_eq!(version_gt("v1.1.2-p2-rs", "1.1.2-p1-rs"), Some(true));
+        assert_eq!(version_gt("v1.1.2-p10-rs", "1.1.2-p2-rs"), Some(true));
+        assert_eq!(version_gt("v1.1.2-p1-rs", "1.1.2-p2-rs"), Some(false));
+        assert_eq!(version_gt("v1.1.2-p2-rs", "1.1.2-p2-rs"), Some(false));
+        assert_eq!(version_gt("v1.1.2-rs", "1.1.2"), Some(false));
+        assert_eq!(version_gt("not-a-version", "1.1.2"), None);
+    }
+
+    #[test]
+    fn latest_release_selection_prefers_highest_patch_tag() {
+        let releases = vec![
+            json!({"tag_name": "v1.1.2-p1-rs", "html_url": "p1"}),
+            json!({"tag_name": "v1.1.2-p10-rs", "draft": true, "html_url": "draft"}),
+            json!({"tag_name": "v1.1.2-p11-rs", "prerelease": true, "html_url": "pre"}),
+            json!({"tag_name": "v1.1.2-p2-rs", "html_url": "p2"}),
+            json!({"tag_name": "v1.1.2-rs", "html_url": "base"}),
+        ];
+        assert_eq!(
+            select_latest_release(&releases),
+            Some(("v1.1.2-p2-rs".to_owned(), "p2".to_owned()))
+        );
+    }
+
+    #[test]
+    fn update_check_reports_patch_update_and_never_offers_downgrade() {
+        let payload = serde_json::to_vec(&json!([
+            {"tag_name": "v1.1.2-p1-rs", "html_url": "p1"},
+            {"tag_name": "v1.1.2-p2-rs", "html_url": "p2"}
+        ]))
+        .unwrap();
+        let mut fetch = |_url: &str| Ok(payload.clone());
+        let from_p1 = updates_check_with("Vonix-Network/Hermex", "1.1.2-p1-rs", 1, &mut fetch);
+        assert_eq!(from_p1["ok"], true);
+        assert_eq!(from_p1["updateAvailable"], true);
+        assert_eq!(from_p1["currentVersion"], "1.1.2-p1-rs");
+        assert_eq!(from_p1["latestTag"], "v1.1.2-p2-rs");
+        assert_eq!(from_p1["releaseUrl"], "p2");
+
+        let from_base = updates_check_with("Vonix-Network/Hermex", "1.1.2-rs", 1, &mut fetch);
+        assert_eq!(from_base["updateAvailable"], true);
+        assert_eq!(from_base["latestTag"], "v1.1.2-p2-rs");
+
+        let from_p2 = updates_check_with("Vonix-Network/Hermex", "1.1.2-p2-rs", 1, &mut fetch);
+        assert_eq!(from_p2["ok"], true);
+        assert_eq!(from_p2["updateAvailable"], false);
+
+        // An older release feed never offers a downgrade to a newer local patch.
+        let stale = serde_json::to_vec(&json!({
+            "tag_name": "v1.1.2-p1-rs",
+            "html_url": "p1"
+        }))
+        .unwrap();
+        let mut fetch_stale = |_url: &str| Ok(stale.clone());
+        let current =
+            updates_check_with("Vonix-Network/Hermex", "1.1.2-p2-rs", 1, &mut fetch_stale);
+        assert_eq!(current["updateAvailable"], false);
+    }
+
+    #[test]
+    fn update_check_falls_back_to_latest_release_endpoint() {
+        let mut fetch = |url: &str| {
+            if url.ends_with("/releases?per_page=30") {
+                return Err("not found".to_owned());
+            }
+            Ok(serde_json::to_vec(&json!({
+                "tag_name": "v1.1.2-p2-rs",
+                "html_url": "latest"
+            }))
+            .unwrap())
+        };
+        let value = updates_check_with("Vonix-Network/Hermex", "1.1.2-p1-rs", 1, &mut fetch);
+        assert_eq!(value["updateAvailable"], true);
+        assert_eq!(value["latestTag"], "v1.1.2-p2-rs");
+        assert_eq!(value["releaseUrl"], "latest");
+    }
+
+    #[test]
+    fn updater_output_classification_is_honest() {
+        let upgraded = classify_updater_run(
+            true,
+            "0",
+            "✓ Hermex upgraded: v1.1.2-p1-rs → v1.1.2-p2-rs\nRun `hermex --version` (now v1.1.2-p2-rs)",
+        );
+        assert_eq!(upgraded["ok"], true);
+        assert_eq!(upgraded["updateAvailable"], true);
+        assert_eq!(upgraded["backendUpdated"], true);
+        assert_eq!(upgraded["guiUpdated"], true);
+        assert_eq!(upgraded["manualRestart"], true);
+
+        let current = classify_updater_run(
+            true,
+            "0",
+            "→ Checking for updates...\n✓ Hermex is already up to date (v1.1.2-p2-rs, release v1.1.2-p2-rs). No changes made.",
+        );
+        assert_eq!(current["ok"], true);
+        assert_eq!(current["updateAvailable"], false);
+        assert_eq!(current["backendUpdated"], false);
+
+        let source = classify_updater_run(
+            true,
+            "0",
+            "→ Checking for updates...\n✓ Hermes is up to date (1.1.2, channel: stable)\nUpdate receipt: /tmp/x.json",
+        );
+        assert_eq!(source["ok"], false);
+        assert_eq!(source["manual"], true);
+        assert_eq!(source["updateAvailable"], false);
+        assert_eq!(source["backendUpdated"], false);
+        assert_eq!(source["guiUpdated"], false);
+
+        let unknown = classify_updater_run(true, "0", "something happened");
+        assert_eq!(unknown["ok"], false);
+        assert_eq!(unknown["manual"], true);
+        assert!(unknown["message"]
+            .as_str()
+            .unwrap()
+            .contains("without replacing"));
+
+        let failed = classify_updater_run(false, "1", "✗ SHA-256 mismatch");
+        assert_eq!(failed["ok"], false);
+        assert!(failed.get("manual").is_none());
+        assert!(failed["message"]
+            .as_str()
+            .unwrap()
+            .contains("SHA-256 mismatch"));
+    }
 }

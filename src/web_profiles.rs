@@ -980,15 +980,21 @@ fn create_profile_route(request: &Request, root: &ProfileHome) -> Response {
         .unwrap_or("")
         .trim();
     if !provider.is_empty() && !model.is_empty() {
+        let mut config = raw_config(&profile);
+        if !config.is_object() {
+            config = json!({});
+        }
+        let mut synthetic_json = json!({"model": {"provider": provider, "default": model}});
+        if let Some(providers) = config.get("providers") {
+            synthetic_json["providers"] = providers.clone();
+        }
+        if let Some(custom_providers) = config.get("custom_providers") {
+            synthetic_json["custom_providers"] = custom_providers.clone();
+        }
         let synthetic: serde_yaml::Value =
-            serde_json::from_value(json!({"model": {"provider": provider, "default": model}}))
-                .unwrap_or(serde_yaml::Value::Null);
+            serde_json::from_value(synthetic_json).unwrap_or(serde_yaml::Value::Null);
         match crate::config::validate_model_route(&synthetic) {
             Ok(_) => {
-                let mut config = raw_config(&profile);
-                if !config.is_object() {
-                    config = json!({});
-                }
                 let object = config.as_object_mut().expect("object");
                 let mut model_section = object
                     .get("model")

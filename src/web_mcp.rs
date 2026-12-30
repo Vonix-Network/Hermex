@@ -360,6 +360,7 @@ fn servers_root(request: &Request, home: &ProfileHome) -> Response {
             if let Err(error) = config_set(home, "mcp_servers", Value::Object(servers)) {
                 return detail(500, error);
             }
+            crate::mcp_runtime::invalidate_cache(Some(home));
             Response::json(200, &summary(name, &Value::Object(cfg)))
         }
         "PUT" => {
@@ -373,6 +374,7 @@ fn servers_root(request: &Request, home: &ProfileHome) -> Response {
             if let Err(error) = config_set(home, "mcp_servers", Value::Object(servers.clone())) {
                 return detail(500, error);
             }
+            crate::mcp_runtime::invalidate_cache(Some(home));
             Response::json(200, &json!({"ok": true}))
         }
         _ => detail(405, "Method Not Allowed"),
@@ -394,7 +396,10 @@ fn server_route(request: &Request, home: &ProfileHome, tail: &str) -> Response {
                     return detail(404, format!("Server '{name}' not found"));
                 }
                 match config_set(home, "mcp_servers", Value::Object(servers)) {
-                    Ok(()) => Response::json(200, &json!({"ok": true})),
+                    Ok(()) => {
+                        crate::mcp_runtime::invalidate_cache(Some(home));
+                        Response::json(200, &json!({"ok": true}))
+                    }
                     Err(error) => detail(500, error),
                 }
             }
@@ -430,6 +435,7 @@ fn server_route(request: &Request, home: &ProfileHome, tail: &str) -> Response {
                 .insert("enabled".to_owned(), json!(enabled));
             match config_set(home, "mcp_servers", Value::Object(servers)) {
                 Ok(()) => {
+                    crate::mcp_runtime::invalidate_cache(Some(home));
                     Response::json(200, &json!({"ok": true, "name": name, "enabled": enabled}))
                 }
                 Err(error) => detail(500, error),
@@ -473,10 +479,13 @@ fn server_route(request: &Request, home: &ProfileHome, tail: &str) -> Response {
                 .expect("object")
                 .insert("tools".to_owned(), Value::Object(tools.clone()));
             match config_set(home, "mcp_servers", Value::Object(servers)) {
-                Ok(()) => Response::json(
-                    200,
-                    &json!({"ok": true, "name": name, "tools": Value::Object(tools)}),
-                ),
+                Ok(()) => {
+                    crate::mcp_runtime::invalidate_cache(Some(home));
+                    Response::json(
+                        200,
+                        &json!({"ok": true, "name": name, "tools": Value::Object(tools)}),
+                    )
+                }
                 Err(error) => detail(500, error),
             }
         }
@@ -493,18 +502,23 @@ fn server_route(request: &Request, home: &ProfileHome, tail: &str) -> Response {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .is_some_and(|value| !value.is_empty());
-            if !has_url {
-                return Response::json(
-                    200,
-                    &json!({
-                        "ok": false,
-                        "name": name,
-                        "error": "stdio MCP servers require the Hermes MCP runtime and cannot be probed over HTTP.",
-                        "tools": [],
-                    }),
-                );
-            }
-            match probe_http_server(cfg) {
+            let result: Result<Vec<Value>, String> = if has_url {
+                probe_http_server(cfg)
+            } else {
+                crate::mcp_runtime::probe_tools(home, name, cfg, PROBE_TIMEOUT).map(|tools| {
+                    tools
+                        .into_iter()
+                        .map(|tool| {
+                            json!({
+                                "name": tool.name,
+                                "description": tool.description,
+                                "inputSchema": tool.parameters,
+                            })
+                        })
+                        .collect()
+                })
+            };
+            match result {
                 Ok(tools) => {
                     Response::json(200, &json!({"ok": true, "name": name, "tools": tools}))
                 }

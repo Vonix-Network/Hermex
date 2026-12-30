@@ -228,6 +228,18 @@ async fn connect_ready(harness: &Harness) -> TestSocket {
 }
 
 async fn create_session(socket: &mut TestSocket, id: i64, params: Value) -> String {
+    // Legacy fixtures opt out of automatic session naming with an explicit title; the
+    // dedicated auto-title tests call `session.create` directly without one.
+    static NEXT_FIXTURE_TITLE: AtomicU64 = AtomicU64::new(1);
+    let mut params = params;
+    if let Some(object) = params.as_object_mut() {
+        object.entry("title".to_owned()).or_insert_with(|| {
+            json!(format!(
+                "fixture {}",
+                NEXT_FIXTURE_TITLE.fetch_add(1, Ordering::Relaxed)
+            ))
+        });
+    }
     call_ok(socket, id, "session.create", params).await["session_id"]
         .as_str()
         .unwrap()
@@ -382,6 +394,255 @@ fn fixture_server(responses: Vec<FixtureResponse>) -> FixtureServer {
 
 fn provider(base_url: String) -> GatewayProviderConfig {
     GatewayProviderConfig::new(base_url, "gateway-core-fixture")
+}
+
+/// Loopback fixture that answers title-generation requests (`You name chat sessions` in the
+/// request body) with `title_reply` and ordinary turn requests with `turn_reply`, independent of
+/// thread scheduling order.
+fn title_fixture_server(turn_reply: &str, title_reply: &str) -> FixtureServer {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback title fixture");
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().expect("title fixture address").port();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let turn_reply = turn_reply.to_owned();
+    let title_reply = title_reply.to_owned();
+    let join = thread::spawn(move || {
+        while !stopped.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let mut request = Vec::new();
+                    if stream.read_to_end(&mut request).is_err() {
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&request);
+                    let reply = if text.contains("You name chat sessions") {
+                        &title_reply
+                    } else {
+                        &turn_reply
+                    };
+                    captured.lock().unwrap().push(request);
+                    let body = final_body(reply);
+                    let _ = stream.write_all(body.as_bytes());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    FixtureServer {
+        base_url: format!("http://127.0.0.1:{port}"),
+        requests,
+        stop,
+        join: Some(join),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_title_derives_then_upgrades_from_provider_and_emits_events() {
+    let model_title = "Postgres pool exhaustion fix";
+    let fixture =
+        title_fixture_server("fixed the pool", &format!(r#"{{"title":"{model_title}"}}"#));
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+    let created = call_ok(
+        &mut socket,
+        1,
+        "session.create",
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+    let session_id = created["session_id"].as_str().unwrap().to_owned();
+    let stored_session_id = created["stored_session_id"].as_str().unwrap().to_owned();
+
+    let user_text = "please fix the postgres connection pool";
+    let receipt = call_ok(
+        &mut socket,
+        2,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": user_text, "input_id": "title-1"}),
+    )
+    .await;
+    assert_eq!(receipt["status"], "started");
+
+    let mut title_events = Vec::new();
+    let mut info_titles = Vec::new();
+    let mut completed = false;
+    while !(completed && title_events.iter().any(|title| title == model_title)) {
+        let event = next_event(&mut socket).await;
+        let kind = event["params"]["type"].as_str().unwrap_or("");
+        match kind {
+            "session.title" => title_events.push(
+                event["params"]["payload"]["title"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+            ),
+            "session.info" => {
+                if let Some(title) = event["params"]["payload"]["title"].as_str() {
+                    info_titles.push(title.to_owned());
+                }
+            }
+            "message.complete" => completed = true,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        title_events.first().map(String::as_str),
+        Some(user_text),
+        "the instant derived title is emitted before the model upgrade"
+    );
+    assert!(
+        title_events.iter().any(|title| title == model_title),
+        "model title event missing: {title_events:?}"
+    );
+    assert!(info_titles.iter().any(|title| title == model_title));
+
+    let info = call_ok(
+        &mut socket,
+        3,
+        "session.info",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(info["title"], model_title);
+    let home = profile_home(&harness.root);
+    let store = SessionStore::open(&home).unwrap();
+    let row = store.get(&stored_session_id).unwrap().unwrap();
+    assert_eq!(row.title.as_deref(), Some(model_title));
+    assert_eq!(fixture.requests.lock().unwrap().len(), 2);
+
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_session_title_is_preserved_and_skips_auto_title_calls() {
+    let fixture = title_fixture_server("ok", r#"{"title":"Should not be applied"}"#);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+    let created = call_ok(
+        &mut socket,
+        1,
+        "session.create",
+        json!({
+            "source": "tui",
+            "title": "Keep my title",
+            "toolsets": ["clarify"]
+        }),
+    )
+    .await;
+    let session_id = created["session_id"].as_str().unwrap().to_owned();
+    let stored_session_id = created["stored_session_id"].as_str().unwrap().to_owned();
+
+    call_ok(
+        &mut socket,
+        2,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": "rename nothing please", "input_id": "keep-1"}),
+    )
+    .await;
+
+    let mut event_types = Vec::new();
+    while event_types.last().map(String::as_str) != Some("message.complete") {
+        let event = next_event(&mut socket).await;
+        event_types.push(event["params"]["type"].as_str().unwrap_or("").to_owned());
+    }
+    assert!(
+        !event_types.iter().any(|kind| kind == "session.title"),
+        "an explicit title must not emit auto-title events: {event_types:?}"
+    );
+    fixture.wait_for_requests(1);
+    thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        fixture.requests.lock().unwrap().len(),
+        1,
+        "explicitly titled sessions must not spend a title-generation provider call"
+    );
+
+    let info = call_ok(
+        &mut socket,
+        3,
+        "session.info",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(info["title"], "Keep my title");
+    let store = SessionStore::open(&profile_home(&harness.root)).unwrap();
+    let row = store.get(&stored_session_id).unwrap().unwrap();
+    assert_eq!(row.title.as_deref(), Some("Keep my title"));
+
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_model_title_keeps_the_derived_fallback() {
+    let answer_shaped =
+        "I cannot help with that because I do not have enough context about your request at all right now";
+    let fixture = title_fixture_server("done", answer_shaped);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+    let created = call_ok(
+        &mut socket,
+        1,
+        "session.create",
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+    let session_id = created["session_id"].as_str().unwrap().to_owned();
+    let stored_session_id = created["stored_session_id"].as_str().unwrap().to_owned();
+
+    let user_text = "refactor the billing invoice exporter";
+    call_ok(
+        &mut socket,
+        2,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": user_text, "input_id": "fallback-1"}),
+    )
+    .await;
+    let mut derived_event = None;
+    loop {
+        let event = next_event(&mut socket).await;
+        let kind = event["params"]["type"].as_str().unwrap_or("");
+        if kind == "session.title" {
+            derived_event = event["params"]["payload"]["title"]
+                .as_str()
+                .map(str::to_owned);
+        }
+        if kind == "message.complete" {
+            break;
+        }
+    }
+    assert_eq!(derived_event.as_deref(), Some(user_text));
+    fixture.wait_for_requests(2);
+    thread::sleep(Duration::from_millis(120));
+
+    let info = call_ok(
+        &mut socket,
+        3,
+        "session.info",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(
+        info["title"], user_text,
+        "an answer-shaped model reply must not replace the derived title"
+    );
+    let store = SessionStore::open(&profile_home(&harness.root)).unwrap();
+    let row = store.get(&stored_session_id).unwrap().unwrap();
+    assert_eq!(row.title.as_deref(), Some(user_text));
+
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
 }
 
 // ── L9-02: tickets, identity, device capabilities ──────────────────────────
@@ -1908,6 +2169,18 @@ async fn session_create_refuses_unknown_and_off_route_persistent_reasoning() {
     .await;
     assert_eq!(high, "session-1");
     assert_eq!(none, "session-2");
+
+    // Even without an explicit effort, session.info always carries the string
+    // field so the renderer clears its pending loader and uses the profile default.
+    let default_created = call_ok(
+        &mut socket,
+        5,
+        "session.create",
+        json!({"source": "desktop"}),
+    )
+    .await;
+    assert_eq!(default_created["info"]["reasoning_effort"], "");
+    assert_eq!(default_created["info"]["reasoning_effort_wire"], "");
 
     socket.close(None).await.unwrap();
     harness.shutdown().await;

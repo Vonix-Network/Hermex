@@ -151,10 +151,12 @@ fn gateway_provider_for(home: &ProfileHome) -> Option<GatewayProviderConfig> {
         return None;
     }
     let canonical = provider_runtime::canonical_provider(&route.provider);
-    let keyless_ok = matches!(
-        canonical.as_str(),
-        "custom" | "ollama" | "ollama-cloud" | "lmstudio" | "vertex" | "bedrock"
-    );
+    let named_custom = crate::custom_endpoints::provider_entry(home, &route.provider).is_some();
+    let keyless_ok = named_custom
+        || matches!(
+            canonical.as_str(),
+            "custom" | "ollama" | "ollama-cloud" | "lmstudio" | "vertex" | "bedrock"
+        );
     let api_key = match provider_runtime::resolve_auth(home, &canonical, &base_url) {
         Ok((key, _)) => key,
         Err(_) if keyless_ok => None,
@@ -247,6 +249,7 @@ pub fn serve_command(home: &ProfileHome, args: ServeArgs) -> Result<String, AppE
             "web_port": web_addr.port(),
             "gateway_port": gateway_addr.port(),
             "profile": home.name,
+            "version": crate::operations::build_version(),
             "token": token,
             "started_at": chrono::Utc::now().to_rfc3339(),
         });

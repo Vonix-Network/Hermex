@@ -2192,12 +2192,14 @@ impl Agent {
         self.store.append_message(&session, "user", message)?;
         let transcript = provider_messages(&self.store.read_messages(&session)?)?;
         let provider = self.resolve_provider(&turn.route)?;
-        self.begin_miss_request(&session, &turn.route, &[], None, &transcript);
+        let system_prompt = self.tool_system_prompt();
+        let system = Some(system_prompt.text.as_str()).filter(|text| !text.is_empty());
+        self.begin_miss_request(&session, &turn.route, &[], system, &transcript);
         let request = ProviderConversationRequest {
             model: &turn.route.model,
             messages: &transcript,
             mode,
-            system: None,
+            system,
         };
         let (response, saw_text_delta) = if mode == CompletionMode::Streaming {
             let mut sink = TurnDeltaSink::new(emit, None);
@@ -2334,7 +2336,10 @@ impl Agent {
     /// Resolve the provider for one turn: loopback fixtures and `mock` keep the
     /// deterministic registry contract, while real hosted/custom routes resolve
     /// through the profile-aware runtime catalog (catalog api modes, TLS, OAuth).
-    fn resolve_provider(&self, route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    pub(crate) fn resolve_provider(
+        &self,
+        route: &ProviderRoute,
+    ) -> Result<Box<dyn Provider>, AppError> {
         let canonical = crate::provider::runtime::canonical_provider(&route.provider);
         if canonical == "mock" {
             return self.registry.resolve(route);
@@ -2466,7 +2471,7 @@ impl Agent {
             options.deadline,
         )?;
         self.store.append_message(&session, "user", message)?;
-        let provider = self.registry.resolve(&turn.route)?;
+        let provider = self.resolve_provider(&turn.route)?;
         let messages = provider_messages(&self.store.read_messages(&session)?)?;
         let (content, usage) = self.run_tool_turn(
             &session,
@@ -2475,7 +2480,6 @@ impl Agent {
             &turn.route,
             options,
             mode,
-            true,
             emit,
         )?;
         emit(TurnEvent::TurnDone {
@@ -2536,7 +2540,6 @@ impl Agent {
             &self.route,
             options,
             mode,
-            false,
             emit,
         )?;
         emit(TurnEvent::TurnDone {
@@ -2590,7 +2593,6 @@ impl Agent {
             &self.route,
             options,
             CompletionMode::NonStreaming,
-            false,
             &mut no_events,
         )
         .map(|(content, _)| content)
@@ -2664,7 +2666,6 @@ impl Agent {
             &self.route,
             options,
             mode,
-            false,
             emit,
         )
     }
@@ -2705,7 +2706,6 @@ impl Agent {
         route: &ProviderRoute,
         options: &AgentToolOptions,
         mode: CompletionMode,
-        attach_system: bool,
         emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<(String, UsageRecord), AppError> {
         let definitions = match &self.tool_search {
@@ -2718,11 +2718,8 @@ impl Agent {
             }
             None => self.tools.definitions(),
         };
-        let system_prompt = attach_system.then(|| self.tool_system_prompt());
-        let system = system_prompt
-            .as_ref()
-            .map(|prompt| prompt.text.as_str())
-            .filter(|text| !text.is_empty());
+        let system_prompt = self.tool_system_prompt();
+        let system = Some(system_prompt.text.as_str()).filter(|text| !text.is_empty());
         let mut seen_call_ids = BTreeSet::new();
         let mut total_calls = 0u32;
         let mut rounds = 0u32;
@@ -2962,6 +2959,30 @@ impl Agent {
     pub fn resume(&self, session_id: &str) -> Result<crate::persistence::SessionResume, AppError> {
         self.store.resume(session_id)
     }
+}
+
+/// Build the profile's default system prompt without an open agent/runtime.
+/// Used by detached gateway side agents that still run under the profile identity and memory.
+pub fn profile_system_prompt(
+    home: &ProfileHome,
+    available_tools: Option<&BTreeSet<String>>,
+) -> SystemPrompt {
+    let memory = load_memory_injection(home);
+    let memory_text = memory.text();
+    let soul = crate::bundled_skills::load_soul_identity(home);
+    let identity = soul.as_deref().unwrap_or(HERMES_AGENT_IDENTITY);
+    let skills = crate::bundled_skills::skills_index_prompt(&home.skills_dir(), available_tools);
+    build_system_prompt(
+        &SystemPromptInput::new(
+            identity,
+            &memory_text,
+            "",
+            HERMES_TOOL_GUIDANCE,
+            HERMES_OUTPUT_RULES,
+        )
+        .with_skills(&skills),
+        &Budget::new(DEFAULT_SYSTEM_PROMPT_TOKENS, 0),
+    )
 }
 
 /// Load both built-in memory stores for a profile. A missing or unreadable file is an empty
@@ -3558,6 +3579,411 @@ fn validate_tool_batch(
         seen_call_ids.insert(call.id.clone());
     }
     Ok(())
+}
+
+// ── Session auto-title helpers (port of `agent/title_generator.py`) ───────────────────────
+
+/// Text budget handed to the model for one title request.
+pub const SESSION_TITLE_INPUT_CHARS: usize = 1000;
+/// Cap on the instant deterministic title derived from the opening message.
+pub const SESSION_TITLE_DERIVED_CHARS: usize = 48;
+/// Cap on a model-produced title before persistence.
+pub const SESSION_TITLE_MODEL_CHARS: usize = 80;
+/// Upper bound on accepted title word count (answer-shaped guard).
+const SESSION_TITLE_MAX_WORDS: usize = 12;
+/// CJK answer-shaped guard thresholds.
+const SESSION_TITLE_CJK_CHARS: usize = 20;
+const SESSION_TITLE_UNPUNCTUATED_CJK_CHARS: usize = 40;
+
+const SESSION_TITLE_LANGUAGE_RULE_MATCH_USER: &str =
+    "- Write the title in the same language as the user's message.";
+
+const SESSION_TITLE_PROMPT_TEMPLATE: &str = concat!(
+    "You name chat sessions. Given the user's opening message, write a title ",
+    "that lets them find this conversation again in a list.\n\n",
+    "Rules:\n",
+    "- 3 to 7 words, sentence case (capitalize only the first word and proper nouns).\n",
+    "- Name what the user wants DONE, not that they asked a question.\n",
+    "- Keep technical terms, filenames, numbers, and error codes exact.\n",
+    "- Drop filler words: the, this, my, a, an.\n",
+    "- No trailing punctuation, no quotes, no tool names, no 'Title:' prefix.\n",
+    "- Never answer the message. Name it.\n",
+    "- Always produce something, even for a bare greeting.\n",
+    "__LANGUAGE_RULE__\n",
+    "Good: {\"title\": \"Fix login button on mobile\"}\n",
+    "Good: {\"title\": \"Postgres connection pool exhaustion\"}\n",
+    "Good: {\"title\": \"Friendly greeting\"}\n",
+    "Too vague: {\"title\": \"Code changes\"}\n",
+    "Too long: {\"title\": \"Investigate and fix the issue where the login button ",
+    "does not respond on mobile devices\"}\n\n",
+    "Reply with JSON only: {\"title\": \"...\"}"
+);
+
+const SESSION_TITLE_MACHINE_PREFIXES: &[&str] = &[
+    "[CONTEXT COMPACTION",
+    "[Runtime note:",
+    "[System note:",
+    "[SYSTEM]",
+    "[System: The active model for this chat has changed to ",
+];
+
+const SESSION_TITLE_CONTROL_WRAPPERS: &[(&str, &str)] = &[
+    ("<command-message>", "</command-message>"),
+    ("<command-name>", "</command-name>"),
+    ("<command-args>", "</command-args>"),
+    ("<local-command-caveat>", "</local-command-caveat>"),
+    ("<local-command-stderr>", "</local-command-stderr>"),
+    ("<local-command-stdout>", "</local-command-stdout>"),
+    ("<task-notification>", "</task-notification>"),
+    ("<system-reminder>", "</system-reminder>"),
+    ("<ide_opened_file>", "</ide_opened_file>"),
+    ("<ide_selection>", "</ide_selection>"),
+];
+
+const SESSION_TITLE_PROMPT_EXAMPLE_ECHOES: &[&str] = &[
+    "fix login button on mobile",
+    "postgres connection pool exhaustion",
+    "code changes",
+];
+
+/// Build the system prompt for one title-generation call.
+pub fn session_title_prompt(language: &str) -> String {
+    let language = language.trim();
+    let rule = if language.is_empty() {
+        SESSION_TITLE_LANGUAGE_RULE_MATCH_USER.to_owned()
+    } else {
+        format!("- Write the title in {language}.")
+    };
+    SESSION_TITLE_PROMPT_TEMPLATE.replacen("__LANGUAGE_RULE__", &rule, 1)
+}
+
+fn strip_title_control_wrappers(text: &str) -> String {
+    let mut current = text.trim().to_owned();
+    for _ in 0..(SESSION_TITLE_CONTROL_WRAPPERS.len() * 2) {
+        let lowered = current.to_ascii_lowercase();
+        let mut changed = false;
+        for (open, close) in SESSION_TITLE_CONTROL_WRAPPERS {
+            if !lowered.starts_with(open) {
+                continue;
+            }
+            let body = &current[open.len()..];
+            let lowered_body = body.to_ascii_lowercase();
+            let next = match lowered_body.find(close) {
+                Some(end) => {
+                    let trailing = body[end + close.len()..].trim();
+                    if trailing.is_empty() {
+                        body[..end].trim().to_owned()
+                    } else {
+                        trailing.to_owned()
+                    }
+                }
+                None => body.trim().to_owned(),
+            };
+            current = next;
+            changed = true;
+            break;
+        }
+        if !changed {
+            break;
+        }
+    }
+    current
+}
+
+fn is_attachment_only_opener(message: &str) -> bool {
+    let mut text = message;
+    for marker in ["\n--- Context Warnings ---", "\n--- Attached Context ---"] {
+        if let Some(index) = text.find(marker) {
+            text = &text[..index];
+        }
+    }
+    let mut residual = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character == '@' {
+            let mut token = String::from("@");
+            while let Some(&next) = chars.peek() {
+                if next.is_whitespace() {
+                    break;
+                }
+                token.push(next);
+                chars.next();
+            }
+            if token.starts_with("@file:") || token.starts_with("@folder:") {
+                continue;
+            }
+            residual.push_str(&token);
+        } else {
+            residual.push(character);
+        }
+    }
+    residual.trim().is_empty()
+}
+
+/// True when the opening message carries a real user topic worth titling.
+pub fn is_titleable_user_message(message: &str) -> bool {
+    let trimmed_start = message.trim_start();
+    if message.trim().is_empty()
+        || SESSION_TITLE_MACHINE_PREFIXES
+            .iter()
+            .any(|prefix| trimmed_start.starts_with(prefix))
+    {
+        return false;
+    }
+    if strip_title_control_wrappers(message).trim().is_empty() {
+        return false;
+    }
+    !is_attachment_only_opener(message)
+}
+
+/// Bounded text handed to the title model (wrappers stripped, footer/attachment noise ignored).
+pub fn build_session_title_input(message: &str) -> String {
+    let wrapped = strip_title_control_wrappers(message);
+    if is_attachment_only_opener(&wrapped) {
+        return String::new();
+    }
+    wrapped.chars().take(SESSION_TITLE_INPUT_CHARS).collect()
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn trim_title_tail(text: &str) -> &str {
+    text.trim_end_matches([' ', ',', '.', ';', ':', '!', '?', '—', '-'])
+}
+
+fn first_meaningful_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+}
+
+/// Instant deterministic title from the opening message: first meaningful line trimmed to a
+/// word boundary, then `…` when cut past the 48-character budget. Never fails.
+pub fn derive_session_title(message: &str) -> Option<String> {
+    if !is_titleable_user_message(message) {
+        return None;
+    }
+    let input = build_session_title_input(message);
+    let mut line = collapse_whitespace(first_meaningful_line(&input));
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() > SESSION_TITLE_DERIVED_CHARS {
+        let cut: String = line.chars().take(SESSION_TITLE_DERIVED_CHARS).collect();
+        let base = match cut.rfind(' ') {
+            Some(index) if cut[..index].chars().count() > SESSION_TITLE_DERIVED_CHARS / 2 => {
+                cut[..index].to_owned()
+            }
+            _ => cut,
+        };
+        line = format!("{}…", trim_title_tail(&base));
+    }
+    let trimmed = trim_title_tail(line.trim()).trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn strip_title_prefix(text: &str) -> &str {
+    if text.len() >= 6 && text[..6].eq_ignore_ascii_case("title:") {
+        text[6..].trim_start()
+    } else {
+        text
+    }
+}
+
+fn extract_json_title(raw: &str) -> Option<String> {
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) {
+        if let Some(title) = map.get("title").and_then(serde_json::Value::as_str) {
+            let title = title.trim();
+            if !title.is_empty() {
+                return Some(title.to_owned());
+            }
+        }
+    }
+    let marker = "\"title\"";
+    let start = raw.find(marker)?;
+    let after = raw[start + marker.len()..].trim_start();
+    let after = after.strip_prefix(':')?.trim_start();
+    let body = after.strip_prefix('"')?;
+    let mut escaped = false;
+    let mut end = None;
+    for (index, character) in body.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if character == '\\' {
+            escaped = true;
+            continue;
+        }
+        if character == '"' {
+            end = Some(index);
+            break;
+        }
+    }
+    let end = end?;
+    let quoted = format!("\"{}\"", &body[..end]);
+    if let Ok(serde_json::Value::String(value)) = serde_json::from_str::<serde_json::Value>(&quoted)
+    {
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(value.to_owned());
+        }
+    }
+    let value = body[..end].trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn is_truncated_structured_output(raw: &str) -> bool {
+    raw.starts_with("{\"")
+        || raw.starts_with("[\"")
+        || raw.starts_with("[{")
+        || (raw.starts_with("```") && raw.matches("```").count() % 2 == 1)
+}
+
+fn strip_think_blocks(text: &str) -> String {
+    const THINK_OPEN: &str = concat!("<", "think>");
+    const THINK_CLOSE: &str = concat!("</", "think>");
+    let mut current = text;
+    if let Some(start) = current.find(THINK_OPEN) {
+        let rest = &current[start + THINK_OPEN.len()..];
+        if let Some(close) = rest.find(THINK_CLOSE) {
+            current = &rest[close + THINK_CLOSE.len()..];
+        } else {
+            return String::new();
+        }
+    }
+    current.to_owned()
+}
+
+fn normalised_title_key(text: &str) -> String {
+    text.trim()
+        .trim_matches(|character: char| !character.is_alphanumeric())
+        .to_lowercase()
+}
+
+fn is_prompt_example_echo(title: &str) -> bool {
+    let key = normalised_title_key(title);
+    SESSION_TITLE_PROMPT_EXAMPLE_ECHOES
+        .iter()
+        .any(|example| *example == key)
+}
+
+/// The prompt's greeting placeholder is persisted at derived authority so the next substantive
+/// turn can replace it.
+pub fn is_provisional_session_title(title: &str) -> bool {
+    let key = normalised_title_key(title);
+    key == "friendly greeting" || key == "friendly greeting in chat"
+}
+
+fn cjk_char_count(text: &str) -> usize {
+    text.chars()
+        .filter(|character| {
+            let code = *character as u32;
+            matches!(
+                code,
+                0x3000..=0x303f
+                    | 0x3040..=0x30ff
+                    | 0x3400..=0x4dbf
+                    | 0x4e00..=0x9fff
+                    | 0xac00..=0xd7af
+                    | 0xfa0e..=0xfa29
+                    | 0xff01..=0xff9f
+                    | 0x20000..=0x33479
+            )
+        })
+        .count()
+}
+
+fn has_sentence_punctuation(text: &str) -> bool {
+    let characters: Vec<char> = text.chars().collect();
+    for (index, character) in characters.iter().enumerate() {
+        if matches!(character, '。' | '!' | '?' | ',') {
+            return true;
+        }
+        if *character == '.' {
+            let next = characters.get(index + 1);
+            if next.is_none() || next.is_some_and(|character| character.is_whitespace()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_answer_shaped(title: &str) -> bool {
+    if title.split_whitespace().count() > SESSION_TITLE_MAX_WORDS {
+        return true;
+    }
+    let cjk = cjk_char_count(title);
+    cjk > SESSION_TITLE_UNPUNCTUATED_CJK_CHARS
+        || (cjk > SESSION_TITLE_CJK_CHARS && has_sentence_punctuation(title))
+}
+
+fn clean_model_title(text: &str) -> Option<String> {
+    let collapsed = collapse_whitespace(text)
+        .trim_matches(['"', '\''])
+        .trim()
+        .to_owned();
+    let stripped = strip_title_prefix(&collapsed)
+        .trim_matches(['"', '\''])
+        .trim();
+    let cleaned = trim_title_tail(stripped).trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let mut title = cleaned.to_owned();
+    if title.chars().count() > SESSION_TITLE_MODEL_CHARS {
+        let mut cut: String = title.chars().take(SESSION_TITLE_MODEL_CHARS - 3).collect();
+        cut = cut.trim_end().to_owned();
+        title = format!("{cut}...");
+    }
+    (!title.is_empty()).then_some(title)
+}
+
+/// Extract and validate a title from a model reply (JSON, loose JSON scan, or first-line prose).
+/// Returns `None` for truncated structured output, answer-shaped replies, prompt-example echoes,
+/// or empty titles so the caller keeps the instant derived title.
+pub fn extract_model_session_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut content = trimmed.to_owned();
+    if content.starts_with("```") {
+        let rest = &content[3..];
+        if let Some(newline) = rest.find('\n') {
+            let body = &rest[newline + 1..];
+            if let Some(end) = body.rfind("```") {
+                content = body[..end].trim().to_owned();
+            }
+        }
+    }
+    let extracted = if let Some(title) = extract_json_title(&content) {
+        Some(title)
+    } else if is_truncated_structured_output(&content) {
+        return None;
+    } else {
+        let stripped = strip_think_blocks(&content);
+        let first = first_meaningful_line(&stripped);
+        let prose = strip_title_prefix(first).trim_matches(['"', '\'']).trim();
+        (!prose.is_empty()).then(|| prose.to_owned())
+    }?;
+    let raw_title = collapse_whitespace(&extracted);
+    if raw_title.is_empty() || is_answer_shaped(&raw_title) {
+        return None;
+    }
+    let title = clean_model_title(&raw_title)?;
+    if is_prompt_example_echo(&title) {
+        return None;
+    }
+    Some(title)
 }
 
 #[cfg(test)]

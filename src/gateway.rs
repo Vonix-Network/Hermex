@@ -19,7 +19,9 @@ pub mod delta;
 pub(crate) mod vault;
 
 use crate::agent::{
-    persistent_rejection, tool_loop_cancelled, Agent, AgentToolOptions, ReasoningConfig,
+    build_session_title_input, derive_session_title, extract_model_session_title,
+    is_provisional_session_title, is_titleable_user_message, persistent_rejection,
+    session_title_prompt, tool_loop_cancelled, Agent, AgentToolOptions, ReasoningConfig,
     ToolRoundCommitFence, TurnEvent,
 };
 use crate::config;
@@ -2819,6 +2821,10 @@ struct SessionRecord {
     cwd: Option<String>,
     workspace: Option<String>,
     title: String,
+    /// The exact instant derived title this session holds, when the current title was written
+    /// automatically. `None` means the title is explicit (user-set) or empty; automatic model
+    /// upgrades only replace a title whose value still matches this marker.
+    auto_title_derived: Option<String>,
     hidden: bool,
     archived: bool,
     owner_subject: String,
@@ -2830,6 +2836,13 @@ struct SessionRecord {
     api_calls: u64,
     model: Option<String>,
     provider: Option<String>,
+    /// Session-scoped reasoning effort reported to Desktop (`""` = unset/profile default,
+    /// `"none"` = thinking disabled). Without this key the renderer leaves its reasoning
+    /// pill in the resumed-session loading state forever.
+    reasoning_effort: String,
+    reasoning_effort_wire: String,
+    service_tier: String,
+    fast: bool,
     replay_epoch: String,
     messages: Vec<TranscriptMessage>,
     /// Staged image paths for the next provider turn, in attach order.
@@ -2858,6 +2871,74 @@ struct SessionRecord {
     /// The creator's self-declared client label. Attribution only: it grants nothing and no
     /// authorization path reads it.
     client: Option<CanonicalClientIdentity>,
+}
+
+#[derive(Clone, Debug)]
+struct TitleGenerationSettings {
+    enabled: bool,
+    model_upgrade_enabled: bool,
+    language: String,
+}
+
+fn truthy_title_setting(value: Option<&Value>, default: bool) -> bool {
+    match value {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(text)) => matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+        Some(Value::Null) | None => default,
+        Some(_) => default,
+    }
+}
+
+fn load_title_generation_settings(
+    profile_home: &Path,
+    profile_id: &str,
+) -> TitleGenerationSettings {
+    let home = ProfileHome {
+        root: profile_home.to_path_buf(),
+        home: profile_home.to_path_buf(),
+        name: profile_id.to_owned(),
+    };
+    let config_value = config::load(&home, false)
+        .ok()
+        .and_then(|value| serde_json::to_value(value).ok())
+        .unwrap_or_else(|| json!({}));
+    let section = config_value
+        .get("auxiliary")
+        .and_then(|auxiliary| auxiliary.get("title_generation"));
+    TitleGenerationSettings {
+        enabled: truthy_title_setting(section.and_then(|section| section.get("enabled")), true),
+        model_upgrade_enabled: truthy_title_setting(
+            section.and_then(|section| section.get("model_upgrade_enabled")),
+            true,
+        ),
+        language: section
+            .and_then(|section| section.get("language"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+    }
+}
+
+#[derive(Debug)]
+struct AutoTitleUpgradeJob {
+    state: Arc<Mutex<GatewayState>>,
+    provider: GatewayProviderConfig,
+    session_id: String,
+    durable_session_id: String,
+    derived_title: String,
+    user_message: String,
+    language: String,
+}
+
+#[derive(Debug, Default)]
+struct AutoTitleTurnUpdate {
+    event_title: Option<String>,
+    upgrade: Option<AutoTitleUpgradeJob>,
 }
 
 #[derive(Debug)]
@@ -5636,16 +5717,6 @@ fn validate_session_reasoning(
     params: &SessionCreateParams,
     provider: Option<&GatewayProviderConfig>,
 ) -> Result<(), JsonRpcResponse> {
-    let Some(reasoning) = params.reasoning.as_deref() else {
-        return Ok(());
-    };
-    if ReasoningConfig::parse(&Value::String(reasoning.to_owned())).is_none() {
-        return Err(invalid_params_field(
-            id.clone(),
-            "reasoning",
-            &format!("not a known effort level: {reasoning:?}"),
-        ));
-    }
     let model = provider
         .map(|route| route.model.as_str())
         .or(params.model.as_deref())
@@ -5654,10 +5725,51 @@ fn validate_session_reasoning(
         Some(route) => ("custom", Some(route.base_url.as_str())),
         None => ("", None),
     };
-    if let Some(refusal) = persistent_rejection(reasoning, provider_name, model, base_url, None) {
-        return Err(invalid_params_field(id.clone(), "reasoning", &refusal));
+    for reasoning in [
+        params.reasoning.as_deref(),
+        params.reasoning_effort.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if ReasoningConfig::parse(&Value::String(reasoning.to_owned())).is_none() {
+            return Err(invalid_params_field(
+                id.clone(),
+                "reasoning",
+                &format!("not a known effort level: {reasoning:?}"),
+            ));
+        }
+        if let Some(refusal) = persistent_rejection(reasoning, provider_name, model, base_url, None)
+        {
+            return Err(invalid_params_field(id.clone(), "reasoning", &refusal));
+        }
     }
     Ok(())
+}
+
+/// Normalize the session's requested reasoning effort into the renderer's
+/// `reasoning_effort` / `reasoning_effort_wire` strings while keeping an
+/// always-present value (`""` = route/profile default, `"none"` = thinking off).
+fn session_reasoning_fields(params: &SessionCreateParams) -> (String, String) {
+    let raw = params
+        .reasoning_effort
+        .as_deref()
+        .or(params.reasoning.as_deref());
+    let Some(raw) = raw else {
+        return (String::new(), String::new());
+    };
+    match ReasoningConfig::parse(&Value::String(raw.to_owned())) {
+        Some(ReasoningConfig::Disabled) => ("none".to_owned(), "none".to_owned()),
+        Some(ReasoningConfig::Effort(level)) => {
+            let wire = if level == "ultra" {
+                "max".to_owned()
+            } else {
+                level.clone()
+            };
+            (level, wire)
+        }
+        None => (String::new(), String::new()),
+    }
 }
 
 /// `session.create` is strict for non-desktop clients (unknown fields are a 4001 invalid-params
@@ -7422,6 +7534,7 @@ impl GatewayState {
             .provider
             .clone()
             .or_else(|| self.provider_slug_for_profile());
+        let (reasoning_effort, reasoning_effort_wire) = session_reasoning_fields(params);
         let started_at = unix_timestamp();
         let profile_id = self.config.profile_id.clone();
         let stored_title = (!title.trim().is_empty()).then(|| title.clone());
@@ -7436,6 +7549,7 @@ impl GatewayState {
                 cwd: params.cwd.clone(),
                 workspace: params.project_id.clone(),
                 title,
+                auto_title_derived: None,
                 hidden: params.hidden,
                 archived: false,
                 owner_subject: owner_subject.to_owned(),
@@ -7445,6 +7559,10 @@ impl GatewayState {
                 api_calls: 0,
                 model,
                 provider: provider.map(|slug| crate::provider::runtime::canonical_provider(&slug)),
+                reasoning_effort: reasoning_effort.clone(),
+                reasoning_effort_wire: reasoning_effort_wire.clone(),
+                service_tier: params.service_tier.clone().unwrap_or_default(),
+                fast: params.fast.unwrap_or(false),
                 replay_epoch: random_epoch(),
                 messages: Vec::new(),
                 attached_images: Vec::new(),
@@ -7618,6 +7736,7 @@ impl GatewayState {
             cwd: None,
             workspace: None,
             title: resume.session.title.clone().unwrap_or_default(),
+            auto_title_derived: None,
             hidden: resume.session.hidden,
             archived: resume.session.archived,
             owner_subject: subject.to_owned(),
@@ -7627,6 +7746,10 @@ impl GatewayState {
             api_calls: 0,
             model: (!resume.session.model.is_empty()).then(|| resume.session.model.clone()),
             provider: None,
+            reasoning_effort: String::new(),
+            reasoning_effort_wire: String::new(),
+            service_tier: String::new(),
+            fast: false,
             replay_epoch: random_epoch(),
             messages: resume
                 .messages
@@ -8455,12 +8578,27 @@ impl GatewayState {
             .or_else(|| self.default_model_for_profile())
     }
 
-    fn session_info_result(&self, session: &SessionRecord) -> CanonicalSessionInfoResult {
-        let running = session.active_turn.is_some();
+    fn session_policy_extra(&self, session: &SessionRecord) -> BTreeMap<String, Value> {
         let mut extra = BTreeMap::new();
         if let Some(provider) = self.session_provider(session) {
             extra.insert("provider".to_owned(), json!(provider));
         }
+        extra.insert(
+            "reasoning_effort".to_owned(),
+            json!(session.reasoning_effort),
+        );
+        extra.insert(
+            "reasoning_effort_wire".to_owned(),
+            json!(session.reasoning_effort_wire),
+        );
+        extra.insert("service_tier".to_owned(), json!(session.service_tier));
+        extra.insert("fast".to_owned(), json!(session.fast));
+        extra
+    }
+
+    fn session_info_result(&self, session: &SessionRecord) -> CanonicalSessionInfoResult {
+        let running = session.active_turn.is_some();
+        let extra = self.session_policy_extra(session);
         CanonicalSessionInfoResult {
             source: session.source.clone(),
             model: self.session_model(session),
@@ -8783,6 +8921,7 @@ impl GatewayState {
             .get_mut(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
         session.title = title.clone();
+        session.auto_title_derived = None;
         session.last_active_at = unix_timestamp();
         session.revision += 1;
         let info = self
@@ -10217,31 +10356,49 @@ impl GatewayState {
             }
         };
         self.total_text_bytes += text_bytes;
-        let events = vec![
-            self.add_event(
+        let auto_title =
+            self.maybe_auto_title_for_turn(&params.session_id, &params.text, state_arc);
+        let mut events = vec![self.add_event(
+            &params.session_id,
+            "message.start",
+            json!({"turn_id": admission_id}),
+            Some(admission_id.clone()),
+        )];
+        if let Some(event_title) = &auto_title.event_title {
+            events.push(self.add_event(
                 &params.session_id,
-                "message.start",
-                json!({"turn_id": admission_id}),
-                Some(admission_id.clone()),
-            ),
-            self.add_event(
-                &params.session_id,
-                "error",
-                json!({"message": "No inference provider is configured or signed in. Run `hermex auth add openai-codex --type oauth` (or `hermex model`) and retry.", "code": "provider_unavailable"}),
-                Some(admission_id.clone()),
-            ),
-            self.add_event(
-                &params.session_id,
-                "message.complete",
-                json!({
-                    "text": "",
-                    "status": "error",
-                    "error": "No inference provider is configured or signed in. Run `hermex auth add openai-codex --type oauth` (or `hermex model`) and retry.",
-                    "failure_reason": "provider_unavailable"
-                }),
-                Some(admission_id),
-            ),
-        ];
+                "session.title",
+                json!({"session_id": &params.session_id, "title": event_title}),
+                None,
+            ));
+            let info = self
+                .sessions
+                .get(&params.session_id)
+                .and_then(|session| serde_json::to_value(self.session_info_result(session)).ok());
+            if let Some(info) = info {
+                events.push(self.add_event(&params.session_id, "session.info", info, None));
+            }
+        }
+        events.push(self.add_event(
+            &params.session_id,
+            "error",
+            json!({"message": "No inference provider is configured or signed in. Run `hermex auth add openai-codex --type oauth` (or `hermex model`) and retry.", "code": "provider_unavailable"}),
+            Some(admission_id.clone()),
+        ));
+        events.push(self.add_event(
+            &params.session_id,
+            "message.complete",
+            json!({
+                "text": "",
+                "status": "error",
+                "error": "No inference provider is configured or signed in. Run `hermex auth add openai-codex --type oauth` (or `hermex model`) and retry.",
+                "failure_reason": "provider_unavailable"
+            }),
+            Some(admission_id),
+        ));
+        if let Some(upgrade) = auto_title.upgrade {
+            spawn_auto_title_upgrade(upgrade);
+        }
         self.store_submission_receipts(
             &params.session_id,
             params.submission_id.as_deref(),
@@ -10276,24 +10433,33 @@ impl GatewayState {
                 "model_override is not accepted on a gateway-owned provider turn",
             ));
         }
-        let session = self
+        let (sequence, execution_generation, durable_session_id, stream_deltas, toolsets) = {
+            let session = self.sessions.get(&params.session_id).ok_or_else(|| {
+                error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+            })?;
+            self.check_session_access(connection, session, &id)?;
+            if session.active_turn.is_some() {
+                return Err(error_response(
+                    id,
+                    INVALID_PARAMS_CODE,
+                    "session_busy",
+                    Some(json!({"reason": "session_busy"})),
+                ));
+            }
+            (
+                session.next_sequence + 1,
+                session.execution_generation.saturating_add(1),
+                session.durable_session_id.clone(),
+                matches!(session.source.as_str(), "desktop" | "gui"),
+                session.toolsets.clone(),
+            )
+        };
+        let auto_title = self.maybe_auto_title_for_turn(&params.session_id, &params.text, &state);
+        let title = self
             .sessions
             .get(&params.session_id)
-            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
-        self.check_session_access(connection, session, &id)?;
-        if session.active_turn.is_some() {
-            return Err(error_response(
-                id,
-                INVALID_PARAMS_CODE,
-                "session_busy",
-                Some(json!({"reason": "session_busy"})),
-            ));
-        }
-        let sequence = session.next_sequence + 1;
-        let execution_generation = session.execution_generation.saturating_add(1);
-        let durable_session_id = session.durable_session_id.clone();
-        let title = session.title.clone();
-        let stream_deltas = matches!(session.source.as_str(), "desktop" | "gui");
+            .map(|session| session.title.clone())
+            .unwrap_or_default();
         let admission_id = format!("admission-{}", self.next_admission);
         self.next_admission += 1;
         let text_bytes = params.text.len();
@@ -10311,7 +10477,7 @@ impl GatewayState {
             title,
             cancel: cancel.clone(),
             profile_home: self.config.profile_home.clone(),
-            toolsets: session.toolsets.clone(),
+            toolsets,
             stream_deltas,
         };
         let (start_tx, start_rx) = std::sync::mpsc::channel::<()>();
@@ -10381,7 +10547,14 @@ impl GatewayState {
             json!({"turn_id": admission_id}),
             Some(admission_id.clone()),
         );
-        if start_tx.send(()).is_err() {
+        let started = start_tx.send(());
+        if let Some(event_title) = auto_title.event_title {
+            self.emit_session_title_update(&params.session_id, &event_title);
+        }
+        if let Some(upgrade) = auto_title.upgrade {
+            spawn_auto_title_upgrade(upgrade);
+        }
+        if started.is_err() {
             let _ = self.finish_gateway_turn(
                 &state,
                 &params.session_id,
@@ -10462,6 +10635,7 @@ impl GatewayState {
         let session_id = params.session_id.clone();
         let state = Arc::clone(state_arc);
         let worker_task_id = task_id.clone();
+        let system_prompt = crate::agent::profile_system_prompt(&self.profile_home(), None).text;
         let spawned = std::thread::Builder::new()
             .name("hermes-gw-side".to_owned())
             .spawn(move || {
@@ -10469,7 +10643,7 @@ impl GatewayState {
                     model: &provider.model,
                     messages: &messages,
                     mode: CompletionMode::NonStreaming,
-                    system: None,
+                    system: (!system_prompt.is_empty()).then_some(system_prompt.as_str()),
                 };
                 let (answer, error) = match provider.build_provider(provider.turn_timeout) {
                     Ok(provider_impl) => match provider_impl.execute_conversation(&request) {
@@ -10559,10 +10733,7 @@ impl GatewayState {
                 cwd: session.cwd.clone(),
                 title: (!session.title.is_empty()).then_some(session.title.clone()),
                 archived: Some(session.archived),
-                extra: self
-                    .session_provider(session)
-                    .map(|provider| BTreeMap::from([("provider".to_owned(), json!(provider))]))
-                    .unwrap_or_default(),
+                extra: self.session_policy_extra(session),
             },
             pending_connection: None,
             todo_state: None,
@@ -11363,6 +11534,213 @@ impl GatewayState {
             }
         }
     }
+
+    /// Push a live title change to attached viewers: the oracle's `session.title` event
+    /// (`{session_id, title}`) followed by the refreshed `session.info` projection.
+    fn emit_session_title_update(&mut self, session_id: &str, title: &str) {
+        self.emit_session_event(
+            session_id,
+            "session.title",
+            json!({"session_id": session_id, "title": title}),
+            None,
+        );
+        let info = self
+            .sessions
+            .get(session_id)
+            .and_then(|session| serde_json::to_value(self.session_info_result(session)).ok());
+        if let Some(info) = info {
+            self.emit_session_event(session_id, "session.info", info, None);
+        }
+    }
+
+    /// Mirror the oracle turn-start auto-title lane: write the instant derived title for an
+    /// untitled session (or retry a derived placeholder through the third exchange), then return
+    /// the bounded model-upgrade job for the caller to start after `message.start`.
+    fn maybe_auto_title_for_turn(
+        &mut self,
+        session_id: &str,
+        user_text: &str,
+        state: &Arc<Mutex<GatewayState>>,
+    ) -> AutoTitleTurnUpdate {
+        let mut update = AutoTitleTurnUpdate::default();
+        let Some((
+            source,
+            durable_session_id,
+            current_title,
+            auto_derived,
+            hidden,
+            prior_user_count,
+        )) = self.sessions.get(session_id).map(|session| {
+            (
+                session.source.clone(),
+                session.durable_session_id.clone(),
+                session.title.clone(),
+                session.auto_title_derived.clone(),
+                session.hidden,
+                session
+                    .messages
+                    .iter()
+                    .filter(|message| message.role == "user")
+                    .count(),
+            )
+        })
+        else {
+            return update;
+        };
+        if hidden || matches!(source.as_str(), "oneshot" | "tool" | "cron") {
+            return update;
+        }
+        if !is_titleable_user_message(user_text) {
+            return update;
+        }
+        let settings =
+            load_title_generation_settings(&self.config.profile_home, &self.config.profile_id);
+        if !settings.enabled {
+            return update;
+        }
+        let is_untitled = current_title.is_empty() && auto_derived.is_none();
+        let is_derived_retry = auto_derived.as_deref() == Some(current_title.as_str())
+            && prior_user_count > 0
+            && prior_user_count < 3;
+        if !is_untitled && !is_derived_retry {
+            return update;
+        }
+        let derived_title = if is_untitled {
+            let Some(derived) = derive_session_title(user_text) else {
+                return update;
+            };
+            let stored = self
+                .open_store()
+                .ok()
+                .and_then(|store| {
+                    store
+                        .set_auto_title(&durable_session_id, &derived)
+                        .ok()
+                        .flatten()
+                })
+                .unwrap_or_else(|| derived.clone());
+            if let Some(session) = self.sessions.get_mut(session_id) {
+                session.title = stored.clone();
+                session.auto_title_derived = Some(stored.clone());
+                session.revision = session.revision.saturating_add(1);
+                session.last_active_at = unix_timestamp();
+            }
+            update.event_title = Some(stored.clone());
+            stored
+        } else {
+            current_title
+        };
+        if !settings.model_upgrade_enabled {
+            return update;
+        }
+        if let Some(provider) = self.config.provider.clone() {
+            update.upgrade = Some(AutoTitleUpgradeJob {
+                state: Arc::clone(state),
+                provider,
+                session_id: session_id.to_owned(),
+                durable_session_id,
+                derived_title,
+                user_message: user_text.to_owned(),
+                language: settings.language,
+            });
+        }
+        update
+    }
+
+    /// Apply a validated model title only while the session still carries the exact derived
+    /// placeholder this upgrade was started for, and not when the durable row was renamed by a
+    /// user (or another process) in the meantime.
+    fn apply_generated_title(&mut self, job: AutoTitleUpgradeJob, title: String) {
+        let Some((durable_session_id, current_title, auto_derived)) =
+            self.sessions.get(&job.session_id).map(|session| {
+                (
+                    session.durable_session_id.clone(),
+                    session.title.clone(),
+                    session.auto_title_derived.clone(),
+                )
+            })
+        else {
+            return;
+        };
+        if durable_session_id != job.durable_session_id
+            || current_title != job.derived_title
+            || auto_derived.as_deref() != Some(current_title.as_str())
+        {
+            return;
+        }
+        let stored = match self.open_store() {
+            Ok(store) => {
+                if let Ok(Some(row)) = store.get(&job.durable_session_id) {
+                    if let Some(existing) = row.title.as_deref() {
+                        if !existing.is_empty() && existing != job.derived_title {
+                            return;
+                        }
+                    }
+                }
+                match store.set_auto_title(&job.durable_session_id, &title) {
+                    Ok(Some(stored)) => stored,
+                    _ => return,
+                }
+            }
+            Err(_) => return,
+        };
+        let Some(session) = self.sessions.get_mut(&job.session_id) else {
+            return;
+        };
+        if session.title != job.derived_title
+            || session.auto_title_derived.as_deref() != Some(job.derived_title.as_str())
+        {
+            return;
+        }
+        session.title = stored.clone();
+        session.auto_title_derived = None;
+        session.revision = session.revision.saturating_add(1);
+        session.last_active_at = unix_timestamp();
+        self.emit_session_title_update(&job.session_id, &stored);
+    }
+}
+
+/// Run one best-effort title upgrade off the turn worker: a single bounded auxiliary-style
+/// provider call (thinking/temperature/response-format knobs are not exposed by the shared
+/// provider seam; the prompt asks for JSON only). Any failure keeps the instant derived title.
+fn spawn_auto_title_upgrade(job: AutoTitleUpgradeJob) {
+    let state = Arc::clone(&job.state);
+    let _ = std::thread::Builder::new()
+        .name("hermes-gw-title".to_owned())
+        .spawn(move || {
+            let Ok(provider) = job.provider.build_provider(job.provider.provider_timeout) else {
+                return;
+            };
+            let snippet = build_session_title_input(&job.user_message);
+            if snippet.trim().is_empty() {
+                return;
+            }
+            let content = {
+                let prompt = session_title_prompt(&job.language);
+                let messages = [ProviderMessage::user(snippet)];
+                let request = ProviderConversationRequest {
+                    model: &job.provider.model,
+                    messages: &messages,
+                    mode: CompletionMode::NonStreaming,
+                    system: Some(prompt.as_str()),
+                };
+                match provider.execute_conversation(&request) {
+                    Ok(response) => response.content,
+                    Err(_) => return,
+                }
+            };
+            let Some(title) = extract_model_session_title(&content) else {
+                return;
+            };
+            if is_provisional_session_title(&title) {
+                return;
+            }
+            let mut state = match state.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state.apply_generated_title(job, title);
+        });
 }
 
 /// Validate every supplied `submission_id` / `input_id` against the session's existing
@@ -11621,18 +11999,26 @@ fn execute_gateway_turn_inner(
                 AppError::Gateway(format!("interactive host binding failed: {error}"))
             })?
     };
-    let code_config =
-        CodeExecutionConfig::from_env().with_default_workspace_root(home.home.join("execute-code"));
-    let mut registry = gateway_registry_for_toolsets_with_code_config(&job.toolsets, code_config)
-        .map_err(|error| {
-        AppError::Gateway(format!("capability registry unavailable: {error}"))
-    })?;
-    crate::secure_input::register_if_installed(&mut registry, &home.home)
-        .map_err(|error| AppError::Gateway(format!("secure-input plugin unavailable: {error}")))?;
-    let runtime = ToolRuntime::from_registry_with_limits(registry, DispatchLimits::default())
-        .map_err(|error| AppError::Gateway(format!("tool runtime unavailable: {error}")))?
-        .with_interactive_host(host)
-        .with_profile_home(Arc::new(home.clone()));
+    let runtime = if job.toolsets.is_empty() {
+        // Ordinary desktop/webapp/gui sessions get the same production tool surface as the
+        // CLI: files, terminal, web, memory, skills, cron, delegation, and profile tools.
+        ToolRuntime::production_for_home(home.clone())
+    } else {
+        // Explicit bounded capabilities keep their negotiated least-privilege surface.
+        let code_config = CodeExecutionConfig::from_env()
+            .with_default_workspace_root(home.home.join("execute-code"));
+        let mut registry =
+            gateway_registry_for_toolsets_with_code_config(&job.toolsets, code_config).map_err(
+                |error| AppError::Gateway(format!("capability registry unavailable: {error}")),
+            )?;
+        crate::secure_input::register_if_installed(&mut registry, &home.home).map_err(|error| {
+            AppError::Gateway(format!("secure-input plugin unavailable: {error}"))
+        })?;
+        ToolRuntime::from_registry_with_limits(registry, DispatchLimits::default())
+            .map_err(|error| AppError::Gateway(format!("tool runtime unavailable: {error}")))?
+            .with_profile_home(Arc::new(home.clone()))
+    };
+    let runtime = runtime.with_interactive_host(host);
     let agent = Agent::open_with_registry_and_tools(
         home,
         job.provider.route(),

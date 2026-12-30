@@ -61,6 +61,12 @@ pub fn update_command(
         return rollback(home, target);
     }
     if args.check || args.plan {
+        #[cfg(windows)]
+        if args.check && !args.plan {
+            if let Some(exe) = installed_windows_exe() {
+                return windows_update_check(home, &exe);
+            }
+        }
         let mode = if args.plan { "plan" } else { "check" };
         return operations::update_preflight(
             home,
@@ -113,12 +119,22 @@ fn installed_windows_exe() -> Option<PathBuf> {
             }
         }
         let exe = std::env::current_exe().ok()?;
-        let local = std::env::var_os("LOCALAPPDATA")?;
-        let install = PathBuf::from(local).join("Programs").join("Hermex");
-        if exe
-            .parent()
-            .is_some_and(|parent| parent == install.as_path())
-        {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let install = PathBuf::from(local).join("Programs").join("Hermex");
+            if exe
+                .parent()
+                .is_some_and(|parent| parent == install.as_path())
+            {
+                return Some(exe);
+            }
+        }
+        // Portable/unpacked unified binaries (and the desktop `hermex-desktop.exe` name)
+        // self-update in place too; a source build under `target/` never does.
+        let name = exe.file_name()?.to_string_lossy().to_ascii_lowercase();
+        let not_build_tree = !exe
+            .components()
+            .any(|component| component.as_os_str().eq_ignore_ascii_case("target"));
+        if not_build_tree && matches!(name.as_str(), "hermex.exe" | "hermex-desktop.exe") {
             return Some(exe);
         }
     }
@@ -140,7 +156,6 @@ fn hermex_version_from_text(text: &str) -> Option<String> {
     None
 }
 
-#[cfg(windows)]
 fn version_matches_remote(local: &str, remote_tag: &str) -> bool {
     let local = local.trim().trim_start_matches('v');
     let remote = remote_tag.trim().trim_start_matches('v');
@@ -148,7 +163,46 @@ fn version_matches_remote(local: &str, remote_tag: &str) -> bool {
         return true;
     }
     let base = remote.split('-').next().unwrap_or(remote);
-    local == base && (remote == base || remote == format!("{base}-rs"))
+    if local != base {
+        return false;
+    }
+    if remote == base || remote == format!("{base}-rs") {
+        return true;
+    }
+    let patch = remote
+        .strip_prefix(&format!("{base}-p"))
+        .and_then(|rest| rest.strip_suffix("-rs"));
+    patch.is_some_and(|number| !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()))
+}
+
+/// Whether the installed build is already current for the release feed's latest
+/// tag. Patch tags order numerically (`1.1.2-rs` < `1.1.2-p1-rs` < `1.1.2-p2-rs`),
+/// so p1 offers p2 while p2 never offers a downgrade to p1. A different major
+/// version is not treated as "already current" (this also covers local fixture
+/// builds whose stamped version is deliberately unrelated to the release train).
+fn release_is_current(installed: &str, latest_tag: &str) -> bool {
+    let Some(ordering) = operations::compare_build_versions(installed, latest_tag) else {
+        return version_matches_remote(installed, latest_tag);
+    };
+    match ordering {
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => true,
+        std::cmp::Ordering::Greater => {
+            let installed_parts = operations::parse_build_version(installed)
+                .map(|(parts, _)| parts)
+                .unwrap_or_default();
+            let latest_parts = operations::parse_build_version(latest_tag)
+                .map(|(parts, _)| parts)
+                .unwrap_or_default();
+            installed_parts.first() == latest_parts.first()
+        }
+    }
+}
+
+/// Exact verification for a downloaded/staged binary: the binary's `--version`
+/// must identify the release tag being installed (p1 never satisfies p2).
+fn build_matches_release_tag(version: &str, tag: &str) -> bool {
+    operations::same_build_version(version, tag)
 }
 
 #[cfg(windows)]
@@ -409,6 +463,86 @@ fn powershell_script_command(script: &str) -> std::process::Command {
 }
 
 #[cfg(windows)]
+fn windows_release_metadata(api_url: &str) -> Result<serde_json::Value, AppError> {
+    let metadata_script = r#"
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+$last=$null
+for($i=1;$i -le 3;$i++){
+  try {
+    $r=Invoke-RestMethod -Uri $env:HERMEX_UPDATE_API_URL -Headers @{ 'User-Agent'='Hermex-Updater'; 'Accept'='application/vnd.github+json' } -TimeoutSec 30
+    $r | ConvertTo-Json -Depth 8 -Compress
+    exit 0
+  } catch {
+    $last=$_
+    if($i -lt 3){ Start-Sleep -Seconds (1*$i) }
+  }
+}
+throw "release metadata request failed after 3 attempts: $($last.Exception.Message)"
+"#;
+    let output = powershell_script_command(metadata_script)
+        .env("HERMEX_UPDATE_API_URL", api_url)
+        .output()
+        .map_err(|error| {
+            AppError::Config(format!("cannot launch release metadata check: {error}"))
+        })?;
+    if !output.status.success() {
+        let detail = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        return Err(AppError::Config(format!("release check failed: {detail}")));
+    }
+    let metadata_text = String::from_utf8_lossy(&output.stdout);
+    let metadata_line = metadata_text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.starts_with('{'))
+        .unwrap_or("");
+    serde_json::from_str(metadata_line)
+        .map_err(|error| AppError::Config(format!("release metadata was not valid JSON: {error}")))
+}
+
+#[cfg(windows)]
+fn windows_release_api_url() -> String {
+    let repo =
+        std::env::var("HERMEX_RELEASES_REPO").unwrap_or_else(|_| "Vonix-Network/Hermex".to_owned());
+    std::env::var("HERMEX_UPDATE_API_URL")
+        .unwrap_or_else(|_| format!("https://api.github.com/repos/{repo}/releases/latest"))
+}
+
+#[cfg(windows)]
+fn windows_update_check(_home: &ProfileHome, exe: &std::path::Path) -> Result<String, AppError> {
+    let old_version = binary_version(exe).unwrap_or_else(|| operations::build_version().to_owned());
+    let metadata = windows_release_metadata(&windows_release_api_url())?;
+    let tag = metadata
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| AppError::Config("release metadata has no tag_name".to_owned()))?;
+    if release_is_current(&old_version, &tag) {
+        return Ok(format!(
+            "✓ Hermex is already up to date (v{old_version}, release {tag}). No changes made.\n"
+        ));
+    }
+    let release_url = metadata
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let mut output = format!("Update available: v{old_version} -> {tag}\n");
+    if !release_url.is_empty() {
+        output.push_str(&format!("Release: {release_url}\n"));
+    }
+    output.push_str("Run `hermex update --yes` to download, verify, and install.\n");
+    Ok(output)
+}
+
+#[cfg(windows)]
 fn windows_self_update(
     home: &ProfileHome,
     exe: &std::path::Path,
@@ -433,63 +567,17 @@ fn windows_self_update(
     }
     let repo =
         std::env::var("HERMEX_RELEASES_REPO").unwrap_or_else(|_| "Vonix-Network/Hermex".to_owned());
-    let api_url = std::env::var("HERMEX_UPDATE_API_URL")
-        .unwrap_or_else(|_| format!("https://api.github.com/repos/{repo}/releases/latest"));
+    let api_url = windows_release_api_url();
     let download_base = std::env::var("HERMEX_UPDATE_DOWNLOAD_BASE")
         .unwrap_or_else(|_| format!("https://github.com/{repo}/releases/latest/download"));
 
     ui.step_active(0, "Querying release metadata (3 attempts)...");
-    let metadata_script = r#"
-$ErrorActionPreference='Stop'
-$ProgressPreference='SilentlyContinue'
-[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
-$last=$null
-for($i=1;$i -le 3;$i++){
-  try {
-    $r=Invoke-RestMethod -Uri $env:HERMEX_UPDATE_API_URL -Headers @{ 'User-Agent'='Hermex-Updater'; 'Accept'='application/vnd.github+json' } -TimeoutSec 30
-    $r | ConvertTo-Json -Depth 8 -Compress
-    exit 0
-  } catch {
-    $last=$_
-    if($i -lt 3){ Start-Sleep -Seconds (1*$i) }
-  }
-}
-throw "release metadata request failed after 3 attempts: $($last.Exception.Message)"
-"#;
-    let metadata_output = match powershell_script_command(metadata_script)
-        .env("HERMEX_UPDATE_API_URL", &api_url)
-        .output()
-    {
-        Ok(output) => output,
+    let metadata: serde_json::Value = match windows_release_metadata(&api_url) {
+        Ok(metadata) => metadata,
         Err(error) => {
-            let message = format!("cannot launch release metadata check: {error}");
+            let message = error.to_string();
             ui.failure(0, &message);
-            return Err(AppError::Config(message));
-        }
-    };
-    if !metadata_output.status.success() {
-        let detail = format!(
-            "{}{}",
-            String::from_utf8_lossy(&metadata_output.stdout).trim(),
-            String::from_utf8_lossy(&metadata_output.stderr).trim()
-        );
-        let message = format!("release check failed: {detail}");
-        ui.failure(0, &message);
-        return Err(AppError::Config(message));
-    }
-    let metadata_text = String::from_utf8_lossy(&metadata_output.stdout);
-    let metadata_line = metadata_text
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| line.starts_with('{'))
-        .unwrap_or("");
-    let metadata: serde_json::Value = match serde_json::from_str(metadata_line) {
-        Ok(value) => value,
-        Err(error) => {
-            let message = format!("release metadata was not valid JSON: {error}");
-            ui.failure(0, &message);
-            return Err(AppError::Config(message));
+            return Err(error);
         }
     };
     let tag = metadata
@@ -523,7 +611,7 @@ throw "release metadata request failed after 3 attempts: $($last.Exception.Messa
     };
     let zip_url = asset_url("hermex-windows-x64.zip");
     let sha_url = asset_url("hermex-windows-x64.zip.sha256");
-    if version_matches_remote(&old_version, &tag) {
+    if release_is_current(&old_version, &tag) {
         ui.step_done(0, &format!("Hermex {tag} is the installed release"));
         let message = format!(
             "→ Checking for updates...\n✓ Hermex is already up to date (v{old_version}, release {tag}). No changes made.\n"
@@ -726,7 +814,7 @@ Write-Output $out
     }
     ui.step_active(2, "Checking staged binary --version before swap...");
     let staged_version = match binary_version(&staged) {
-        Some(version) if version_matches_remote(&version, &tag) => version,
+        Some(version) if build_matches_release_tag(&version, &tag) => version,
         Some(version) => {
             let _ = fs::remove_dir_all(&temp);
             let message = format!(
@@ -833,7 +921,7 @@ Write-Output $out
                 text.trim()
             )
         })?;
-        if !version_matches_remote(&version, &tag) {
+        if !build_matches_release_tag(&version, &tag) {
             return Err(format!(
                 "new binary reports v{version}, expected {tag}; rolling back"
             ));
@@ -1245,7 +1333,7 @@ fn apply(home: &ProfileHome, args: UpdateArgs) -> Result<String, AppError> {
     } else {
         output.push_str(&format!(
             "✓ Hermes is up to date ({}",
-            operations::RELEASE_VERSION
+            operations::build_version()
         ));
         if let Some(branch) = branch.as_deref() {
             output.push_str(&format!(", branch: {branch}"));
@@ -1327,7 +1415,7 @@ fn apply(home: &ProfileHome, args: UpdateArgs) -> Result<String, AppError> {
         "started_at": started_at,
         "finished_at": finished_at,
         "outcome": "up_to_date",
-        "current_version": operations::RELEASE_VERSION,
+        "current_version": operations::build_version(),
         "target": branch.clone().unwrap_or_else(|| channel.clone()),
         "branch": branch,
         "channel": channel,
@@ -1397,7 +1485,7 @@ fn rollback(home: &ProfileHome, target: &str) -> Result<String, AppError> {
         "started_at": started_at,
         "finished_at": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         "outcome": "rolled_back",
-        "current_version": operations::RELEASE_VERSION,
+        "current_version": operations::build_version(),
         "target": restored_target,
         "channel": previous_channel,
         "steps": [{"step": "rollback", "outcome": "restored"}],
@@ -1410,4 +1498,53 @@ fn rollback(home: &ProfileHome, target: &str) -> Result<String, AppError> {
     ));
     output.push_str(&format!("Update receipt: {}\n", receipt_path.display()));
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_matches_release_tag, release_is_current, version_matches_remote};
+
+    #[test]
+    fn matches_release_and_patch_tags_for_base_version() {
+        assert!(version_matches_remote("1.1.2", "v1.1.2"));
+        assert!(version_matches_remote("1.1.2", "v1.1.2-rs"));
+        assert!(version_matches_remote("1.1.2", "v1.1.2-p2-rs"));
+        assert!(version_matches_remote("1.1.2-p2-rs", "v1.1.2-p2-rs"));
+        assert!(!version_matches_remote("1.1.2-p1-rs", "v1.1.2-p2-rs"));
+        assert!(!version_matches_remote("1.1.2-p2-rs", "v1.1.2-rs"));
+        assert!(!version_matches_remote("1.1.1", "v1.1.2-p2-rs"));
+        assert!(!version_matches_remote("1.1.2", "v1.1.2-px-rs"));
+    }
+
+    #[test]
+    fn release_current_orders_patch_tags_and_refuses_downgrades() {
+        // Upstream release -> first patch -> second patch all offer an update.
+        assert!(!release_is_current("1.1.2-rs", "v1.1.2-p1-rs"));
+        assert!(!release_is_current("1.1.2", "v1.1.2-p1-rs"));
+        assert!(!release_is_current("1.1.2", "v1.1.2-p2-rs"));
+        assert!(!release_is_current("1.1.2-p1-rs", "v1.1.2-p2-rs"));
+        assert!(!release_is_current("1.1.2-p1-rs", "v1.1.2-p10-rs"));
+        // Same patch / same release is current regardless of leading v.
+        assert!(release_is_current("1.1.2", "v1.1.2-rs"));
+        assert!(release_is_current("1.1.2-p2-rs", "v1.1.2-p2-rs"));
+        assert!(release_is_current("v1.1.2-p2-rs", "1.1.2-p2-rs"));
+        // Never offer a downgrade back to the base release or an earlier patch.
+        assert!(release_is_current("1.1.2-p2-rs", "v1.1.2-p1-rs"));
+        assert!(release_is_current("1.1.2-p2-rs", "v1.1.2-rs"));
+        assert!(release_is_current("1.1.2-p1-rs", "v1.1.2-rs"));
+        // Local fixture builds with an unrelated major version still update.
+        assert!(!release_is_current("8.8.8-p8-rs", "v1.1.2-p1-rs"));
+        // Newer upstream core beats any patch of the older core.
+        assert!(!release_is_current("1.1.2-p9-rs", "v1.1.3-rs"));
+        assert!(release_is_current("1.1.3-rs", "v1.1.2-p9-rs"));
+    }
+
+    #[test]
+    fn staged_binary_must_match_the_exact_release_tag() {
+        assert!(build_matches_release_tag("1.1.2-p2-rs", "v1.1.2-p2-rs"));
+        assert!(build_matches_release_tag("1.1.2", "v1.1.2-rs"));
+        assert!(!build_matches_release_tag("1.1.2-p1-rs", "v1.1.2-p2-rs"));
+        assert!(!build_matches_release_tag("1.1.2", "v1.1.2-p2-rs"));
+        assert!(!build_matches_release_tag("8.8.8-p8-rs", "v1.1.2-p1-rs"));
+    }
 }

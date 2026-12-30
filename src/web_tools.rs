@@ -159,10 +159,9 @@ fn toolsets(request: &Request, home: &ProfileHome, tail: &str) -> Response {
                 let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
                     return detail(400, "enabled is required");
                 };
-                match config_set(home, &format!("{base}.enabled"), json!(enabled)) {
-                    Ok(()) => {
-                        Response::json(200, &json!({"ok": true, "name": name, "enabled": enabled}))
-                    }
+                match crate::toolset_catalog::toggle_toolset(home, name, enabled) {
+                    Ok(value) => Response::json(200, &value),
+                    Err(error) if error.starts_with("Unknown toolset") => detail(400, error),
                     Err(error) => detail(500, error),
                 }
             }
@@ -173,7 +172,16 @@ fn toolsets(request: &Request, home: &ProfileHome, tail: &str) -> Response {
                     .and_then(|toolsets| toolsets.get(name))
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                Response::json(200, &value)
+                if value.as_object().is_some_and(|object| !object.is_empty()) {
+                    Response::json(200, &value)
+                } else if let Some(row) = crate::toolset_catalog::toolset_rows(home)
+                    .into_iter()
+                    .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
+                {
+                    Response::json(200, &row)
+                } else {
+                    Response::json(200, &value)
+                }
             }
             _ => detail(405, "Method Not Allowed"),
         },

@@ -128,7 +128,11 @@ pub fn save_buffer(payload: &Value) -> Result<Value, String> {
         .filter(|c| c.is_ascii_alphanumeric())
         .take(8)
         .collect();
-    let ext = if ext.is_empty() { "png".to_string() } else { ext };
+    let ext = if ext.is_empty() {
+        "png".to_string()
+    } else {
+        ext
+    };
     let prefix = payload
         .get("name")
         .and_then(|v| v.as_str())
@@ -189,7 +193,11 @@ pub fn read_data_url(payload: &Value, attach: bool) -> Value {
     if meta.len() > limit {
         return read_error(
             "too-large",
-            &format!("File is {} bytes, above the {} byte limit.", meta.len(), limit),
+            &format!(
+                "File is {} bytes, above the {} byte limit.",
+                meta.len(),
+                limit
+            ),
             path,
         );
     }
@@ -278,8 +286,14 @@ pub fn read_dir(payload: &Value) -> Value {
                 })
                 .collect();
             entries.sort_by(|a, b| {
-                let ad = a.get("isDirectory").and_then(|v| v.as_bool()).unwrap_or(false);
-                let bd = b.get("isDirectory").and_then(|v| v.as_bool()).unwrap_or(false);
+                let ad = a
+                    .get("isDirectory")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let bd = b
+                    .get("isDirectory")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 bd.cmp(&ad).then_with(|| {
                     a.get("name")
                         .and_then(|v| v.as_str())
@@ -393,7 +407,9 @@ fn trash_linux(path: &Path) -> Result<(), String> {
         .to_string();
     let mut candidate = base.clone();
     let mut counter = 1;
-    while files_dir.join(&candidate).exists() || info_dir.join(format!("{candidate}.trashinfo")).exists() {
+    while files_dir.join(&candidate).exists()
+        || info_dir.join(format!("{candidate}.trashinfo")).exists()
+    {
         counter += 1;
         candidate = format!("{base}.{counter}");
     }
@@ -404,7 +420,8 @@ fn trash_linux(path: &Path) -> Result<(), String> {
         percent_encode_path(&original.to_string_lossy()),
         chrono_like_now()
     );
-    std::fs::write(info_dir.join(format!("{candidate}.trashinfo")), info).map_err(|e| e.to_string())?;
+    std::fs::write(info_dir.join(format!("{candidate}.trashinfo")), info)
+        .map_err(|e| e.to_string())?;
     if std::fs::rename(path, &dest).is_err() {
         // Cross-filesystem: copy then remove.
         if path.is_dir() {
@@ -512,7 +529,10 @@ fn dialog_filter(filters: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(list) = filters.as_array() {
         for filter in list {
-            let name = filter.get("name").and_then(|v| v.as_str()).unwrap_or("Files");
+            let name = filter
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Files");
             let exts: Vec<String> = filter
                 .get("extensions")
                 .and_then(|v| v.as_array())
@@ -854,10 +874,7 @@ pub fn select_folder_blocking(title: &str, default_path: Option<&str>) -> Option
     select_paths_blocking(&options).into_iter().next()
 }
 
-pub fn save_download_to_dialog(
-    bytes: &[u8],
-    options: &Value,
-) -> Result<Value, String> {
+pub fn save_download_to_dialog(bytes: &[u8], options: &Value) -> Result<Value, String> {
     let Some(path) = select_save_blocking(options) else {
         return Ok(json!({ "saved": false, "canceled": true }));
     };
@@ -955,9 +972,7 @@ pub fn staged_display_name(payload: &Value) -> String {
         .to_string();
     // Strip the `<millis>-` uniqueness prefix added by stage_bytes/unique_name.
     match name.split_once('-') {
-        Some((prefix, rest))
-            if !rest.is_empty() && prefix.chars().all(|c| c.is_ascii_digit()) =>
-        {
+        Some((prefix, rest)) if !rest.is_empty() && prefix.chars().all(|c| c.is_ascii_digit()) => {
             rest.to_string()
         }
         _ => name,
@@ -998,14 +1013,21 @@ pub fn save_image_buffer(payload: &Value) -> Result<Value, String> {
         .filter(|c| c.is_ascii_alphanumeric())
         .take(8)
         .collect();
-    let ext = if ext.is_empty() { "png".to_string() } else { ext };
+    let ext = if ext.is_empty() {
+        "png".to_string()
+    } else {
+        ext
+    };
     let base = payload
         .get("name")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(|s| sanitize_name(s, "image"))
         .unwrap_or_else(|| "image".to_string());
-    let file_name = if base.to_ascii_lowercase().ends_with(&format!(".{}", ext.to_ascii_lowercase())) {
+    let file_name = if base
+        .to_ascii_lowercase()
+        .ends_with(&format!(".{}", ext.to_ascii_lowercase()))
+    {
         base.clone()
     } else {
         format!("{base}.{ext}")
@@ -1019,4 +1041,3 @@ pub fn save_image_buffer(payload: &Value) -> Result<Value, String> {
     });
     save_download_to_dialog(&bytes, &options)
 }
-

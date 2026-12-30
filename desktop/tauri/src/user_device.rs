@@ -24,8 +24,10 @@ const MAX_TIMEOUT_S: u64 = 24 * 60 * 60;
 const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 static STATE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-static GRANTS: LazyLock<Mutex<HashMap<String, Grant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static RUNNING: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static GRANTS: LazyLock<Mutex<HashMap<String, Grant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static RUNNING: LazyLock<Mutex<HashMap<String, u32>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 static EXEC_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,8 +135,7 @@ fn find_shell() -> Option<PathBuf> {
         for base in [
             std::env::var_os("ProgramFiles").map(PathBuf::from),
             std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
-            std::env::var_os("LOCALAPPDATA")
-                .map(|p| PathBuf::from(p).join("Programs")),
+            std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs")),
         ]
         .into_iter()
         .flatten()
@@ -165,9 +166,7 @@ fn find_shell() -> Option<PathBuf> {
                 }
             }
         }
-        candidates
-            .into_iter()
-            .find(|path| exists_file(path))
+        candidates.into_iter().find(|path| exists_file(path))
     }
 }
 
@@ -253,7 +252,9 @@ fn agent_machine(agent: &Value) -> String {
 fn agent_profile(agent: &Value) -> Option<String> {
     match agent.get("profile") {
         Some(Value::Null) | None => None,
-        Some(Value::String(profile)) if !profile.trim().is_empty() => Some(profile.trim().to_owned()),
+        Some(Value::String(profile)) if !profile.trim().is_empty() => {
+            Some(profile.trim().to_owned())
+        }
         Some(_) => Some("default".into()),
     }
 }
@@ -261,7 +262,8 @@ fn agent_profile(agent: &Value) -> Option<String> {
 fn agent_key(agent: &Value) -> String {
     let machine = agent_machine(agent);
     let profile = agent_profile(agent).unwrap_or_else(|| "default".into());
-    serde_json::to_string(&vec![machine, profile]).unwrap_or_else(|_| "[\"local\",\"default\"]".into())
+    serde_json::to_string(&vec![machine, profile])
+        .unwrap_or_else(|_| "[\"local\",\"default\"]".into())
 }
 
 fn agent_field(agent: &Value, name: &str) -> String {
@@ -283,9 +285,17 @@ fn mode_for(state: &StoredState, agent: &Value) -> String {
                     .and_then(|pair| pair.first().cloned())
                     .is_some_and(|owner| owner == machine)
         });
-        return if any_off { "off".into() } else { "unset".into() };
+        return if any_off {
+            "off".into()
+        } else {
+            "unset".into()
+        };
     }
-    state.agents.get(&key).cloned().unwrap_or_else(|| "unset".into())
+    state
+        .agents
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| "unset".into())
 }
 
 fn revoke_agent(key: &str) {
@@ -295,12 +305,16 @@ fn revoke_agent(key: &str) {
 }
 
 pub fn state(_payload: &Value) -> Value {
-    let _guard = STATE_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _guard = STATE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     snapshot(&load())
 }
 
 pub fn set_mode(payload: &Value) -> Value {
-    let _guard = STATE_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _guard = STATE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let mut state = load();
     let agent = payload.get("agent").cloned().unwrap_or(Value::Null);
     let mode = payload
@@ -321,7 +335,10 @@ pub fn set_mode(payload: &Value) -> Value {
 }
 
 fn kill_agent_execs(key: &str) {
-    let running = RUNNING.lock().unwrap_or_else(|poison| poison.into_inner()).clone();
+    let running = RUNNING
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
     for (exec_id, pid) in running {
         if exec_id.starts_with(&format!("{key}::")) {
             kill_pid(pid);
@@ -330,7 +347,9 @@ fn kill_agent_execs(key: &str) {
 }
 
 pub fn forget_agent(payload: &Value) -> Value {
-    let _guard = STATE_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _guard = STATE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let mut state = load();
     let agent = payload.get("agent").cloned().unwrap_or(Value::Null);
     let old_key = agent_key(&agent);
@@ -400,7 +419,10 @@ pub fn release(payload: &Value) -> Value {
     let params = payload.get("params").cloned().unwrap_or(Value::Null);
     let agent = payload.get("agent").cloned().unwrap_or(Value::Null);
     let grant = params.get("grant").and_then(Value::as_str).unwrap_or("");
-    let session_id = params.get("session_id").and_then(Value::as_str).unwrap_or("");
+    let session_id = params
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let key = agent_key(&agent);
     let mut released = false;
     if let Ok(mut grants) = GRANTS.lock() {
@@ -467,7 +489,10 @@ pub fn cancel(payload: &Value) -> Value {
 pub fn exec(payload: &Value) -> Value {
     let params = payload.get("params").cloned().unwrap_or(Value::Null);
     let agent = payload.get("agent").cloned().unwrap_or(Value::Null);
-    let device_id = params.get("device_id").and_then(Value::as_str).unwrap_or("");
+    let device_id = params
+        .get("device_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let state = load();
     if device_id != state.device_id {
         return json!({"ok": false, "code": DEVICE_NOT_THIS, "message": "This window is a different device."});
@@ -477,7 +502,10 @@ pub fn exec(payload: &Value) -> Value {
         return json!({"ok": false, "code": DEVICE_REFUSED, "message": "Execution on this computer is turned off for this agent."});
     }
     let grant = params.get("grant").and_then(Value::as_str).unwrap_or("");
-    let session_id = params.get("session_id").and_then(Value::as_str).unwrap_or("");
+    let session_id = params
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if let Some(problem) = grant_problem(grant, &key, session_id) {
         return json!({"ok": false, "code": DEVICE_REFUSED, "message": problem});
     }
@@ -501,7 +529,10 @@ pub fn exec(payload: &Value) -> Value {
                 EXEC_COUNTER.fetch_add(1, Ordering::Relaxed)
             )
         });
-    let login = params.get("login").and_then(Value::as_bool).unwrap_or(false);
+    let login = params
+        .get("login")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let timeout_s = params
         .get("timeout_s")
         .and_then(Value::as_u64)
@@ -521,7 +552,10 @@ pub fn exec(payload: &Value) -> Value {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let stdin_data = params.get("stdin").and_then(Value::as_str).map(str::to_owned);
+    let stdin_data = params
+        .get("stdin")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let mut child = match builder.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -619,9 +653,13 @@ mod tests {
             agents: BTreeMap::new(),
         };
         assert_eq!(mode_for(&state, &agent), "unset");
-        state.agents.insert(r#"["conn-2","default"]"#.into(), "on".into());
+        state
+            .agents
+            .insert(r#"["conn-2","default"]"#.into(), "on".into());
         assert_eq!(mode_for(&state, &agent), "on");
-        state.agents.insert(r#"["conn-2","default"]"#.into(), "off".into());
+        state
+            .agents
+            .insert(r#"["conn-2","default"]"#.into(), "off".into());
         assert_eq!(mode_for(&state, &agent), "off");
         // A request that names no profile takes the machine's strictest setting.
         let owner_unknown = json!({"connectionId": "conn-2", "profile": null});
@@ -635,10 +673,21 @@ mod tests {
             agents: BTreeMap::new(),
         };
         let value = descriptor(&state);
-        assert_eq!(value["os"], if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" });
+        assert_eq!(
+            value["os"],
+            if cfg!(target_os = "windows") {
+                "windows"
+            } else if cfg!(target_os = "macos") {
+                "macos"
+            } else {
+                "linux"
+            }
+        );
         assert!(value["device_id"].as_str().is_some_and(|id| !id.is_empty()));
         assert!(value["home"].as_str().is_some_and(|home| !home.is_empty()));
-        assert!(value["temp_dir"].as_str().is_some_and(|dir| !dir.is_empty()));
+        assert!(value["temp_dir"]
+            .as_str()
+            .is_some_and(|dir| !dir.is_empty()));
         let shell = find_shell();
         assert_eq!(value["shell_available"], shell.is_some(), "{value}");
         if let Some(shell) = shell {

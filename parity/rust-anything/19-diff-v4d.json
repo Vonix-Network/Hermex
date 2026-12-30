@@ -1,0 +1,46 @@
+{
+  "total": 299,
+  "passed": 299,
+  "failed": 0,
+  "missing": [],
+  "mismatches": [],
+  "trend": {
+    "passed": [
+      0,
+      175,
+      175,
+      299
+    ],
+    "total": 299,
+    "stalled": false
+  },
+  "schema": "rust-anything/diff@1",
+  "at": "2026-12-30T07:39:12Z",
+  "port": "a6f9219765a6cd68",
+  "comparison": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "unchecked_messages": 133,
+    "known_diffs": 0,
+    "dropped": 0
+  },
+  "wording_only": 0,
+  "recording": {
+    "problems": [],
+    "notes": [
+      "the recording was made under `python3` (Python 3.15.2) and this run uses `python` (Python 3.15.2): a mismatch may come from the runtime rather than the port. Record again under the runtime the app runs on (`rust-anything record \"C:\\Users\\Richard\\Desktop\\Hermex-OMP\\target\\rust-anything\\upstream-src\\rust\\safe-load-rs\"`) to compare like with like"
+    ],
+    "cases": 299,
+    "generated": 299,
+    "dropped": 0,
+    "legacy": false
+  },
+  "progress": {
+    "passing": 299,
+    "known_failing": 0,
+    "failing": 0,
+    "total": 299,
+    "listed": 0
+  }
+}

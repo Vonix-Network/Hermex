@@ -46,6 +46,65 @@
     }
   }
 
+  // Build-version helpers. Hermex tags order numerically by upstream core then
+  // the local patch suffix: 1.1.2-rs < 1.1.2-p1-rs < 1.1.2-p2-rs.
+  function parseBuildVersion(value) {
+    const trimmed = String(value == null ? '' : value).trim().replace(/^[vV]/, '');
+    if (!trimmed) return null;
+    const segments = trimmed.split(/[-+]/);
+    const parts = (segments[0] || '').split('.');
+    if (!parts.length || parts.some(part => !/^\d+$/.test(part))) return null;
+    let patch = 0;
+    for (const segment of segments.slice(1)) {
+      const match = /^[pP](\d+)$/.exec(segment);
+      if (match) { patch = Number(match[1]); break; }
+    }
+    return { parts: parts.map(Number), patch };
+  }
+
+  function compareBuildVersions(left, right) {
+    const a = parseBuildVersion(left);
+    const b = parseBuildVersion(right);
+    if (!a || !b) return null;
+    const length = Math.max(a.parts.length, b.parts.length);
+    for (let i = 0; i < length; i += 1) {
+      const av = a.parts[i] || 0;
+      const bv = b.parts[i] || 0;
+      if (av !== bv) return av > bv ? 1 : -1;
+    }
+    if (a.patch === b.patch) return 0;
+    return a.patch > b.patch ? 1 : -1;
+  }
+
+  function normalizeVersionToken(value) {
+    const text = String(value == null ? '' : value).trim();
+    if (!text) return '';
+    for (const token of text.split(/\s+/)) {
+      const cleaned = token.replace(/^[,;(\[]+/, '').replace(/[,;)\]]+$/, '');
+      if (parseBuildVersion(cleaned)) return cleaned.replace(/^[vV]/, '');
+    }
+    return text;
+  }
+
+  function unavailableVersionInfo() {
+    return {
+      version: '',
+      appVersion: '',
+      clientVersion: '',
+      backendVersion: '',
+      branding: 'Hermex by Zeryn Agents',
+      channel: 'stable',
+      electronVersion: '',
+      nodeVersion: '',
+      platform: 'unknown',
+      hermesRoot: '',
+      updateMechanism: 'external',
+      distribution: 'desktop-app',
+      source: 'unknown',
+      singleBinary: true
+    };
+  }
+
   // Backend events: subscribe to Tauri's live `hermex-event` channel, with a drain poll fallback
   // for builds where the event plugin is not wired into the global API.
   function dispatchBackendEvent(event) {
@@ -196,27 +255,40 @@
     cancelBootstrap: async () => ({ cancelled: false, ok: true }),
     getRemoteDisplayReason: async () => 'Hermex desktop uses the bundled local backend',
     getMachineProfile: async () => ({ platform: 'windows', hostname: 'localhost' }),
-    getVersion: async () => {
+    getVersion: async scope => {
+      let local;
       try {
-        return await call('hermes:app:version');
+        local = await call('hermes:app:version');
       } catch {
-        return {
-          version: '1.1.1',
-          appVersion: '1.1.1',
-          clientVersion: '1.1.1',
-          backendVersion: '1.1.1',
-          branding: 'Hermex by Zeryn Agents',
-          channel: 'stable',
-          electronVersion: '',
-          nodeVersion: '',
-          platform: 'windows',
-          hermesRoot: '',
-          updateMechanism: 'external',
-          distribution: 'desktop-app',
-          source: 'local',
-          singleBinary: true
-        };
+        return unavailableVersionInfo();
       }
+      if (!local || typeof local !== 'object') {
+        return unavailableVersionInfo();
+      }
+      const localVersion = normalizeVersionToken(local.appVersion || local.version || local.clientVersion);
+      const info = Object.assign(unavailableVersionInfo(), local, {
+        version: normalizeVersionToken(local.version || local.appVersion || local.clientVersion) || localVersion,
+        appVersion: localVersion || local.appVersion || '',
+        clientVersion: normalizeVersionToken(local.clientVersion) || localVersion || local.clientVersion || ''
+      });
+      const scopeConnectionId = scope && typeof scope === 'object' && typeof scope.connectionId === 'string'
+        ? scope.connectionId.trim()
+        : '';
+      let backendVersion = localVersion;
+      if (scopeConnectionId && scopeConnectionId !== 'local') {
+        backendVersion = '';
+        const entry = registryEntryFor(scopeConnectionId);
+        if (entry && entry.kind === 'ssh') {
+          try {
+            const remote = await remoteVersionFor(entry, scopeConnectionId, scope.profile);
+            backendVersion = (remote && remote.version) || '';
+          } catch {
+            backendVersion = '';
+          }
+        }
+      }
+      info.backendVersion = backendVersion || (scopeConnectionId && scopeConnectionId !== 'local' ? '' : localVersion);
+      return info;
     },
     getConnectionConfig: async () => loadConnectionConfig(),
     saveConnectionConfig: async payload => saveLocalConnectionConfig(payload),
@@ -414,26 +486,16 @@
       typeof (request && request.connectionId) === 'string' ? request.connectionId.trim() : '';
     if (connectionId && connectionId !== 'local') {
       const pathOnly = path.split('?')[0];
-      // Hermex: never ask a connected remote Hermes backend for its official Hermes update state
-      // (that pulls official Hermes releases/notifications). Backend updates are managed by
-      // Hermex Desktop releases instead.
+      const entry = registryEntryFor(connectionId);
+      // Hermex: never ask a connected remote upstream Hermes backend for its official Hermes
+      // update state (that pulls official Hermes releases/notifications). For a Hermex SSH
+      // remote we report its real backend version and whether the local client is newer, using
+      // Hermex's managed SSH update path; upstream Hermes targets are refused honestly.
       if (pathOnly === '/api/hermes/update/check') {
-        return {
-          install_method: 'standalone',
-          current_version: '',
-          version: '',
-          latest_version: '',
-          behind: 0,
-          update_available: false,
-          applyable: false,
-          can_apply: false,
-          channel_selectable: false,
-          channel: 'stable',
-          update_command: null,
-          message: 'Official Hermes backend update checks are disabled in Hermex; update Hermex Desktop instead.',
-          commits_behind: 0,
-          commits: [],
-        };
+        if (entry && entry.kind === 'ssh') {
+          return await remoteUpdateCheck(entry, connectionId, request.profile);
+        }
+        return hermesDisabledUpdateCheck();
       }
       if (pathOnly === '/api/hermes/update/active-work') {
         return { active_work: [], count: 0 };
@@ -441,10 +503,12 @@
       if (pathOnly === '/api/hermes/update' || pathOnly.startsWith('/api/hermes/update/')) {
         throw new Error('Official Hermes backend updates are disabled in Hermex; update Hermex Desktop instead.');
       }
-      const entry = registryEntryFor(connectionId);
       if (entry && entry.kind === 'ssh') {
         const remoteStarted = Date.now();
-        const requestTimeoutMs = Math.min(Math.max(Number(request.timeoutMs) || 15000, 1000), 20000);
+        // Sidebar refresh requests ask for 60s (SESSION_LIST_REQUEST_TIMEOUT_MS);
+        // a cold SSH tunnel or busy remote backend must not be cut off at 20s
+        // and leave the cached snapshot painted as if it were live.
+        const requestTimeoutMs = Math.min(Math.max(Number(request.timeoutMs) || 15000, 1000), 60000);
         const remoteResult = await withCallTimeout(call('hermes:remote:api', Object.assign({}, request, {
           connection: entry,
           connectionId,
@@ -614,6 +678,87 @@
     }
     return registry;
   };
+  const connectionTargetKey = connection => JSON.stringify([
+    connection && connection.kind != null ? connection.kind : null,
+    connection && connection.url != null ? connection.url : null,
+    connection && connection.authMode != null ? connection.authMode : null,
+    connection && connection.org != null ? connection.org : null,
+    connection && connection.host != null ? connection.host : null,
+    connection && connection.user != null ? connection.user : null,
+    connection && connection.port != null ? connection.port : null,
+    connection && connection.keyPath != null ? connection.keyPath : null,
+    connection && connection.remoteHermesPath != null ? connection.remoteHermesPath : null,
+    connection && connection.remoteProfile != null ? connection.remoteProfile : null
+  ]);
+  const newCorrelationId = () => {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+      }
+    } catch {}
+    let value = '';
+    for (let i = 0; i < 32; i += 1) value += Math.floor(Math.random() * 16).toString(16);
+    return value;
+  };
+  const refusedManagedResult = (connectionId, correlationId, message) => ({
+    connectionId,
+    correlationId,
+    ok: false,
+    updateOk: false,
+    restoreOk: true,
+    outcome: 'refused',
+    exitCode: null,
+    receipt: null,
+    scopes: [],
+    error: message,
+    message
+  });
+  const managedUpdatesInflight = new Map();
+  const runManagedSshUpdate = (connectionId, entry, correlationId) => {
+    const id = String(connectionId || '').trim();
+    const configuredFlavor = String((entry && (entry.remoteFlavor || entry.sshRemoteFlavor)) || 'auto').toLowerCase();
+    if (configuredFlavor === 'hermes') {
+      return Promise.resolve(refusedManagedResult(
+        id,
+        correlationId,
+        'Hermex Desktop cannot update an upstream Hermes installation. Update Hermes manually on that machine, or point this connection at a Hermex install.'
+      ));
+    }
+    const existing = managedUpdatesInflight.get(id);
+    if (existing) return existing;
+    const promise = (async () => {
+      try {
+        const result = await call('hermes:remote:update-managed', {
+          connection: entry,
+          connectionId: id,
+          profile: entry?.remoteProfile || undefined,
+          correlationId
+        });
+        if (result && typeof result === 'object') {
+          return Object.assign({
+            connectionId: id,
+            correlationId,
+            ok: false,
+            updateOk: false,
+            restoreOk: true,
+            outcome: 'update-failed',
+            exitCode: null,
+            receipt: null,
+            scopes: [],
+            error: 'remote update returned no result',
+            message: 'The remote update returned no result.'
+          }, result);
+        }
+        return refusedManagedResult(id, correlationId, 'The remote update returned no result.');
+      } catch (error) {
+        return refusedManagedResult(id, correlationId, String(error && error.message ? error.message : error));
+      } finally {
+        managedUpdatesInflight.delete(id);
+      }
+    })();
+    managedUpdatesInflight.set(id, promise);
+    return promise;
+  };
   const connectionsBridge = {
     list: async () => loadConnectionsRegistry(),
     save: async payload => {
@@ -714,17 +859,91 @@
         models: []
       };
     },
-    updateManaged: async () => ({ ok: false, reason: 'local-only', message: 'Managed remote updates are not applicable to this local installation.' }),
-    updateAll: async () => ({
-      ok: true,
-      results: loadConnectionsRegistry().connections.map(entry => ({
-        id: entry.id,
-        connectionId: entry.id,
-        ok: true,
-        status: 'up-to-date',
-        message: 'Hermex uses its packaged automatic updater.'
-      }))
-    }),
+    updateManaged: async rawId => {
+      const id = String(rawId || '').trim();
+      const correlationId = newCorrelationId();
+      if (!id || id === 'local') {
+        return refusedManagedResult(id || 'local', correlationId, 'This computer updates through the embedded Hermex updater, not a managed SSH update.');
+      }
+      const entry = registryEntryFor(id);
+      if (!entry) {
+        return refusedManagedResult(id, correlationId, `No connection with id "${id}".`);
+      }
+      if (entry.kind !== 'ssh') {
+        return refusedManagedResult(id, correlationId, 'Only registered Desktop-managed SSH connections can use this update lifecycle.');
+      }
+      return runManagedSshUpdate(id, entry, correlationId);
+    },
+    updateAll: async options => {
+      const payload = options && typeof options === 'object' ? options : {};
+      const excluded = new Set(Array.isArray(payload.excludeIds) ? payload.excludeIds.map(String) : []);
+      const listed = Array.isArray(payload.onlyTargets)
+        ? new Map(payload.onlyTargets
+          .filter(row => row && typeof row.id === 'string' && typeof row.target === 'string')
+          .map(row => [row.id, row.target]))
+        : null;
+      const registry = loadConnectionsRegistry();
+      const reached = (registry.connections || []).filter(entry => {
+        if (!entry || typeof entry !== 'object') return false;
+        const id = String(entry.id);
+        return !excluded.has(id) && (!listed || listed.has(id));
+      });
+      const rows = [];
+      const run = [];
+      for (const entry of reached) {
+        const base = {
+          connectionId: entry.id,
+          label: entry.label || entry.name || entry.id,
+          kind: entry.kind || (entry.id === 'local' ? 'local' : 'ssh')
+        };
+        if (listed && listed.get(String(entry.id)) !== connectionTargetKey(entry)) {
+          rows.push({ ...base, ok: false, skipped: true, reason: 'target-changed' });
+        } else if (entry.kind === 'cloud') {
+          rows.push({ ...base, ok: false, skipped: true, reason: 'cloud-managed' });
+        } else {
+          run.push({ entry, base });
+        }
+      }
+      const updateRow = async ({ entry, base }) => {
+        if (entry.kind === 'local' || entry.id === 'local') {
+          try {
+            const result = await call('hermes:updates:apply');
+            const ok = Boolean(result && result.ok === true && !result.manual);
+            const message = result && (result.message || result.error);
+            return {
+              ...base,
+              ok,
+              detail: message || (ok ? 'Hermex update applied.' : 'Hermex update did not run.'),
+              ...(ok ? {} : { error: message || 'update-failed' })
+            };
+          } catch (error) {
+            return { ...base, ok: false, error: String(error && error.message ? error.message : error) };
+          }
+        }
+        if (entry.kind === 'ssh') {
+          const managed = await runManagedSshUpdate(entry.id, entry, newCorrelationId());
+          const ok = Boolean(managed && managed.ok);
+          return {
+            ...base,
+            ok,
+            detail: (managed && (managed.message || managed.error)) || undefined,
+            managed,
+            ...(ok ? {} : { error: (managed && (managed.error || managed.outcome)) || 'update-failed' })
+          };
+        }
+        return {
+          ...base,
+          ok: false,
+          skipped: true,
+          reason: 'unsupported-kind',
+          detail: 'Only local and SSH connections can be updated by Hermex Desktop.'
+        };
+      };
+      const isLocal = row => row.entry.kind === 'local' || row.entry.id === 'local';
+      const remoteRows = await Promise.all(run.filter(row => !isLocal(row)).map(updateRow));
+      const localRows = await Promise.all(run.filter(isLocal).map(updateRow));
+      return { ok: true, results: [...rows, ...remoteRows, ...localRows] };
+    },
     onChanged: callback => {
       if (typeof callback === 'function') connectionListeners.add(callback);
       return () => connectionListeners.delete(callback);
@@ -986,7 +1205,7 @@
       takeRendererCrashes: safeArray
     },
     updates: {
-      apply: async () => ({ ok: false, manual: true, command: 'hermex update', message: 'Run `hermex update` to update this installation.' }),
+      apply: () => call('hermes:updates:apply'),
       check: () => call('hermes:updates:check'),
       onProgress: unsubscribe,
       onStatus: unsubscribe,
@@ -1174,6 +1393,111 @@
       return null;
     }
   };
+
+  function hermesDisabledUpdateCheck() {
+    return {
+      install_method: 'standalone',
+      current_version: '',
+      version: '',
+      latest_version: '',
+      behind: 0,
+      update_available: false,
+      applyable: false,
+      can_apply: false,
+      channel_selectable: false,
+      channel: 'stable',
+      update_command: null,
+      message: 'Official Hermes backend update checks are disabled in Hermex; update Hermex Desktop instead.',
+      commits_behind: 0,
+      commits: [],
+    };
+  }
+
+  async function remoteVersionFor(entry, connectionId, profile) {
+    const id = String(connectionId || (entry && entry.id) || '').trim();
+    const info = (await call('hermes:remote:connection', {
+      connection: entry,
+      connectionId: id,
+      profile: profile || undefined
+    })) || {};
+    let protocol = typeof info.protocol === 'string' ? info.protocol : '';
+    let version = normalizeVersionToken(info.backendVersion);
+    if (!version) {
+      const result = await call('hermes:remote:api', {
+        connection: entry,
+        connectionId: id,
+        profile: profile || undefined,
+        path: '/api/status',
+        method: 'GET',
+        timeoutMs: 5000
+      });
+      if (result && result.hermesIpc === 'ok' && result.value && typeof result.value === 'object') {
+        version = normalizeVersionToken(result.value.version != null ? result.value.version : result.value.displayVersion);
+      }
+    }
+    if (!protocol) {
+      const flavor = String((entry && (entry.remoteFlavor || entry.sshRemoteFlavor)) || 'auto').toLowerCase();
+      protocol = flavor === 'hermes' || flavor === 'hermex' ? flavor : 'auto';
+    }
+    return { protocol, version };
+  }
+
+  async function remoteUpdateCheck(entry, connectionId, profile) {
+    const remote = await remoteVersionFor(entry, connectionId, profile);
+    const configuredFlavor = String((entry && (entry.remoteFlavor || entry.sshRemoteFlavor)) || 'auto').toLowerCase();
+    const flavor = remote.protocol === 'hermex' || remote.protocol === 'hermes'
+      ? remote.protocol
+      : (configuredFlavor === 'hermex' || configuredFlavor === 'hermes' ? configuredFlavor : 'auto');
+    if (flavor !== 'hermex') {
+      return {
+        install_method: 'standalone',
+        current_version: remote.version || '',
+        version: remote.version || '',
+        latest_version: '',
+        behind: 0,
+        update_available: false,
+        applyable: false,
+        can_apply: false,
+        channel_selectable: false,
+        channel: 'stable',
+        update_command: null,
+        message: 'Official Hermes backend update checks are disabled in Hermex; this remote runs upstream Hermes, which Hermex Desktop cannot update. Update it manually on that machine.',
+        commits_behind: 0,
+        commits: [],
+      };
+    }
+    let localVersion = '';
+    try {
+      const local = await call('hermes:app:version');
+      localVersion = normalizeVersionToken(local && (local.version || local.appVersion || local.clientVersion));
+    } catch {}
+    const comparison = remote.version && localVersion ? compareBuildVersions(localVersion, remote.version) : null;
+    const behind = comparison === 1;
+    const message = !remote.version
+      ? 'The remote Hermex backend did not report its version.'
+      : !localVersion
+        ? `Remote Hermex backend is v${remote.version}.`
+        : behind
+          ? `Hermex Desktop v${localVersion} is newer than this remote backend v${remote.version}. Update the remote to match.`
+          : `Remote Hermex backend v${remote.version} matches or is newer than Hermex Desktop v${localVersion}.`;
+    return {
+      install_method: 'standalone',
+      current_version: remote.version || '',
+      version: remote.version || '',
+      latest_version: behind ? localVersion : (remote.version || ''),
+      behind: behind ? 1 : 0,
+      update_available: behind,
+      applyable: Boolean(remote.version),
+      can_apply: Boolean(remote.version),
+      channel_selectable: false,
+      channel: 'stable',
+      source_version: behind ? localVersion : null,
+      update_command: 'hermex update --yes --no-gateway-restart',
+      message,
+      commits_behind: 0,
+      commits: [],
+    };
+  }
   const primaryRegistryEntry = () => {
     try {
       return registryEntryFor(loadConnectionsRegistry().primary);
@@ -1188,6 +1512,7 @@
     const remoteHost = user ? `${user}@${host}` : host;
     const localGatewayPort = info && info.localGatewayPort;
     const wsUrl = freshWsUrl || (localGatewayPort ? `ws://127.0.0.1:${localGatewayPort}/api/ws` : '');
+    const remoteHermesVersion = normalizeVersionToken(info && info.backendVersion);
     return {
       authMode: 'token',
       baseUrl: info && info.baseUrl ? info.baseUrl : '',
@@ -1206,6 +1531,7 @@
       remoteHost,
       remoteIdentity: host,
       remoteKind: 'ssh',
+      ...(remoteHermesVersion ? { remoteHermesVersion } : {}),
       sharedPrimary: false,
       sharedRemote: Boolean(profile && info?.profile && profile !== info.profile),
       source: 'settings',

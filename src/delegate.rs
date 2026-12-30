@@ -1276,6 +1276,14 @@ impl LiveExecutor {
         if let Some(factory) = &self.provider_factory {
             return Ok(factory());
         }
+        let canonical = crate::provider::runtime::canonical_provider(&route.provider);
+        if canonical == "custom"
+            || crate::provider::runtime::supports(&canonical)
+            || crate::custom_endpoints::provider_entry(&self.parent_home, &route.provider).is_some()
+        {
+            return crate::provider::runtime::build_provider(&self.parent_home, route)
+                .map_err(|error| DelegateError::Failed(format!("build child provider: {error}")));
+        }
         let registry = default_provider_registry();
         registry
             .resolve(route)

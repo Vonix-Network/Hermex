@@ -1154,6 +1154,39 @@ impl SessionStore {
         })
     }
 
+    /// Oracle `set_auto_title`/`get_next_title_in_lineage`: write an automatic title, appending
+    /// ` #N` when another live session already holds the exact name. Returns the stored title,
+    /// or `None` when the session row does not exist. Explicit-user renames use [`Self::set_title`].
+    pub fn set_auto_title(
+        &self,
+        session_id: &str,
+        title: &str,
+    ) -> Result<Option<String>, AppError> {
+        let base = match sanitize_title(Some(title))? {
+            Some(cleaned) => cleaned,
+            None => return Ok(None),
+        };
+        for attempt in 0..64usize {
+            let candidate = if attempt == 0 {
+                base.clone()
+            } else {
+                let suffix = format!(" #{}", attempt + 1);
+                let max_base = MAX_TITLE_LENGTH.saturating_sub(suffix.chars().count());
+                let prefix: String = base.chars().take(max_base).collect();
+                format!("{}{}", prefix.trim_end(), suffix)
+            };
+            match self.set_title(session_id, Some(candidate.as_str())) {
+                Ok(true) => return Ok(Some(candidate)),
+                Ok(false) => return Ok(None),
+                Err(AppError::InvalidInput(detail)) if detail.contains("already in use") => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
     pub fn append_message(
         &self,
         session_id: &str,

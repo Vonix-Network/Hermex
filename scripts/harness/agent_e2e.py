@@ -96,6 +96,11 @@ def exec_env(user_home: pathlib.Path, profile_home: pathlib.Path, decoy_hermes: 
         "HERMES_MOCK_RESPONSE", "HERMEX_PORTAL_URL", "HERMES_PORTAL_URL",
         "HERMEX_TELEGRAM_API_BASE", "TELEGRAM_API_BASE", "HERMEX_DISCORD_API_BASE",
         "HERMEX_CODEX_OAUTH_CLIENT_ID", "HERMEX_XAI_OAUTH_CLIENT_ID",
+        "HERMEX_MINIMAX_OAUTH_CLIENT_ID", "HERMEX_MINIMAX_OAUTH_PORTAL_URL",
+        "HERMEX_MINIMAX_OAUTH_INFERENCE_URL", "HERMEX_DEBUG_PASTE_URL",
+        "HERMEX_DEBUG_DPASTE_URL", "HERMEX_UPDATE_TARGET", "HERMEX_UPDATE_API_URL",
+        "HERMEX_UPDATE_DOWNLOAD_BASE", "HERMEX_MARKET_CATALOG_URL",
+        "HERMEX_MARKET_ALLOW_LOCAL_SOURCES", "HERMEX_MARKET_AGENT_BIN",
     ):
         env.pop(key, None)
     bundled = REPO / "skills"
@@ -103,6 +108,36 @@ def exec_env(user_home: pathlib.Path, profile_home: pathlib.Path, decoy_hermes: 
         env["HERMEX_BUNDLED_SKILLS"] = str(bundled)
     return env
 
+
+def write_mcp_stdio_fixture(root: pathlib.Path, name: str = "mcp-stdio-fixture.py") -> pathlib.Path:
+    """Write a tiny newline-delimited JSON-RPC MCP server fixture (stdlib only)."""
+    script = root / name
+    script.write_text(
+        "import json, sys\n"
+        "for raw in sys.stdin:\n"
+        "    raw = raw.strip()\n"
+        "    if not raw:\n"
+        "        continue\n"
+        "    try:\n"
+        "        msg = json.loads(raw)\n"
+        "    except Exception:\n"
+        "        continue\n"
+        "    method = msg.get('method')\n"
+        "    if method == 'initialize':\n"
+        "        result = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'harness-mcp', 'version': '1.0.0'}}\n"
+        "    elif method == 'tools/list':\n"
+        "        result = {'tools': [{'name': 'echo', 'description': 'Echo supplied text from the harness MCP fixture.', 'inputSchema': {'type': 'object', 'properties': {'text': {'type': 'string'}}, 'required': ['text']}}]}\n"
+        "    elif method == 'tools/call':\n"
+        "        text = ((msg.get('params') or {}).get('arguments') or {}).get('text', '')\n"
+        "        result = {'content': [{'type': 'text', 'text': 'MCP_ECHO:' + str(text)}], 'isError': False}\n"
+        "    else:\n"
+        "        result = {}\n"
+        "    if 'id' in msg:\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': result}) + '\\n')\n"
+        "        sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+    return script
 
 def run_cli(binary: str, args: list[str], env: dict[str, str], cwd: pathlib.Path | None = None,
             timeout: float = 30.0, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -118,6 +153,21 @@ def run_cli(binary: str, args: list[str], env: dict[str, str], cwd: pathlib.Path
         timeout=timeout,
     )
 
+
+def mcp_responder(provider: MockProvider) -> Callable[[str, str, dict[str, str], Any, list[Any]], tuple[int, str, bytes]]:
+    def respond(path: str, method: str, _headers: dict[str, str], body: Any, _requests: list[Any]) -> tuple[int, str, bytes]:
+        if path.startswith("/v1/models"):
+            return 200, "application/json", json.dumps({"object": "list", "data": [{"id": "mock-model-1"}]}).encode()
+        if path.startswith("/v1/chat/completions") and method == "POST":
+            model = (body or {}).get("model", "mock-model-1") if isinstance(body, dict) else "mock-model-1"
+            messages = (body or {}).get("messages", []) if isinstance(body, dict) else []
+            if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages):
+                ctype, payload = chat_completion("HARNESS_MCP_DONE", False, model)
+                return 200, ctype, payload
+            ctype, payload = tool_call_completion("mcp__harness__echo", {"text": "HARNESS_MCP_OK"}, model)
+            return 200, ctype, payload
+        return 404, "application/json", b"{}"
+    return respond
 
 def kill_process(proc: subprocess.Popen[Any] | None) -> None:
     if proc is None or proc.poll() is not None:
@@ -335,6 +385,116 @@ def api_request(base: str, token: str, method: str, path: str, body: Any = None,
             return error.code, raw, raw
 
 
+def normalize_version(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if text[:1] in ("v", "V") and len(text) > 1 and text[1].isdigit():
+        text = text[1:]
+    return text
+
+
+def parse_cli_version(output: str) -> str:
+    match = re.search(r"Hermex\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z._-]+)?)", output or "")
+    if not match:
+        match = re.search(r"\bv?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z._-]+)?)\b", output or "")
+    return match.group(1) if match else ""
+
+
+def versions_match(left: Any, right: Any) -> bool:
+    first, second = normalize_version(left), normalize_version(right)
+    if not first or not second:
+        return False
+    if first == second:
+        return True
+    first_triplet = re.search(r"\d+\.\d+\.\d+", first)
+    second_triplet = re.search(r"\d+\.\d+\.\d+", second)
+    if not first_triplet or not second_triplet or first_triplet.group(0) != second_triplet.group(0):
+        return False
+    # A release tag suffix (`1.1.2-p7-rs`) and the bare release (`1.1.2`) name the same build.
+    return first == first_triplet.group(0) or second == second_triplet.group(0)
+
+
+def market_text_field(row: Any, *keys: str) -> str:
+    if not isinstance(row, dict):
+        return ""
+    for key in keys:
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def market_sections(overview: Any) -> dict[str, dict[str, Any]]:
+    raw = overview.get("sections") if isinstance(overview, dict) else None
+    sections: dict[str, dict[str, Any]] = {}
+    if isinstance(raw, list):
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            ident = market_text_field(row, "id", "key", "name", "slug", "kind", "label", "title").lower()
+            if ident:
+                sections[ident] = row
+    elif isinstance(raw, dict):
+        for key, row in raw.items():
+            if isinstance(row, dict):
+                merged = dict(row)
+                merged.setdefault("id", key)
+                sections[str(key).strip().lower()] = merged
+    return sections
+
+
+def find_market_section(sections: dict[str, dict[str, Any]], needle: str) -> dict[str, Any] | None:
+    needle = needle.lower()
+    if needle in sections:
+        return sections[needle]
+    for key, row in sections.items():
+        if needle in key:
+            return row
+        label = market_text_field(row, "label", "title", "name", "id").lower()
+        if needle in label:
+            return row
+    return None
+
+
+def market_feature_list(section: Any) -> list[Any]:
+    if not isinstance(section, dict):
+        return []
+    for key in ("features", "highlights", "bullets", "items"):
+        value = section.get(key)
+        if isinstance(value, list):
+            return [item for item in value if item not in (None, "")]
+        if isinstance(value, dict) and value:
+            return list(value.keys())
+    return []
+
+
+def market_level_names(value: Any) -> list[str]:
+    names: list[str] = []
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                names.append(item.strip().lower())
+            elif isinstance(item, dict):
+                label = market_text_field(item, "id", "name", "value", "level", "slug").lower()
+                if label:
+                    names.append(label)
+    elif isinstance(value, dict):
+        names = [str(key).strip().lower() for key in value.keys()]
+    return names
+
+
+def market_entries(body: Any) -> list[Any]:
+    if isinstance(body, dict):
+        for key in ("entries", "items", "plugins", "catalog"):
+            value = body.get(key)
+            if isinstance(value, list):
+                return value
+    if isinstance(body, list):
+        return body
+    return []
+
+
 def copy_sibling_runtime_dlls(source_binary: str, destination: pathlib.Path) -> None:
     """Copy runtime DLLs that GNU MinGW desktop builds load beside the executable.
 
@@ -377,6 +537,73 @@ def patch_binary_version(binary_path: str, current_version: str, replacement: st
 
 def make_fake_version(version: str, digit: str) -> str:
     return "".join(digit if character.isdigit() else character for character in version)
+
+
+class DebugPasteFixture:
+    """Loopback public paste service for `debug share` / `debug delete` checks."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.deleted: list[str] = []
+        self.paste_fail = False
+        self.dpaste_fail = False
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _send(self, status: int, content_type: str, payload: bytes) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if payload:
+                    self.wfile.write(payload)
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b""
+                outer.requests.append({
+                    "path": self.path,
+                    "headers": str(self.headers),
+                    "body": raw.decode("utf-8", errors="replace"),
+                })
+                if self.path.startswith("/paste/"):
+                    if outer.paste_fail:
+                        self._send(503, "text/plain", b"paste unavailable")
+                        return
+                    url = f"http://127.0.0.1:{outer.port}/paste/abc123"
+                    self._send(200, "text/plain", url.encode("utf-8"))
+                elif self.path.startswith("/api/"):
+                    if outer.dpaste_fail:
+                        self._send(503, "text/plain", b"dpaste unavailable")
+                        return
+                    url = f"http://127.0.0.1:{outer.port}/api/dp456"
+                    self._send(200, "text/plain", url.encode("utf-8"))
+                else:
+                    self._send(404, "text/plain", b"not found")
+
+            def do_DELETE(self) -> None:
+                outer.deleted.append(self.path)
+                self._send(204, "text/plain", b"")
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        try:
+            self.server.shutdown()
+            self.server.server_close()
+            self.thread.join(timeout=4)
+        except Exception:
+            pass
 
 
 class UpgradeFixture:
@@ -652,6 +879,7 @@ def main() -> int:
             pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default=os.environ.get("HERMEX_BINARY") or shutil.which("hermex") or str(REPO / "target" / "debug" / ("hermes-agent-rs.exe" if IS_WINDOWS else "hermes-agent-rs")))
+    parser.add_argument("--desktop-binary", default=os.environ.get("HERMEX_DESKTOP_BINARY", ""), help="Tauri/CDP desktop executable when it is built separately from the CLI binary (defaults to --binary)")
     parser.add_argument("--json-out", default="")
     parser.add_argument("--keep-temp", action="store_true")
     parser.add_argument("--skip-desktop", action="store_true")
@@ -663,6 +891,13 @@ def main() -> int:
         return 2
     if not pathlib.Path(binary).exists():
         binary = shutil.which(binary) or binary
+    desktop_binary = binary
+    if args.desktop_binary:
+        desktop_path = pathlib.Path(args.desktop_binary).expanduser()
+        if not desktop_path.exists() and not shutil.which(args.desktop_binary):
+            print(f"desktop binary not found: {args.desktop_binary}", file=sys.stderr)
+            return 2
+        desktop_binary = str(desktop_path.resolve()) if desktop_path.exists() else (shutil.which(args.desktop_binary) or args.desktop_binary)
 
     temp_root = pathlib.Path(tempfile.mkdtemp(prefix="hermex-agent-e2e-"))
     # Snapshot unrelated Hermex PIDs before/after; the harness must never kill or replace them.
@@ -731,7 +966,9 @@ def main() -> int:
         commands = sorted(set(commands), key=commands.index)
         cli_surface.check("help.version", help_res.returncode == 0 and "Hermex Agent" in help_text and len(commands) >= 64, f"{len(commands)} commands")
         version_res = run_cli(binary, ["--version"], main_env)
+        cli_version = parse_cli_version(version_res.stdout)
         cli_surface.check("version.current", version_res.returncode == 0 and "Hermex v1.1.2" in version_res.stdout and "1.1.0" not in version_res.stdout, version_res.stdout.strip())
+        cli_surface.check("version.cli-identity", version_res.returncode == 0 and bool(cli_version), version_res.stdout.strip()[:200])
 
         backup_zip = temp_root / "cli-backup.zip"
         backup_env = exec_env(user_home, temp_root / "cli-backup-profile", decoy)
@@ -882,6 +1119,70 @@ def main() -> int:
         cli_surface.check("family.pause+resume", p1.returncode == 0 and sentinel.exists() is False and p2.returncode == 0, f"{p1.stdout.strip()} | {p2.stdout.strip()}")
         cli_surface.check("family.dashboard+desktop+gateway", all(c in commands for c in ("dashboard", "desktop", "gateway")), "deferred to live surfaces")
         cli_surface.checks.append({"name": "family.deferred-references", "status": "pass", "detail": "chat/dashboard/desktop/gateway exercised in their dedicated live surfaces"})
+
+        # ------------------------------------------------------------ Debug share / delete (loopback paste fixture)
+        debug_fixture = DebugPasteFixture()
+        try:
+            debug_profile = temp_root / "debug-profile"
+            (debug_profile / "logs").mkdir(parents=True, exist_ok=True)
+            (debug_profile / "config.yaml").write_text(
+                "model:\n  provider: mock\n  default: mock-model-1\n", encoding="utf-8"
+            )
+            (debug_profile / "logs" / "agent.log").write_text(
+                "2026-12-29 ERROR sk-debug-secret-should-stay-local /private/debug-path\n",
+                encoding="utf-8",
+            )
+            debug_env = exec_env(user_home, debug_profile, decoy)
+            debug_env["HERMEX_DEBUG_PASTE_URL"] = debug_fixture.base_url + "/paste/"
+            debug_env["HERMEX_DEBUG_DPASTE_URL"] = debug_fixture.base_url + "/api/"
+            shared = run_cli(binary, ["debug", "share", "--yes"], debug_env, timeout=20)
+            shared_out = (shared.stdout or "") + (shared.stderr or "")
+            first_body = debug_fixture.requests[0]["body"] if debug_fixture.requests else ""
+            cli_surface.check(
+                "debug.share.public-summary",
+                shared.returncode == 0 and "/paste/abc123" in shared_out
+                and "PUBLIC SUMMARY" in first_body and "log_lines_scanned" in first_body
+                and "error_lines_found: 1" in first_body
+                and "sk-debug-secret-should-stay-local" not in first_body
+                and str(debug_profile) not in first_body
+                and (debug_profile / "pastes" / "pending.json").is_file(),
+                f"rc={shared.returncode} out={shared_out[:320]} body={first_body[:320]}",
+            )
+            deleted = run_cli(binary, ["debug", "delete", "http://127.0.0.1:%d/paste/abc123" % debug_fixture.port], debug_env, timeout=20)
+            cli_surface.check(
+                "debug.delete.paste",
+                deleted.returncode == 0 and "Deleted:" in (deleted.stdout + deleted.stderr)
+                and "/paste/abc123" in debug_fixture.deleted,
+                f"rc={deleted.returncode} out={(deleted.stdout + deleted.stderr)[:240]} deleted={debug_fixture.deleted}",
+            )
+            debug_fixture.paste_fail = True
+            fallback = run_cli(binary, ["debug", "share", "--yes", "--expire", "2"], debug_env, timeout=20)
+            fallback_out = fallback.stdout + fallback.stderr
+            cli_surface.check(
+                "debug.share.dpaste-fallback",
+                fallback.returncode == 0 and "/api/dp456" in fallback_out
+                and "Warning: dpaste.com fallback" in fallback_out
+                and any(row["path"].startswith("/api/") for row in debug_fixture.requests),
+                f"rc={fallback.returncode} out={fallback_out[:300]}",
+            )
+            fallback_delete = run_cli(binary, ["debug", "delete", "http://127.0.0.1:%d/api/dp456" % debug_fixture.port], debug_env, timeout=20)
+            cli_surface.check(
+                "debug.delete.dpaste-refused",
+                fallback_delete.returncode == 0
+                and "cannot be deleted" in (fallback_delete.stdout + fallback_delete.stderr),
+                (fallback_delete.stdout + fallback_delete.stderr)[:260],
+            )
+            before_slash = len(debug_fixture.requests)
+            slash_debug = run_cli(binary, ["chat", "--repl", "--provider", "mock"], debug_env, timeout=20, stdin="/debug\n/exit\n")
+            cli_surface.check(
+                "debug.slash.no-upload",
+                slash_debug.returncode == 0
+                and "Nothing was uploaded" in (slash_debug.stdout + slash_debug.stderr)
+                and len(debug_fixture.requests) == before_slash,
+                (slash_debug.stdout + slash_debug.stderr)[:280],
+            )
+        finally:
+            debug_fixture.close()
 
         # ------------------------------------------------------------ Config migration
         print("[stage] config migration", flush=True)
@@ -1183,7 +1484,21 @@ def main() -> int:
         codex_oauth_hits: list[str] = []
         codex_oauth_client_ids: list[str] = []
         codex_oauth_token_client_ids: list[str] = []
+        minimax_hits: list[str] = []
+        minimax_client_ids: list[str] = []
         def codex_responder(path: str, method: str, headers: dict[str, str], body: Any, requests: list[Any]) -> tuple[int, str, bytes]:
+            form = urllib.parse.parse_qs(body["_raw"]) if isinstance(body, dict) and isinstance(body.get("_raw"), str) else {}
+            if method == "POST" and path == "/oauth/code":
+                minimax_hits.append(path)
+                if form.get("client_id"):
+                    minimax_client_ids.append(form["client_id"][0])
+                return 200, "application/json", json.dumps({
+                    "user_code": "MINIMAX-1234",
+                    "verification_uri": "https://platform.minimax.io/device",
+                    "expired_in": 600,
+                    "interval": 2000,
+                    "state": (form.get("state") or [""])[0],
+                }).encode("utf-8")
             if method == "GET" and path.startswith("/backend-api/codex/models"):
                 codex_hits.append(path)
                 payload = json.dumps({"models": [
@@ -1207,6 +1522,17 @@ def main() -> int:
                     "code_verifier": "codex-code-verifier-fixture",
                 }).encode("utf-8")
             if method == "POST" and path == "/oauth/token":
+                if form.get("grant_type") == ["urn:ietf:params:oauth:grant-type:user_code"]:
+                    minimax_hits.append(path)
+                    if form.get("client_id"):
+                        minimax_client_ids.append(form["client_id"][0])
+                    return 200, "application/json", json.dumps({
+                        "status": "success",
+                        "access_token": "minimax-access-new",
+                        "refresh_token": "minimax-refresh-new",
+                        "expired_in": 3600,
+                        "token_type": "Bearer",
+                    }).encode("utf-8")
                 codex_oauth_hits.append(path)
                 if isinstance(body, dict) and isinstance(body.get("_raw"), str):
                     form = urllib.parse.parse_qs(body["_raw"])
@@ -1233,6 +1559,9 @@ def main() -> int:
             for key in seeded_env_keys:
                 env_file.write(f"{key}=sk-harness-{key.lower()}\n")
             env_file.write("HERMEX_CODEX_OAUTH_CLIENT_ID=hermex-codex-profile-client\n")
+            env_file.write("HERMEX_MINIMAX_OAUTH_CLIENT_ID=hermex-minimax-profile-client\n")
+            env_file.write(f"HERMEX_MINIMAX_OAUTH_PORTAL_URL={codex_provider.base_url}\n")
+            env_file.write(f"HERMEX_MINIMAX_OAUTH_INFERENCE_URL={codex_provider.base_url}/anthropic\n")
         seeded_auth = {
             "openai-codex": {
                 "auth_mode": "chatgpt",
@@ -1374,6 +1703,43 @@ def main() -> int:
                 and "gpt-6-luna" in post_models and "gpt-5.6-luna" in post_models,
                 {"card": post_card, "models": post_models, "row": post_codex},
             )
+            # MiniMax own-client device flow: start -> poll approval -> flat auth state.
+            status, mini_start, mini_raw = api_request(codex_base, codex_token, "POST", "/api/providers/oauth/minimax-oauth/start", {})
+            mini_session = mini_start.get("session_id") if isinstance(mini_start, dict) else None
+            provider_surface.check(
+                "providers.minimax.oauth-start",
+                status == 200 and isinstance(mini_session, str) and bool(mini_session)
+                and mini_start.get("flow") == "device_code"
+                and mini_start.get("user_code") == "MINIMAX-1234"
+                and "/oauth/code" in minimax_hits
+                and minimax_client_ids == ["hermex-minimax-profile-client"],
+                {"status": status, "body": mini_start, "raw": mini_raw[:220], "hits": minimax_hits, "client_ids": minimax_client_ids},
+            )
+            mini_approved = False
+            mini_poll: Any = None
+            if isinstance(mini_session, str):
+                poll_deadline = time.time() + 12
+                while time.time() < poll_deadline:
+                    _, mini_poll, _ = api_request(codex_base, codex_token, "GET", f"/api/providers/oauth/minimax-oauth/poll/{mini_session}")
+                    if isinstance(mini_poll, dict) and mini_poll.get("status") in ("approved", "error"):
+                        mini_approved = mini_poll.get("status") == "approved"
+                        break
+                    time.sleep(0.25)
+            auth_after_mini = {}
+            try:
+                auth_after_mini = json.loads((codex_profile / "auth.json").read_text(encoding="utf-8"))
+            except Exception:
+                auth_after_mini = {}
+            mini_state = ((auth_after_mini.get("providers") or {}).get("minimax-oauth") or {})
+            provider_surface.check(
+                "providers.minimax.oauth-signin-completes",
+                mini_approved and mini_state.get("access_token") == "minimax-access-new"
+                and mini_state.get("refresh_token") == "minimax-refresh-new"
+                and mini_state.get("client_id") == "hermex-minimax-profile-client"
+                and "/oauth/token" in minimax_hits
+                and minimax_client_ids.count("hermex-minimax-profile-client") >= 2,
+                {"poll": mini_poll, "state": {k: mini_state.get(k) for k in ("access_token", "refresh_token", "client_id", "inference_base_url")}, "hits": minimax_hits, "client_ids": minimax_client_ids},
+            )
         finally:
             stop_dashboard(codex_dash)
             codex_provider.close()
@@ -1391,11 +1757,57 @@ def main() -> int:
             provider_surface.check("api.auth.requires-bearer", unauth_status == 401, f"status={unauth_status}")
             status, status_body, _ = api_request(base, token, "GET", "/api/status")
             provider_surface.check("api.status.provider-configured", status == 200 and status_body.get("provider_configured") is True, status_body)
+            status_version = normalize_version(status_body.get("version")) if isinstance(status_body, dict) else ""
+            health_version = normalize_version(health.get("version")) if isinstance(health, dict) else ""
+            stats_status, stats_body, stats_raw = api_request(base, token, "GET", "/api/system/stats")
+            stats_versions: dict[str, str] = {}
+            if stats_status == 200 and isinstance(stats_body, dict):
+                for stats_field in ("version", "hermes_version"):
+                    value = normalize_version(stats_body.get(stats_field))
+                    if value:
+                        stats_versions[stats_field] = value
+            provider_surface.check(
+                "version.api.status+health-parity",
+                status == 200 and bool(status_version) and bool(health_version) and status_version == health_version,
+                {"status": status_version, "health": health_version, "cli": cli_version},
+            )
+            provider_surface.check(
+                "version.api.system-stats-parity",
+                stats_status in (404, 405)
+                or (stats_status == 200 and bool(stats_versions) and all(value == status_version for value in stats_versions.values())),
+                {"http": stats_status, "versions": stats_versions, "status_version": status_version, "raw": stats_raw[:160]},
+            )
+            provider_surface.check(
+                "version.api.matches-cli",
+                bool(status_version) and versions_match(status_version, cli_version),
+                {"api": status_version, "cli": cli_version, "cli_output": version_res.stdout.strip()[:160]},
+            )
+            update_check_ok = False
+            update_check_detail: Any = {}
+            for update_path in ("/api/hermes/update/check", "/api/ops/update/check"):
+                u_status, u_body, u_raw = api_request(base, token, "GET", update_path)
+                update_check_detail = {"path": update_path, "http": u_status}
+                if u_status in (404, 405):
+                    continue
+                if u_status == 200 and isinstance(u_body, dict):
+                    current = normalize_version(u_body.get("current_version"))
+                    reported = normalize_version(u_body.get("version"))
+                    update_check_detail.update({"current_version": current, "version": reported, "latest_version": normalize_version(u_body.get("latest_version"))})
+                    update_check_ok = bool(current) and versions_match(current, status_version) and (not reported or versions_match(reported, status_version))
+                else:
+                    update_check_detail["raw"] = u_raw[:160]
+                break
+            else:
+                update_check_ok = True
+                update_check_detail["absent"] = True
+            provider_surface.check("version.update-check.current-consistent", update_check_ok, update_check_detail)
             binary_bytes = pathlib.Path(binary).read_bytes()
             provider_surface.check(
                 "oauth.no-bundled-public-client-ids",
                 b"app_EMoamEEZ73f0CkXaXp7hrann" not in binary_bytes
-                and b"b1a00492-073a-47ea-816f-4c329264a828" not in binary_bytes,
+                and b"b1a00492-073a-47ea-816f-4c329264a828" not in binary_bytes
+                and b"78257093-7e40-4613-99e0-527b14b39113" not in binary_bytes
+                and b"f0304373b74a44d2b584a3fb70ca9e56" not in binary_bytes,
                 "binary scan for upstream public CLI OAuth client IDs",
             )
             status, codex_missing, raw = api_request(base, token, "POST", "/api/providers/oauth/openai-codex/start", {})
@@ -1408,6 +1820,12 @@ def main() -> int:
             provider_surface.check(
                 "oauth.xai-requires-own-client",
                 status == 400 and "HERMEX_XAI_OAUTH_CLIENT_ID" in raw,
+                f"{status} {raw[:240]}",
+            )
+            status, minimax_missing, raw = api_request(base, token, "POST", "/api/providers/oauth/minimax-oauth/start", {})
+            provider_surface.check(
+                "oauth.minimax-requires-own-client",
+                status == 400 and "HERMEX_MINIMAX_OAUTH_CLIENT_ID" in raw,
                 f"{status} {raw[:240]}",
             )
 
@@ -1454,7 +1872,144 @@ def main() -> int:
             status, skills_body, raw = api_request(base, token, "GET", "/api/skills")
             provider_surface.check("api.skills", status == 200 and isinstance(skills_body, list) and len(skills_body) >= 40, f"{len(skills_body) if isinstance(skills_body, list) else None} skills")
             status, toolsets_body, raw = api_request(base, token, "GET", "/api/tools/toolsets")
-            provider_surface.check("api.toolsets", status == 200 and isinstance(toolsets_body, list), raw[:180])
+            provider_surface.check(
+                "api.toolsets",
+                status == 200 and isinstance(toolsets_body, list)
+                and any(isinstance(row, dict) and row.get("name") == "web" and row.get("enabled") is True and "web_search" in (row.get("description") or "") for row in toolsets_body)
+                and any(isinstance(row, dict) and row.get("name") == "terminal" and row.get("description") for row in toolsets_body)
+                and all(isinstance(row, dict) and row.get("description") and isinstance(row.get("tools"), list) for row in toolsets_body),
+                raw[:260],
+            )
+            api_mcp_script = write_mcp_stdio_fixture(temp_root, "mcp-api-fixture.py")
+            status, created_mcp, raw = api_request(base, token, "POST", "/api/mcp/servers", {"name": "harness-api", "command": sys.executable, "args": [str(api_mcp_script)]})
+            provider_surface.check("api.mcp.create", status == 200 and created_mcp.get("name") == "harness-api", raw[:240])
+            status, toolsets_body, raw = api_request(base, token, "GET", "/api/tools/toolsets")
+            mcp_api_row = next((row for row in (toolsets_body if isinstance(toolsets_body, list) else []) if isinstance(row, dict) and row.get("name") == "mcp-harness-api"), {})
+            provider_surface.check(
+                "api.toolsets.mcp-default-enabled",
+                status == 200 and mcp_api_row.get("enabled") is True and mcp_api_row.get("available") is True
+                and "tools/mcp/" in (mcp_api_row.get("description") or "")
+                and "mcp__harness_api__echo" in (mcp_api_row.get("tools") or []),
+                raw[:320],
+            )
+            status, tested_mcp, raw = api_request(base, token, "POST", "/api/mcp/servers/harness-api/test", {})
+            provider_surface.check(
+                "api.mcp.test.stdio",
+                status == 200 and tested_mcp.get("ok") is True
+                and any(row.get("name") == "echo" for row in (tested_mcp.get("tools") or []) if isinstance(row, dict)),
+                raw[:280],
+            )
+            status, disabled_mcp, raw = api_request(base, token, "PUT", "/api/tools/toolsets/mcp-harness-api", {"enabled": False})
+            provider_surface.check("api.toolsets.mcp-toggle-off", status == 200 and disabled_mcp.get("enabled") is False and disabled_mcp.get("platform") == "cli", raw[:240])
+            status, toolsets_after, raw = api_request(base, token, "GET", "/api/tools/toolsets")
+            mcp_after_row = next((row for row in (toolsets_after if isinstance(toolsets_after, list) else []) if isinstance(row, dict) and row.get("name") == "mcp-harness-api"), {})
+            provider_surface.check("api.toolsets.mcp-toggle-persists", status == 200 and mcp_after_row.get("enabled") is False, raw[:240])
+            status, reenabled_mcp, raw = api_request(base, token, "PUT", "/api/tools/toolsets/mcp-harness-api", {"enabled": True})
+            provider_surface.check("api.toolsets.mcp-toggle-on", status == 200 and reenabled_mcp.get("enabled") is True, raw[:240])
+            status, builtin_off, raw = api_request(base, token, "PUT", "/api/tools/toolsets/todo", {"enabled": False})
+            status_after, toolsets_builtin, raw_after = api_request(base, token, "GET", "/api/tools/toolsets")
+            todo_row = next((row for row in (toolsets_builtin if isinstance(toolsets_builtin, list) else []) if isinstance(row, dict) and row.get("name") == "todo"), {})
+            status_on, builtin_on, raw_on = api_request(base, token, "PUT", "/api/tools/toolsets/todo", {"enabled": True})
+            provider_surface.check("api.toolsets.builtin-toggle-roundtrip", status == 200 and builtin_off.get("enabled") is False and status_after == 200 and todo_row.get("enabled") is False and status_on == 200 and builtin_on.get("enabled") is True, f"{raw[:120]} | {raw_after[:120]} | {raw_on[:120]}")
+            # Hermes Market catalog and deploy options (Hermex library stays coming soon)
+            market_status, overview_body, overview_raw = api_request(base, token, "GET", "/api/market/overview")
+            overview_sections = market_sections(overview_body) if market_status == 200 else {}
+            hermex_section = find_market_section(overview_sections, "hermex")
+            hermes_section = find_market_section(overview_sections, "hermes")
+            hermex_state = market_text_field(hermex_section, "status", "state").lower()
+            hermes_state = market_text_field(hermes_section, "status", "state").lower()
+            hermex_label = market_text_field(hermex_section, "label", "title", "name")
+            hermex_description = market_text_field(hermex_section, "description", "summary", "detail")
+            hermex_features = market_feature_list(hermex_section)
+            hermes_label = market_text_field(hermes_section, "label", "title", "name")
+            hermes_description = market_text_field(hermes_section, "description", "summary", "detail")
+            provider_surface.check(
+                "api.market.overview",
+                market_status == 200 and isinstance(overview_body, dict) and isinstance(overview_body.get("sections"), (list, dict)),
+                overview_raw[:260],
+            )
+            provider_surface.check(
+                "api.market.overview.hermex-coming-soon",
+                hermex_section is not None and hermex_state == "coming_soon"
+                and bool(hermex_label) and bool(hermex_description) and bool(hermex_features),
+                {"status": hermex_state, "label": hermex_label, "description": hermex_description[:160], "features": hermex_features[:6], "section_keys": sorted(overview_sections)},
+            )
+            provider_surface.check(
+                "api.market.overview.hermes-available",
+                hermes_section is not None and hermes_state == "available" and bool(hermes_label) and bool(hermes_description),
+                {"status": hermes_state, "label": hermes_label, "description": hermes_description[:160], "section_keys": sorted(overview_sections)},
+            )
+            deploy = overview_body.get("deploy") if isinstance(overview_body, dict) else None
+            if not isinstance(deploy, dict):
+                deploy = find_market_section(overview_sections, "deploy")
+            if not isinstance(deploy, dict) and isinstance(overview_body, dict):
+                for deploy_key in ("deploy_options", "options"):
+                    if isinstance(overview_body.get(deploy_key), dict):
+                        deploy = overview_body[deploy_key]
+                        break
+            deploy = deploy if isinstance(deploy, dict) else {}
+            reasoning_levels = market_level_names(deploy.get("reasoning_levels"))
+            if not reasoning_levels and "reasoning" in deploy:
+                reasoning = deploy.get("reasoning")
+                reasoning_levels = market_level_names(reasoning.get("levels") if isinstance(reasoning, dict) else reasoning)
+            deploy_profiles = deploy.get("profiles") if isinstance(deploy.get("profiles"), list) else []
+            profiles_have_fields = bool(deploy_profiles) and all(
+                isinstance(row, dict) and bool(market_text_field(row, "name", "id", "profile")) and "model" in row
+                for row in deploy_profiles
+            )
+            provider_surface.check(
+                "api.market.overview.deploy-reasoning-levels",
+                {"none", "medium", "high"}.issubset(set(reasoning_levels)),
+                {"reasoning_levels": reasoning_levels[:12], "deploy_keys": sorted(deploy)},
+            )
+            provider_surface.check(
+                "api.market.overview.deploy-profiles",
+                profiles_have_fields and any(market_text_field(row, "model", "default_model") for row in deploy_profiles if isinstance(row, dict)),
+                [{"name": market_text_field(row, "name", "id", "profile"), "model": market_text_field(row, "model", "default_model")} for row in deploy_profiles if isinstance(row, dict)][:8],
+            )
+            catalog_status, catalog_body, catalog_raw = api_request(base, token, "GET", "/api/market/hermes/catalog")
+            catalog_entries = market_entries(catalog_body)
+            invalid_catalog_rows: list[dict[str, Any]] = []
+            catalog_names: list[str] = []
+            for catalog_row in catalog_entries:
+                if not isinstance(catalog_row, dict):
+                    invalid_catalog_rows.append({"row": str(catalog_row)[:80]})
+                    continue
+                name = market_text_field(catalog_row, "name", "id")
+                description = market_text_field(catalog_row, "description", "summary")
+                repo = market_text_field(catalog_row, "repo")
+                sha = market_text_field(catalog_row, "sha")
+                reference = catalog_row.get("reference")
+                source = catalog_row.get("source")
+                reference_ok = (isinstance(reference, (dict, str)) and bool(reference)) or (isinstance(source, (dict, str)) and bool(source))
+                if name:
+                    catalog_names.append(name)
+                if not (name and description and repo and re.fullmatch(r"[0-9a-fA-F]{40}", sha) and reference_ok):
+                    invalid_catalog_rows.append({"name": name, "description": bool(description), "repo": repo, "sha": sha, "reference": type(reference).__name__ if reference is not None else None, "source": type(source).__name__ if source is not None else None})
+            provider_surface.check(
+                "api.market.hermes.catalog",
+                catalog_status == 200 and len(catalog_entries) >= 2 and not invalid_catalog_rows,
+                {"count": len(catalog_entries), "names": catalog_names[:12], "invalid": invalid_catalog_rows[:4], "raw": catalog_raw[:200]},
+            )
+            filter_status, filter_body, filter_raw = api_request(base, token, "GET", "/api/market/hermes/catalog?q=security")
+            filter_entries = market_entries(filter_body)
+            filter_names = [market_text_field(row, "name", "id") for row in filter_entries if isinstance(row, dict)]
+            filter_all_match = bool(filter_entries) and all(
+                "security" in json.dumps(row, ensure_ascii=False, default=str).lower() for row in filter_entries
+            )
+            security_names = [name for name in catalog_names if "security" in name.lower()]
+            filter_covers_names = (
+                all(name in filter_names for name in security_names)
+                if security_names else any("security" in name.lower() for name in filter_names)
+            )
+            provider_surface.check(
+                "api.market.hermes.catalog.query-filters",
+                filter_status == 200 and len(filter_entries) >= 1 and len(filter_entries) <= len(catalog_entries)
+                and filter_all_match and filter_covers_names,
+                {"count": len(filter_entries), "names": filter_names[:12], "catalog_count": len(catalog_entries), "raw": filter_raw[:180]},
+            )
+            status, deleted_mcp, raw = api_request(base, token, "DELETE", "/api/mcp/servers/harness-api")
+            provider_surface.check("api.mcp.delete", status == 200 and deleted_mcp.get("ok") is True, raw[:180])
             status, browser_profile, raw = api_request(base, token, "GET", "/api/tools/browser/real-profile")
             provider_surface.check(
                 "api.browser.real-profile",
@@ -1521,6 +2076,91 @@ def main() -> int:
             chat_surface.check("chat.selector-current-persisted", options.get("provider") == "persistmock" and options.get("model") in ("mock-model-1", "mock-model-2"), f"provider={options.get('provider')} model={options.get('model')}")
         finally:
             stop_dashboard(dash2)
+
+        # Isolated Hermes Market direct download against a local git fixture.
+        git_bin = shutil.which("git")
+        if not git_bin:
+            provider_surface.external("api.market.hermes.download-local-git", "git not available; local fixture skipped")
+        else:
+            market_repo = temp_root / "market-local-plugin"
+            market_repo.mkdir(parents=True)
+            (market_repo / "plugin.yaml").write_text(
+                "name: harness-market-plugin\n"
+                "version: 0.1.0\n"
+                "manifest_version: 2\n"
+                'description: "Local harness market plugin fixture."\n'
+                "kind: standalone\n"
+                "transport: in_process\n"
+                "entrypoint: __init__.py\n"
+                "capabilities: []\n",
+                encoding="utf-8",
+            )
+            (market_repo / "__init__.py").write_text("PLUGIN_FIXTURE = True\n", encoding="utf-8")
+            (market_repo / "README.md").write_text("# Harness Market Plugin\n", encoding="utf-8")
+            git_ok = True
+            git_error = ""
+            commit = ""
+            try:
+                for git_args in (
+                    ["init", "-q", str(market_repo)],
+                    ["-C", str(market_repo), "add", "."],
+                    ["-C", str(market_repo), "-c", "user.name=Hermex Harness", "-c", "user.email=harness@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "harness market fixture"],
+                    ["-C", str(market_repo), "rev-parse", "HEAD"],
+                ):
+                    git_proc = subprocess.run([git_bin, *git_args], capture_output=True, text=True, timeout=30)
+                    if git_proc.returncode != 0:
+                        git_ok = False
+                        git_error = (git_proc.stdout + git_proc.stderr)[-300:]
+                        break
+                if git_ok:
+                    commit = git_proc.stdout.strip().lower()
+                    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+                        git_ok = False
+                        git_error = f"unexpected commit revision: {commit!r}"
+            except Exception as error:
+                git_ok = False
+                git_error = str(error)[:300]
+            if not git_ok:
+                provider_surface.check("api.market.hermes.download-local-git", False, f"git fixture setup failed: {git_error}")
+            else:
+                market_profile = temp_root / "market-profile"
+                write_profile_config(market_profile, main_provider.endpoint_url)
+                market_env = exec_env(user_home, market_profile, decoy)
+                market_env["HERMEX_MARKET_ALLOW_LOCAL_SOURCES"] = "1"
+                market_dash = start_dashboard(binary, market_env, temp_root, "market-local")
+                try:
+                    market_token = market_dash["token"]
+                    market_base = market_dash["base"]
+                    dl_status, dl_body, dl_raw = api_request(
+                        market_base, market_token, "POST", "/api/market/hermes/download",
+                        {
+                            "name": "harness-market-plugin",
+                            "title": "Harness Market Plugin",
+                            "description": "Local harness market plugin fixture.",
+                            "repo": str(market_repo),
+                            "sha": commit,
+                            "subdir": "",
+                            "license": "MIT",
+                        },
+                    )
+                    source_path = pathlib.Path(dl_body["source_path"]) if isinstance(dl_body, dict) and isinstance(dl_body.get("source_path"), str) else None
+                    downloaded_manifest = source_path / "plugin.yaml" if source_path else None
+                    reference = dl_body.get("reference") if isinstance(dl_body, dict) else None
+                    provider_surface.check(
+                        "api.market.hermes.download-local-git",
+                        dl_status == 200 and isinstance(dl_body, dict) and dl_body.get("ok") is True
+                        and str(dl_body.get("sha", "")).lower() == commit
+                        and dl_body.get("manifest_description") == "Local harness market plugin fixture."
+                        and int(dl_body.get("files") or 0) >= 3
+                        and isinstance(reference, dict) and str(reference.get("sha", "")).lower() == commit
+                        and downloaded_manifest is not None and downloaded_manifest.is_file()
+                        and "harness-market-plugin" in downloaded_manifest.read_text(encoding="utf-8", errors="replace"),
+                        {"status": dl_status, "sha": dl_body.get("sha") if isinstance(dl_body, dict) else None, "files": dl_body.get("files") if isinstance(dl_body, dict) else None, "manifest_description": dl_body.get("manifest_description") if isinstance(dl_body, dict) else None, "reference": reference, "source_exists": bool(downloaded_manifest and downloaded_manifest.is_file()), "raw": dl_raw[:240]},
+                    )
+                except Exception as error:
+                    provider_surface.check("api.market.hermes.download-local-git", False, f"local market dashboard failed: {str(error)[:300]}")
+                finally:
+                    stop_dashboard(market_dash)
 
         # CLI chat round-trip through persisted custom provider (no provider flags)
         chat_work = temp_root / "chat-work"
@@ -1600,6 +2240,96 @@ def main() -> int:
             jobs = temp_root / "tool-cron-profile" / "cron" / "jobs.json"
             return jobs.is_file() and "harness-cron" in jobs.read_text(encoding="utf-8", errors="replace"), f"exists={jobs.is_file()}"
         run_tool_case("cron", [("tool", "cronjob_manage", {"action": "create", "prompt": "HARNESS_CRON_PROMPT", "schedule": "30m", "name": "harness-cron"})], "HARNESS_CRON_DONE", verify=verify_cron)
+
+        prompt_provider = MockProvider(text="HARNESS_PROMPT_OK")
+        providers.append(prompt_provider)
+        prompt_profile = temp_root / "tool-prompt-profile"
+        prompt_profile.mkdir(parents=True)
+        (prompt_profile / "config.yaml").write_text(
+            f"model:\n  provider: custom\n  default: mock-model-1\n  base_url: {prompt_provider.base_url}\n",
+            encoding="utf-8",
+        )
+        (prompt_profile / "SOUL.md").write_text("HARNESS_SOUL_MARKER: You are Hermex.\n", encoding="utf-8")
+        (prompt_profile / "memories").mkdir(parents=True)
+        (prompt_profile / "memories" / "MEMORY.md").write_text("HARNESS_MEMORY_MARKER: prefers short answers\n", encoding="utf-8")
+        prompt_skill_dir = prompt_profile / "skills" / "prompt-demo"
+        prompt_skill_dir.mkdir(parents=True)
+        (prompt_skill_dir / "SKILL.md").write_text("---\nname: prompt-demo\ndescription: Prompt demo skill.\n---\nBODY\n", encoding="utf-8")
+        prompt_env = exec_env(user_home, prompt_profile, decoy)
+        prompt_work = temp_root / "tool-prompt-work"
+        prompt_work.mkdir()
+        prompt_res = run_cli(binary, [
+            "chat", "-q", "identity check", "-Q", "--provider", "custom",
+            "--base-url", prompt_provider.base_url, "--model", "mock-model-1",
+            "--in", str(prompt_work),
+        ], prompt_env, timeout=30)
+        prompt_out = (prompt_res.stdout or "") + (prompt_res.stderr or "")
+        prompt_body = prompt_provider.requests[-1] if prompt_provider.requests else {}
+        prompt_messages = prompt_body.get("messages", []) if isinstance(prompt_body, dict) else []
+        prompt_system = next((m.get("content", "") for m in prompt_messages if isinstance(m, dict) and m.get("role") == "system"), "")
+        prompt_tools = [d.get("function", {}).get("name") for d in prompt_body.get("tools", []) if isinstance(d, dict)] if isinstance(prompt_body, dict) else []
+        tool_surface.check(
+            "tool.prompt.soul-memory-skills",
+            prompt_res.returncode == 0 and "HARNESS_PROMPT_OK" in prompt_out
+            and "HARNESS_SOUL_MARKER" in prompt_system
+            and "HARNESS_MEMORY_MARKER" in prompt_system
+            and "prompt-demo" in prompt_system,
+            f"rc={prompt_res.returncode} system={prompt_system[:300]} out={prompt_out[-160:]}",
+        )
+        tool_surface.check(
+            "tool.prompt.default-tools",
+            all(name in prompt_tools for name in ("memory", "skills_list", "skill_view", "read_file", "terminal")),
+            f"tools={prompt_tools[:40]}",
+        )
+
+        # Default-enabled stdio MCP server: no --tools flag, no extra config enable flag.
+        mcp_cli_script = write_mcp_stdio_fixture(temp_root, "mcp-cli-fixture.py")
+        mcp_provider = MockProvider(responder=None)
+        mcp_provider.responder = mcp_responder(mcp_provider)
+        providers.append(mcp_provider)
+        mcp_profile = temp_root / "tool-mcp-profile"
+        mcp_profile.mkdir(parents=True)
+        (mcp_profile / "config.yaml").write_text(
+            f"model:\n  provider: custom\n  default: mock-model-1\n  base_url: {mcp_provider.base_url}\n"
+            f"mcp_servers:\n  harness:\n    command: {json.dumps(sys.executable)}\n    args:\n      - {json.dumps(str(mcp_cli_script))}\n",
+            encoding="utf-8",
+        )
+        mcp_env = exec_env(user_home, mcp_profile, decoy)
+        mcp_work = temp_root / "tool-mcp-work"
+        mcp_work.mkdir()
+        try:
+            mcp_res = run_cli(binary, [
+                "chat", "-q", "harness mcp default tool test", "-Q", "--provider", "custom",
+                "--base-url", mcp_provider.base_url, "--model", "mock-model-1",
+                "--max-tool-rounds", "4", "--max-turns", "5", "--yolo", "--in", str(mcp_work),
+            ], mcp_env, timeout=45)
+            mcp_out = (mcp_res.stdout or "") + (mcp_res.stderr or "")
+            mcp_tool_msgs = last_tool_messages(mcp_provider.requests)
+            advertised = [
+                d.get("function", {}).get("name")
+                for request in mcp_provider.requests if isinstance(request, dict)
+                for d in request.get("tools", []) if isinstance(d, dict)
+            ]
+            tool_surface.check(
+                "tool.mcp.default-enabled-stdio",
+                mcp_res.returncode == 0 and "HARNESS_MCP_DONE" in mcp_out
+                and "mcp__harness__echo" in advertised
+                and any("MCP_ECHO:HARNESS_MCP_OK" in msg for msg in mcp_tool_msgs),
+                f"rc={mcp_res.returncode} tools={advertised[:40]} msgs={mcp_tool_msgs[-1][:160] if mcp_tool_msgs else ''} out={mcp_out[-200:]}",
+            )
+        except subprocess.TimeoutExpired:
+            tool_surface.check("tool.mcp.default-enabled-stdio", False, "timeout")
+
+        secure_manifest = (REPO / "plugins" / "secure-input" / "plugin.yaml").read_text(encoding="utf-8") if (REPO / "plugins" / "secure-input" / "plugin.yaml").is_file() else ""
+        secure_readme = (REPO / "plugins" / "secure-input" / "README.md").read_text(encoding="utf-8") if (REPO / "plugins" / "secure-input" / "README.md").is_file() else ""
+        plugin_catalog = (REPO / "plugins" / "README.md").read_text(encoding="utf-8") if (REPO / "plugins" / "README.md").is_file() else ""
+        tool_surface.check(
+            "plugin.provenance.descriptions-and-references",
+            "original:" in secure_manifest and "## Original and provenance" in secure_readme
+            and "secure-input/__init__.py" in secure_readme and "plugins/secure-input/README.md" in plugin_catalog
+            and "tools/mcp/schema.py" in plugin_catalog,
+            f"manifest={secure_manifest[:140]} readme={secure_readme[:120]}",
+        )
 
         # web search uses SEARXNG_URL pointed at the loopback SearXNG fixture.
         # Delegate needs child routing through profile config; custom responder.
@@ -1924,16 +2654,45 @@ providers:
                             exact_body = json.loads(exact_body_text) if exact_body_text else {}
                         except Exception:
                             exact_body = {}
+                        exact_tools = exact_body.get("tools") if isinstance(exact_body, dict) else None
+                        # Gateway sessions now advertise production tools, so a non-empty valid
+                        # tools array is expected on this path. Deploy rejects an explicit empty
+                        # `"tools": []` (HTTP 400), so the key must be absent or carry real tools.
+                        exact_tools_valid = True
+                        if isinstance(exact_body, dict) and "tools" in exact_body:
+                            exact_tools_valid = (
+                                isinstance(exact_tools, list)
+                                and len(exact_tools) > 0
+                                and all(
+                                    isinstance(tool, dict)
+                                    and tool.get("type") == "function"
+                                    and isinstance(tool.get("function"), dict)
+                                    and isinstance(tool["function"].get("name"), str)
+                                    and bool(tool["function"]["name"].strip())
+                                    and isinstance(tool["function"].get("parameters"), dict)
+                                    for tool in exact_tools
+                                )
+                            )
+                        exact_tool_names = [
+                            tool["function"]["name"]
+                            for tool in (exact_tools if isinstance(exact_tools, list) else [])
+                            if isinstance(tool, dict) and isinstance(tool.get("function"), dict)
+                            and isinstance(tool["function"].get("name"), str)
+                        ]
                         exact_ok = (
                             exact_terminal.get("status") == "complete"
                             and exact_terminal.get("text") == "DEPLOY_TLS_OK"
                             and exact_body.get("model") == "deepseek-ai/deepseek-v4.1-flash-1214"
                             and exact_body.get("stream") is True
-                            and "tools" not in exact_body
+                            and exact_tools_valid
                         )
                         exact_detail = {
                             "terminal": exact_terminal,
                             "keys": sorted(exact_body.keys()) if isinstance(exact_body, dict) else [],
+                            "tools_present": isinstance(exact_body, dict) and "tools" in exact_body,
+                            "tools_valid": exact_tools_valid,
+                            "tools_count": len(exact_tools) if isinstance(exact_tools, list) else None,
+                            "tool_names": exact_tool_names[:12],
                             "body": exact_body_text[:500],
                             "probe": (exact_res.stdout + exact_res.stderr)[-220:],
                         }
@@ -2113,6 +2872,19 @@ providers:
                         f"install_dir={target1.parent}",
                     )
 
+                    target_check = make_old_target("check")
+                    env_check = base_upgrade_env.copy()
+                    env_check["HERMEX_UPDATE_TARGET"] = str(target_check)
+                    check_res = run_cli(binary, ["update", "--check"], env_check, timeout=60)
+                    check_out = check_res.stdout + check_res.stderr
+                    update_surface.check(
+                        "upgrade.check.uses-live-release-feed",
+                        check_res.returncode == 0 and "Update available:" in check_out
+                        and old_alias in check_out and current_version in check_out
+                        and "offline update preflight" not in check_out,
+                        f"rc={check_res.returncode} out={check_out[:500]}",
+                    )
+
                     # 2) Locked-binary case: a live process is running the target executable.
                     lock_home = temp_root / "upgrade-lock-home"
                     lock_home.mkdir(parents=True, exist_ok=True)
@@ -2219,7 +2991,27 @@ providers:
                         f"rc={res6.returncode} evidence={evidence_path} out={out6[-900:]}",
                     )
 
-                    # 7) Installer TUI evidence + plain fallback in isolated LOCALAPPDATA/USERPROFILE.
+                    # 7) REPL `/update --yes` exits and relaunches the real update path.
+                    target7 = make_old_target("slash-update")
+                    slash_home = temp_root / "upgrade-slash-home"
+                    slash_home.mkdir(parents=True, exist_ok=True)
+                    env7 = base_upgrade_env.copy()
+                    env7["HERMEX_UPDATE_TARGET"] = str(target7)
+                    env7["HERMEX_HOME"] = str(slash_home)
+                    res7 = run_cli(binary, ["chat", "--repl", "--provider", "mock"], env7, timeout=90, stdin="/update --yes\n")
+                    out7 = res7.stdout + res7.stderr
+                    prev7 = pathlib.Path(str(target7) + ".prev")
+                    update_surface.check(
+                        "upgrade.slash-command.relaunch",
+                        res7.returncode == 0 and target7.read_bytes() == main_bytes
+                        and prev7.is_file() and prev7.read_bytes() == old_bytes
+                        and "Self-verified" in out7 and old_alias in out7
+                        and "live updates are not implemented" not in out7
+                        and "Update Hermex now" not in out7,
+                        f"rc={res7.returncode} out={out7[:900]}",
+                    )
+
+                    # 8) Installer TUI evidence + plain fallback in isolated LOCALAPPDATA/USERPROFILE.
                     installer_script = REPO / "packaging" / "windows" / "install.ps1"
                     def run_installer_tui(label: str, force_tui: bool) -> tuple[subprocess.CompletedProcess[str], dict[str, str], pathlib.Path]:
                         local = temp_root / f"install-{label}-localappdata"
@@ -2298,10 +3090,10 @@ providers:
         elif IS_WINDOWS:
             desktop_report = temp_root / "desktop-report.json"
             desktop_env = main_env.copy()
-            desktop_env["HERMEX_BINARY"] = binary
+            desktop_env["HERMEX_BINARY"] = desktop_binary
             desktop_env["HERMEX_CDP_PORT"] = str(args.cdp_port).strip()
             desktop_res = subprocess.run(
-                ["node", str(HARNESS / "desktop_e2e.mjs"), "--binary", binary, "--cdp-port", str(args.cdp_port).strip(), "--json-out", str(desktop_report)],
+                ["node", str(HARNESS / "desktop_e2e.mjs"), "--binary", desktop_binary, "--cdp-port", str(args.cdp_port).strip(), "--json-out", str(desktop_report)],
                 env=desktop_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240,
             )
             data = None

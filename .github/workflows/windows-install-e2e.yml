@@ -21,7 +21,8 @@ jobs:
     permissions:
       contents: read
     env:
-      HERMEX_BUILD_TAG: ${{ github.ref_name }}
+      # Stamp the release tag into build_version(); non-tag builds fall back to RELEASE_VERSION.
+      HERMEX_BUILD_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
       PREVIOUS_HERMEX_RELEASE_TAG: v1.0.8-p9-rs
       PREVIOUS_HERMEX_WINDOWS_ZIP: hermex-windows-x64.zip
       PREVIOUS_HERMEX_WINDOWS_ZIP_SHA256: dcfb5e34164aee1448a8a0ba3423980f558a89dc4af1e3659cfdfdf66706de2b

@@ -71,3 +71,42 @@ fn named_custom_provider_route_and_credentials_resolve_from_config() {
         .expect("named custom gateway provider validates");
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn legacy_custom_providers_entry_resolves_and_validates_the_model_route() {
+    let root = std::env::temp_dir().join(format!(
+        "hermes-legacy-custom-providers-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("config.yaml"),
+        "model:\n  provider: legacy-lab\n  default: legacy-model\ncustom_providers:\n  - name: Legacy Lab\n    provider_key: legacy-lab\n    base_url: https://legacy.example/v1\n    model: legacy-model\n    key_env: LEGACY_LAB_KEY\n",
+    )
+    .unwrap();
+    fs::write(root.join(".env"), "LEGACY_LAB_KEY=sk-legacy\n").unwrap();
+    let home = ProfileHome {
+        root: root.clone(),
+        home: root.clone(),
+        name: "default".to_owned(),
+    };
+    let config = hermes_agent_rs::config::load(&home, false).expect("config loads");
+    assert!(
+        hermes_agent_rs::config::validate_model_route(&config).is_ok(),
+        "configured legacy custom_providers entry is a known route"
+    );
+    let route = hermes_agent_rs::provider::route(&config, None, None)
+        .expect("legacy custom_providers route resolves");
+    assert_eq!(route.provider, "legacy-lab");
+    assert_eq!(route.model, "legacy-model");
+    assert_eq!(route.base_url.as_deref(), Some("https://legacy.example/v1"));
+    let (key, headers) = runtime::resolve_auth(&home, "legacy-lab", "https://legacy.example/v1")
+        .expect("legacy custom provider auth resolves");
+    assert_eq!(key.as_deref(), Some("sk-legacy"));
+    assert!(headers.is_empty());
+    let _ = fs::remove_dir_all(root);
+}

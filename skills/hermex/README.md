@@ -23,6 +23,7 @@ This README is an index, not a skill: it has no frontmatter and no top-level `SK
 ## Provenance and license
 
 - Identity framing: D16 in `PORT-DECISIONS.md` — Hermes is an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of Hermes Agent.
-- Derived from the upstream Hermes Agent v1.0.5 skill `skills/autonomous-ai-agents/hermes-agent/SKILL.md` (skill version 3.3.0, MIT), adapted to the Rust runtime and Zeryn Agents identity.
+- Derived from the upstream Hermes Agent v1.1.1 skill `skills/autonomous-ai-agents/hermes-agent/SKILL.md` (MIT), adapted to the Rust runtime and Zeryn Agents identity; the pinned oracle is recorded in `parity/UPSTREAM-PIN.json`.
 - License: MIT. Local pack skills are `version: 1.1.0`, `author: Zeryn Agents (Hermex)`.
+- Ported plugins keep detailed descriptions and original-source references: see `plugins/README.md`, `plugins/secure-input/README.md`, and the "Original and references" table in `hermes-plugin-to-rust/SKILL.md`.
 - Windows naming/profiles follow D14 (`hermex.exe`, `.hermex`, `Programs\Hermex`, `HermexGateway`, `Vonix.Hermex`, `hermex-windows-x64.zip`).

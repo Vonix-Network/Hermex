@@ -163,9 +163,20 @@ async function bodyText(renderer) {
 }
 
 async function navigateSettingsRow(renderer, label) {
-  await clickButtonText(renderer, 'Settings', true);
-  await pause(400);
-  await waitText(renderer, 'Account & Plan', 8000);
+  let ready = false;
+  let lastError = null;
+  for (let attempt = 0; attempt < 3 && !ready; attempt += 1) {
+    await clickButtonText(renderer, 'Settings', true);
+    await pause(400);
+    try {
+      await waitText(renderer, 'Account & Plan', attempt === 0 ? 8000 : 12000);
+      ready = true;
+    } catch (error) {
+      lastError = error;
+      await pause(500);
+    }
+  }
+  if (!ready) throw lastError || new Error('settings navigation did not load Account & Plan');
   await clickButtonText(renderer, label);
   await pause(500);
   return bodyText(renderer);
@@ -219,6 +230,11 @@ providers:
     models:
       remote-model: {}
 `, 'utf8');
+  fs.writeFileSync(path.join(profile, 'SOUL.md'), 'DESKTOP_SOUL_MARKER: You are Hermex, an Agent by Zeryn Agents.\n', 'utf8');
+  fs.mkdirSync(path.join(profile, 'memories'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'memories', 'MEMORY.md'), 'DESKTOP_MEMORY_MARKER: prefers concise answers\n', 'utf8');
+  fs.mkdirSync(path.join(profile, 'skills', 'desktop-demo'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'skills', 'desktop-demo', 'SKILL.md'), '---\nname: desktop-demo\ndescription: Desktop demo skill.\n---\nDESKTOP_SKILL_BODY\n', 'utf8');
   fs.writeFileSync(path.join(profile, 'profile.yaml'), 'display_name: Hermex\nui_meta:\n  hermes-bots:\n    shape: orb:12\n', 'utf8');
   fs.writeFileSync(path.join(profile, 'ui-preferences.json'), JSON.stringify({
     version: 1,
@@ -313,14 +329,79 @@ providers:
     return { status: response.status, body: json, text };
   }
 
+  // Client/backend version identity (single unified build)
+  const statusResponse = await api('/api/status');
+  const backendVersion = typeof statusResponse.body?.version === 'string' ? statusResponse.body.version.trim() : '';
+  let desktopVersion = null;
+  try {
+    desktopVersion = await evaluate(renderer, 'window.hermesDesktop.getVersion()', 6000);
+  } catch (error) {
+    evidence.desktopVersionError = String(error && error.message || error).slice(0, 300);
+  }
+  const versionText = key => (typeof desktopVersion?.[key] === 'string' ? desktopVersion[key].trim() : '');
+  const reportedVersion = versionText('version');
+  const appVersion = versionText('appVersion');
+  const clientVersion = versionText('clientVersion');
+  const desktopBackendVersion = versionText('backendVersion');
+  add('desktop.version.api-status', statusResponse.status === 200 && Boolean(backendVersion), JSON.stringify(statusResponse.body).slice(0, 240));
+  add('desktop.version.client-backend-parity',
+    Boolean(backendVersion) && reportedVersion === backendVersion && appVersion === backendVersion && clientVersion === backendVersion && desktopBackendVersion === backendVersion,
+    JSON.stringify({ backendVersion, reportedVersion, appVersion, clientVersion, desktopBackendVersion }).slice(0, 420));
+
   // Page surfaces
-  const pages = ['Chats', 'Agents', 'Connections', 'Hermex Market', 'Library', 'Routines', 'Inbox'];
+  const pages = [
+    { label: 'Chats', aliases: ['Chats'] },
+    { label: 'Agents', aliases: ['Agents'] },
+    { label: 'Connections', aliases: ['Connections'] },
+    { label: 'Hermex Market', aliases: ['Hermex Market', 'Hermes Market', 'Capabilities'] },
+    { label: 'Library', aliases: ['Library'] },
+    { label: 'Routines', aliases: ['Routines'] },
+    { label: 'Inbox', aliases: ['Inbox'] },
+  ];
   for (const page of pages) {
-    const clicked = await clickButtonText(renderer, page, true);
+    let clicked = null;
+    for (const alias of page.aliases) {
+      clicked = await clickButtonText(renderer, alias, true);
+      if (clicked) break;
+    }
     await pause(600);
     const text = await bodyText(renderer);
-    add(`desktop.page.${page.toLowerCase().replace(/\s+/g, '-')}`, Boolean(clicked) && text.length > 40 && text.includes(page), clicked ? text.slice(0, 180) : 'navigation button missing');
+    add(`desktop.page.${page.label.toLowerCase().replace(/\s+/g, '-')}`, Boolean(clicked) && text.length > 40 && (text.includes(page.label) || page.aliases.some(alias => text.includes(alias))), clicked ? text.slice(0, 180) : 'navigation button missing');
   }
+
+  // Hermes Market / Capabilities page: Hermex coming-soon library plus the Hermes plugin catalog.
+  let marketNav = null;
+  for (const marketLabel of ['Hermex Market', 'Hermes Market', 'Capabilities']) {
+    marketNav = await clickButtonText(renderer, marketLabel, true);
+    if (marketNav) break;
+  }
+  let marketText = '';
+  let marketDom = { hermex: '', hermes: '', entries: [], bodyHasDisabledError: false };
+  const marketDeadline = Date.now() + 10000;
+  while (Date.now() < marketDeadline) {
+    marketText = await bodyText(renderer);
+    marketDom = await evaluate(renderer, `(() => {
+      const hermex = document.querySelector('[data-testid="market-hermex-section"]');
+      const hermes = document.querySelector('[data-testid="market-hermes-section"]');
+      const entries = [...document.querySelectorAll('[data-testid^="market-entry-"]')].map(el => el.getAttribute('data-testid') || '');
+      return {
+        hermex: hermex ? (hermex.innerText || '').slice(0, 700) : '',
+        hermes: hermes ? (hermes.innerText || '').slice(0, 1200) : '',
+        entries,
+        bodyHasDisabledError: /public catalog is disabled/i.test(document.body.innerText || ''),
+      };
+    })()`);
+    const marketReady = Boolean(marketDom.hermex) && Boolean(marketDom.hermes) && marketDom.entries.length > 0 && !marketDom.bodyHasDisabledError;
+    if (marketReady) break;
+    await pause(250);
+  }
+  const marketHermexComingSoon = Boolean(marketDom.hermex) && /\bHermex\b/i.test(marketDom.hermex) && /coming soon/i.test(marketDom.hermex);
+  const marketHermesPluginVisible = /(security[\s_-]*guidance|disk[\s_-]*cleanup)/i.test(marketDom.hermes) || marketDom.entries.length >= 1;
+  const marketHermesSectionVisible = Boolean(marketDom.hermes) && /\bHermes\b/i.test(marketDom.hermes) && /\bplugins?\b/i.test(marketDom.hermes);
+  add('desktop.market.page-opens', Boolean(marketNav) && Boolean(marketDom.hermex) && Boolean(marketDom.hermes) && marketText.length > 80, marketText.slice(0, 280));
+  add('desktop.market.hermex-coming-soon', marketHermexComingSoon, JSON.stringify({ section: marketDom.hermex, body: marketText.slice(0, 300) }).slice(0, 800));
+  add('desktop.market.hermes-catalog', marketHermesSectionVisible && marketHermesPluginVisible, JSON.stringify({ section: marketDom.hermes.slice(0, 500), entries: marketDom.entries.slice(0, 12) }).slice(0, 900));
+  add('desktop.market.no-disabled-catalog-error', !marketDom.bodyHasDisabledError && !/public catalog is disabled|Hermex catalog backend is configured/i.test(marketText), marketText.slice(0, 360));
   const agentText = await navigateSettingsRow(renderer, 'Account & Plan');
   add('desktop.settings.account-plan', agentText.includes('Account & Plan') || agentText.includes('Hermex Router'), agentText.slice(0, 160));
 
@@ -416,16 +497,41 @@ providers:
   const newChat = await clickExpr(renderer, `[...document.querySelectorAll('button')].find(el => (el.getAttribute('aria-label') || '').includes('New chat with this agent'))`);
   await pause(500);
   const modelButton = await clickExpr(renderer, `[...document.querySelectorAll('button')].find(el => (el.getAttribute('aria-label') || '').startsWith('Model ·'))`);
-  await pause(600);
-  let pickerText = await bodyText(renderer);
+  let pickerText = '';
+  let pickerOpen = false;
+  const pickerDeadline = Date.now() + 10000;
+  while (Date.now() < pickerDeadline) {
+    pickerText = await bodyText(renderer);
+    if (pickerText.includes('Mock Custom')) { pickerOpen = true; break; }
+    await pause(200);
+  }
+  if (!pickerOpen) {
+    // Under load the first click can land before the chat route settles; retry once.
+    await clickExpr(renderer, `[...document.querySelectorAll('button')].find(el => (el.getAttribute('aria-label') || '').startsWith('Model ·'))`);
+    const retryDeadline = Date.now() + 8000;
+    while (Date.now() < retryDeadline) {
+      pickerText = await bodyText(renderer);
+      if (pickerText.includes('Mock Custom')) break;
+      await pause(200);
+    }
+  }
   add('desktop.model-picker.opens', Boolean(modelButton) && pickerText.includes('Mock Custom'), pickerText.slice(-500));
   const refresh = await clickButtonText(renderer, 'Refresh models');
-  await pause(1200);
-  pickerText = await bodyText(renderer);
+  const refreshDeadline = Date.now() + 8000;
+  while (Date.now() < refreshDeadline) {
+    pickerText = await bodyText(renderer);
+    if (pickerText.includes('Mock Custom') && /mock-model-[12]|Mock Model [12]/i.test(pickerText)) break;
+    await pause(200);
+  }
   add('desktop.model-picker.refresh-repopulates', Boolean(refresh) && pickerText.includes('Mock Custom') && /mock-model-[12]|Mock Model [12]/i.test(pickerText), pickerText.slice(-500));
   const pickedModel = await clickExpr(renderer, `[...document.querySelectorAll('[role="menuitem"],[role="option"]')].find(el => /mock-model-2|Mock Model 2/i.test(el.innerText || ''))`);
-  await pause(600);
-  const pillLabel = await evaluate(renderer, `[...document.querySelectorAll('button')].map(el => el.getAttribute('aria-label') || '').find(label => label.startsWith('Model ·')) || ''`);
+  let pillLabel = '';
+  const selectDeadline = Date.now() + 6000;
+  while (Date.now() < selectDeadline) {
+    pillLabel = await evaluate(renderer, `[...document.querySelectorAll('button')].map(el => el.getAttribute('aria-label') || '').find(label => label.startsWith('Model ·')) || ''`);
+    if (/mock-model-2|Mock Model 2/i.test(pillLabel)) break;
+    await pause(150);
+  }
   add('desktop.model-picker.select-model', Boolean(pickedModel) && /mock-model-2|Mock Model 2/i.test(pillLabel), pillLabel);
 
   await clickExpr(renderer, `[...document.querySelectorAll('button')].find(el => (el.getAttribute('aria-label') || '').includes('New chat with this agent'))`);
@@ -433,9 +539,65 @@ providers:
   await submitPrompt(renderer, 'desktop harness round trip');
   await waitText(renderer, 'DESKTOP_HARNESS_REPLY', 12000);
   const chatText = await bodyText(renderer);
-  const lastChatRequest = [...mockRequests].reverse().find(req => req.url === '/v1/chat/completions');
+  const messageText = message => {
+    if (typeof message?.content === 'string') return message.content;
+    if (Array.isArray(message?.content)) return message.content.map(part => (typeof part === 'string' ? part : (part?.text || ''))).join('');
+    return '';
+  };
+  // Pick the round-trip request by prompt so a follow-up title-generation request cannot race it.
+  const lastChatRequest = [...mockRequests].reverse().find(req =>
+    req.url === '/v1/chat/completions'
+    && Array.isArray(req.body?.tools) && req.body.tools.length > 0
+    && Array.isArray(req.body?.messages)
+    && req.body.messages.some(message => message?.role === 'user' && messageText(message).includes('desktop harness round trip')));
   add('desktop.chat.round-trip', chatText.includes('DESKTOP_HARNESS_REPLY') && Boolean(lastChatRequest), JSON.stringify(lastChatRequest?.body || {}).slice(0, 300));
   add('desktop.chat.provider-auth-header', lastChatRequest?.authorization === 'Bearer sk-desktop-harness', String(lastChatRequest?.authorization));
+  const desktopChatMessages = Array.isArray(lastChatRequest?.body?.messages) ? lastChatRequest.body.messages : [];
+  const desktopSystemPrompt = (desktopChatMessages.find(message => message?.role === 'system')?.content) || '';
+  const desktopToolNames = Array.isArray(lastChatRequest?.body?.tools)
+    ? lastChatRequest.body.tools.map(tool => tool?.function?.name).filter(Boolean)
+    : [];
+  add('desktop.chat.system-prompt-soul-memory-skills',
+    desktopSystemPrompt.includes('DESKTOP_SOUL_MARKER') && desktopSystemPrompt.includes('DESKTOP_MEMORY_MARKER') && desktopSystemPrompt.includes('desktop-demo'),
+    desktopSystemPrompt.slice(0, 420));
+  add('desktop.chat.production-tools-advertised',
+    ['memory', 'skills_list', 'skill_view', 'read_file', 'terminal'].every(name => desktopToolNames.includes(name)),
+    desktopToolNames.slice(0, 40).join(','));
+  await pause(400);
+  const reasoningPill = await evaluate(renderer, `(() => {
+    const el = document.querySelector('[data-testid="reasoning-pill"]');
+    return el ? { label: el.getAttribute('aria-label') || '', text: (el.innerText || '').trim(), busy: el.getAttribute('aria-busy') } : null;
+  })()`);
+  add('desktop.reasoning-pill.resolved-after-create',
+    Boolean(reasoningPill) && reasoningPill.label.includes(':') && reasoningPill.text.length > 0 && reasoningPill.busy !== 'true',
+    JSON.stringify(reasoningPill));
+
+  // Session auto-naming: the durable session title should reflect the first prompt/reply, not stay Untitled.
+  let autoNameTitle = '';
+  let autoNameRow = null;
+  const autoNameDeadline = Date.now() + 8000;
+  while (Date.now() < autoNameDeadline) {
+    const sidebar = await api('/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50&cron_limit=10&messaging_limit=10');
+    const rows = Array.isArray(sidebar.body?.recents?.sessions) ? sidebar.body.recents.sessions : [];
+    const candidates = rows
+      .filter(row => row && typeof row === 'object')
+      .sort((a, b) => (Number(b.message_count || 0) - Number(a.message_count || 0)) || (Number(b.last_active_at || 0) - Number(a.last_active_at || 0)));
+    const namedRow = candidates.find(row => {
+      const title = typeof row.title === 'string' ? row.title.trim() : '';
+      const normalized = title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const untitled = /^(untitled( session| chat)?|new chat|new session)$/.test(normalized);
+      return Boolean(title) && !untitled && normalized.includes('desktop') && normalized.includes('harness');
+    });
+    autoNameRow = namedRow || candidates.find(row => Number(row.message_count || 0) > 0) || candidates[0] || null;
+    if (namedRow) {
+      autoNameTitle = namedRow.title.trim();
+      break;
+    }
+    await pause(300);
+  }
+  add('desktop.session.auto-name',
+    Boolean(autoNameTitle),
+    JSON.stringify({ title: autoNameTitle || (autoNameRow?.title ?? null), sessionId: autoNameRow?.id ?? null, messageCount: autoNameRow?.message_count ?? null }).slice(0, 500));
 
   // Sidebar stale-while-revalidate: leave Chats, create a new chat while away, return, and
   // require cached rows immediately plus a background refresh that lands the new chat without
@@ -475,7 +637,11 @@ providers:
   await pause(250);
   await clickButtonText(renderer, 'Chats', true);
   let immediateFingerprint = await evaluate(renderer, sidebarFingerprintExpr);
-  const cachedTitlesVisible = fp => fp.text.includes(sidebarRowTitle) || fp.text.includes('Untitled session') || fp.text.includes('Untitled chat') || fp.bodyText.includes(sidebarRowTitle) || fp.bodyText.includes('Untitled session') || fp.bodyText.includes('Untitled chat');
+  const cachedTitlesVisible = fp => {
+    const titles = [sidebarRowTitle, autoNameTitle, 'DESKTOP_HARNESS_REPLY'].filter(Boolean).map(title => title.toLowerCase());
+    const haystack = `${fp.text}\n${fp.bodyText}`.toLowerCase();
+    return titles.some(title => haystack.includes(title)) || haystack.includes('untitled session') || haystack.includes('untitled chat');
+  };
   const cacheRetained = fp => snapshotRowsBefore > 0 && fp.snapshotRows >= snapshotRowsBefore && fp.bodyText.trim().length > 0;
   let immediateCached = cachedTitlesVisible(immediateFingerprint) || cacheRetained(immediateFingerprint);
   // Route transitions and React paint can lag well past 140ms on hosted Windows

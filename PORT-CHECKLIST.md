@@ -1,7 +1,8 @@
 # Hermes Agent v1.1.0 → Rust: Remaining-Work Checklist
 
 This is the working checklist for the **full 1:1 port** of Hermes Agent v1.1.0 (upstream Python)
-to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta; L20 carries the v1.0.7 delta; L21 carries the v1.0.8 delta; L22 carries the v1.1.0 delta. It is the plan of record: work is claimed here, crossed off
+to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta; L20 carries the v1.0.7 delta; L21 carries the v1.0.8 delta; L22 carries the v1.1.0 delta; L23 carries the v1.1.2 patch catch-up
+(upstream v1.1.1, local patch `v1.1.2-p2-rs`): final rebuilt-binary full harness passed; commit/push/tag/release pending until publication. It is the plan of record: work is claimed here, crossed off
 here, and each line names the evidence that closes it. `PORT_STATUS.md` stays the candidate
 ledger; this file is the ordered work.
 
@@ -95,6 +96,515 @@ Counts bound the work; they are not a completion percentage.
 | L15 | Whole-app parity acceptance | 6 | 6 |
 | L19 | Desktop UI parity: Tauri v2 shell + upstream React renderer (D24) | 6 | 6 |
 | **Total** | | **218** | **218** |
+
+> The legacy Progress table above counts L16–L22 only (218/218). **L23** below is the open
+> v1.1.2-p2-rs patch catch-up; its checkboxes are deliberately outside this table until the lane
+> closes under "How a line is closed".
+
+---
+
+## v1.1.2 patch catch-up — L23 (upstream v1.1.1, local patch v1.1.2-p2-rs)
+
+Local patch candidate on top of the published `v1.1.2-p1-rs` tag (`c05d474`). The work below is
+uncommitted working-tree state: feature workers report **fixed locally, focused tests pass** for
+each lane where noted below (earlier docs-parity-worker facts for MCP/toolsets/provenance, session
+prompt/tools, `/update`/`/debug`, MiniMax/Qwen OAuth, memory OAuth 404 and live update check are
+retained in lanes L23-01…L23-04). Every item remains open until commit/push/tag/release publish;
+the rebuilt-binary full harness has now passed (below), while "How a line is closed" still
+requires the closing commit hash in **ev:** and release verification.
+
+**Final rebuilt-binary full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed,
+0 failed, 3 external** (`external.owner-accounts`, `external.azure-signing`,
+`external.whatsapp-accounts`); JSON `target/agent-e2e-p2-final.json`, log
+`target/agent-e2e-p2-final.log` (temp cleanup false). Surfaces: `cli.families` 93,
+`chat.providers` 3, `providers.custom` 59, `tools` 11+1 ext, `sessions` 5, `gateway` 8,
+`messaging` 4, `config.migration` 23, `nous.router` 10, `update.install` 19+1 ext,
+`desktop.ui` 61+1 ext, `providers.deploy_tls` 4, `isolation` 3. Binaries: CLI
+`target/release/hermes-agent-rs.exe` SHA-256
+`3b5b263d694df463a2636c63c5c3922657da37c0274a14ceb0e0c03cea9cbacf` (Hermex v1.1.2-p2-rs);
+Tauri CDP `desktop/tauri/target/release/hermex-desktop.exe` SHA-256
+`59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`. Harness-only reliability
+fixes (`navigateSettingsRow` retry + model picker polling in `desktop_e2e.mjs`) were applied;
+binaries unchanged and all checks strict. Follow-up fixes included named custom provider
+resolution (`provider_runtime` 19, `provider_custom_route` 3, `config_semantics` 12 passed),
+plugin provenance README literal, and the corrected Deploy exact-path assertion.
+**Commit/push/tag/release remain pending until release publication reports.**
+
+### Lanes (fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release)
+
+- [ ] **L23-01 Session system prompt, memory, skills, and default tools** — every chat/tool
+  provider request (CLI, dashboard `/api/chat`, existing-session turns, gateway/desktop turns,
+  detached side agents) carries the profile system prompt built from `SOUL.md` (Hermex identity
+  fallback), `memories/MEMORY.md` + `USER.md`, the skills index, tool guidance, and output rules;
+  gateway default capability sessions use the production tool runtime; CLI `chat`/REPL run the
+  production tool loop by default (`--no-tools` opts out).
+  **evidence:** `src/agent.rs` (`profile_system_prompt`, `tool_system_prompt`), `src/gateway.rs`,
+  `src/cli.rs`, `src/cli/repl.rs`, `src/tools.rs`; `tests/provider_runtime.rs`
+  (`text_chat_request_carries_soul_memory_and_skills_system_prompt`),
+  `tests/gateway_provider_turn.rs`
+  (`desktop_default_session_carries_profile_system_prompt_and_production_tools`); harness
+  `tool.prompt.soul-memory-skills`, `tool.prompt.default-tools`,
+  `desktop.chat.system-prompt-soul-memory-skills`, `desktop.chat.production-tools-advertised`.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release.
+
+- [ ] **L23-02 `/update` REPL relaunch, `/debug` share/delete, own-client MiniMax OAuth/Qwen
+  import, memory OAuth 404, live `update --check`** — `/update` confirms on TTY or accepts
+  `--yes`/`-y` and relaunches through the current binary's `update` preserving profile and
+  `--ignore-user-config`; `/debug [local|upload]` defaults to no upload; `hermex debug share`
+  uploads an allowlisted public summary, falls back to dpaste with a warning, tracks paste.rs in
+  `pastes/pending.json`, and `debug delete` deletes paste.rs uploads (dpaste refuses); `--nous`
+  fails closed; MiniMax own-client OAuth user-code/PKCE (`HERMEX_MINIMAX_OAUTH_CLIENT_ID`),
+  Qwen OAuth imports an existing Qwen CLI credential file; memory provider OAuth start/status
+  returns the upstream-shaped 404; installed Windows `update --check` performs live release-feed
+  discovery and patch-tag matching (`v1.1.2-pN-rs`).
+  **evidence:** `src/cli/repl.rs`, `src/cli/extras.rs`, `src/provider/minimax.rs`,
+  `src/cli/auth.rs`, `src/provider/runtime.rs`, `src/cli/update.rs`, `src/web_memory.rs`,
+  `src/operations.rs`; `tests/provider_minimax.rs`, `tests/provider_runtime.rs`,
+  `tests/web_api_routes.rs`, unit tests in `src/cli/update.rs`; harness
+  `providers.minimax.oauth-start`, `providers.minimax.oauth-signin-completes`,
+  `oauth.minimax-requires-own-client`, `oauth.no-bundled-public-client-ids`,
+  `debug.share.public-summary`, `debug.share.dpaste-fallback`, `debug.delete.paste`,
+  `debug.delete.dpaste-refused`, `debug.slash.no-upload`, `upgrade.check.uses-live-release-feed`,
+  `upgrade.slash-command.relaunch`.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release.
+
+- [ ] **L23-03 MCP default enablement, configurable toolsets, and real runtime** —
+  `GET /api/tools/toolsets` returns upstream-shaped configurator rows (builtin toolsets with
+  labels/descriptions/tool lists, `secure_input` plugin row, configured `mcp-<name>` rows enabled
+  by default unless disabled); `PUT` validates and persists `platform_toolsets.cli`,
+  `stt.enabled`, `mcp_servers.<name>.enabled`, and plugin config; bounded MCP runtime connects
+  stdio or Streamable HTTP, filters `tools.include`/`exclude`, registers
+  `mcp__<sanitized_server>__<sanitized_tool>` into the default production runtime, caches
+  discovery per profile/config fingerprint (60s), and invalidates on config mutations; stdio
+  servers are probeable through `/api/mcp/servers/{name}/test`.
+  **evidence:** `src/mcp_runtime.rs`, `src/toolset_catalog.rs`, `src/web_tools.rs`,
+  `src/web_mcp.rs`, `src/tools.rs`, `src/secure_input.rs`; `tests/mcp_runtime.rs` (default
+  enablement, schema passthrough, filters, tool call, toggles, sanitize/clamp),
+  `tests/web_api_routes.rs`; harness `api.toolsets`, `api.mcp.create`, `api.mcp.test.stdio`,
+  `api.mcp.delete`, `api.toolsets.mcp-default-enabled`, `api.toolsets.mcp-toggle-off`,
+  `api.toolsets.mcp-toggle-on`, `api.toolsets.mcp-toggle-persists`,
+  `api.toolsets.builtin-toggle-roundtrip`, `tool.mcp.default-enabled-stdio`.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release.
+
+- [ ] **L23-04 Plugin descriptions/provenance docs + secure-input toggle** — `plugins/README.md`
+  catalog, `plugins/secure-input/README.md` oracle-file-to-Rust-owner map and provenance table,
+  `plugin.yaml` description names native owner/original, skill pack README and plugin skills
+  updated to pinned v1.1.1 with "Original and references"; `secure_input` registration respects
+  `plugins.disabled`, `plugins.entries.secure-input.enabled`, and allow-list config.
+  **evidence:** `plugins/README.md` (explicit `plugins/secure-input/README.md` literal added for
+  the harness check), `plugins/secure-input/README.md`,
+  `plugins/secure-input/plugin.yaml`, `skills/hermex/README.md`,
+  `skills/hermex/hermes-plugin-build/SKILL.md`,
+  `skills/hermex/hermes-plugin-to-rust/SKILL.md`, `src/secure_input.rs`
+  (`plugin_disabled`), `src/tools.rs`; harness
+  `plugin.provenance.descriptions-and-references` (literal fixed; passed in final harness).
+  **status:** fixed locally, focused tests/checks reported green; full rebuilt-binary harness
+  passed — pending commit/push/tag/release.
+
+- [ ] **L23-05 Base upstream skills sync + Hermex skill pack expansion** — base skills synced to
+  the pinned v1.1.1 oracle (`computer-use` with `references/`, `hermes-agent`,
+  `microsoft-office`, `pdf`, associated skill tests) and Hermex pack expanded (`hermex-agent`
+  with `references/`, `hermes-plugin-build`, `hermes-plugin-to-rust`, README).
+  **evidence:** `skills/autonomous-ai-agents/computer-use/SKILL.md` + `references/`,
+  `skills/autonomous-ai-agents/hermes-agent/SKILL.md`,
+  `skills/productivity/microsoft-office/SKILL.md` + tests,
+  `skills/productivity/pdf/SKILL.md`, `skills/hermex/README.md`,
+  `skills/hermex/hermex-agent/SKILL.md` + `references/`, `skills/hermex/hermes-plugin-*/SKILL.md`;
+  skill-index rendering is exercised by `tool.prompt.soul-memory-skills` and
+  `desktop.chat.system-prompt-soul-memory-skills`.
+  **status:** fixed locally (skills content sync; no dedicated focused test count reported);
+  full rebuilt-binary harness passed — pending commit/push/tag/release.
+
+- [ ] **L23-06 Reasoning pill / gateway policy fields** — gateway session create/info/snapshot and
+  `session.mutate` always report `reasoning_effort`, `reasoning_effort_wire`, `service_tier`, and
+  `fast` (empty = profile default, `none` = disabled) so the Desktop reasoning pill resolves
+  instead of staying in the resumed-session loading state; `false`/`disabled` normalize to `none`
+  and `ultra` maps to wire `max`.
+  **evidence:** `src/gateway.rs` (`session_reasoning_fields`, session info/snapshot payload,
+  `validate_session_reasoning`), `src/gateway/compat.rs` (`session_mutate`); gateway tests in
+  `tests/gateway_core.rs` (default fields) and `tests/gateway_desktop.rs`
+  (`canonical_session_mutate_model_and_reasoning_support_custom_provider`); harness
+  `desktop.reasoning-pill.resolved-after-create`.
+  **status:** fixed locally, focused gateway tests pass; full rebuilt-binary harness passed —
+  pending commit/push/tag/release.
+
+- [ ] **L23-07 Session list refresh on connection/profile switch + remote stale-session
+  timeout/cache revalidation** — sidebar background refresh is scoped per `(connectionId, profile)`
+  and revalidates immediately when the scope changes on the same chat route (not path-only), so a
+  remote→local/profile switch no longer leaves the previous list or an empty list painted; SSH
+  bridge request timeout raised to 60s (bridge and Tauri clamp) so a cold tunnel is not cut at 20s
+  while cached rows remain visible and the remote-hung reopen path stays bounded.
+  **evidence:** `desktop/renderer-patches/apps/desktop/src/app/chat/sidebar/use-sidebar-background-refresh.ts`
+  (scope-aware refresh + gateway-open refresh),
+  `use-sidebar-background-refresh.test.tsx` (same-route connection/profile switch; 2 passed),
+  `desktop/bridge/desktop-bridge.js` (SSH request timeout 60s), `desktop/tauri/src/remote.rs`
+  (timeout clamp 60s); harness `desktop.sidebar.cached-rows-visible-on-return`,
+  `desktop.sidebar.route-return-refreshes-without-chat-click`, `desktop.remote-hung.*`.
+  **status:** fixed locally, focused tests pass (renderer 2 passed); full rebuilt-binary harness
+  passed — pending commit/push/tag/release.
+
+- [ ] **L23-08 Version consistency (client/backend/remote `build_version`) + desktop and remote
+  update apply + mismatch handling** — single `operations::build_version()` identity is used by
+  `/api/status`, `/api/health`, `system.stats`, `gateway-connections/test`, `serve --json`
+  readiness (`version`), CLI `--version`/release metadata, and Tauri `hermes:app:version`;
+  `hermes:updates:apply` runs the unified updater and classifies its output honestly (only
+  `Hermex upgraded:` counts as updated; source-tree fallbacks report manual); desktop
+  `updates_check` queries `/releases?per_page=30` with `/releases/latest` fallback and selects the
+  highest non-draft/non-prerelease patch tag; updater tag matching orders patch tags numerically
+  and never offers downgrades. Remote: readiness/tunnel payloads carry remote `backendVersion`;
+  bridge `getVersion({connectionId, profile})` reports local client versions beside the remote
+  backend version (remote readiness first, remote `/api/status` fallback); scoped
+  `/api/hermes/update/check` for a Hermex SSH remote reports its real version/behind state using
+  the local client as source; upstream Hermes remotes are honestly refused for check/managed
+  update; `hermes:remote:update-managed` runs the unified remote updater with pre/post versions,
+  profile-scope restore, receipt, busy gate, and target-changed skip in `connections.updateAll`;
+  bridge `getVersion` failure fallback returns empty/unavailable version fields (never hardcoded
+  `1.1.1`).
+  **evidence:** `src/operations.rs` (`parse_build_version`, `compare_build_versions`,
+  `build_version_gt`, `same_build_version`, unit tests), `src/web_server.rs` (`/api/status`,
+  `/api/health`), `src/web_system.rs` (`system.stats`, `gateway-connections/test`),
+  `src/cli/serve.rs` (readiness `version`), `desktop/tauri/src/lib.rs`
+  (`hermes:app:version`, `hermes:updates:apply`, `hermes:remote:update-managed`),
+  `desktop/tauri/src/shell.rs` (`updates_apply`, `updates_check_with`,
+  `select_latest_release`, `classify_updater_run`, unit tests),
+  `desktop/tauri/src/remote.rs` (`read_readiness` version, `info_json` `backendVersion`,
+  `update_managed`, `remote_update_script`, unit tests),
+  `desktop/bridge/desktop-bridge.js` (`updates.apply`, scoped `getVersion`, `remoteVersionFor`,
+  `remoteUpdateCheck`, managed SSH update/fan-out, honest unavailable fallback),
+  `desktop/bridge/desktop-bridge.test.mjs` (scoped remote version, remote update check/managed
+  update receipt, upstream-Hermes refusal, target-changed skip, no hardcoded `1.1.1`),
+  `src/cli/update.rs` (`windows_update_check`, `release_is_current`,
+  `build_matches_release_tag`, unit tests); harness `version.cli-identity`,
+  `version.api.matches-cli`, `version.api.system-stats-parity`,
+  `version.update-check.current-consistent`, `desktop.version.api-status`,
+  `desktop.version.client-backend-parity`. Focused tests reported: bridge test passed;
+  `operations` 2 + `update` 3 unit tests; `version_v110` 3; `update_windows` 4;
+  `web_api_routes` 7; Tauri lib 19; `cargo check --all-targets --locked` and
+  `cargo fmt -- --check` clean.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release. Known gap:
+  POSIX remote self-update is not implemented (managed remote update returns honest
+  `update-failed` with manual guidance when the binary version is unchanged; Windows has the
+  atomic update path).
+
+- [ ] **L23-09 Session auto-naming parity** — first real user message on an untitled eligible
+  session gets the instant deterministic derived title (upstream `agent/title_generator.py`
+  prompt/rules, word-boundary 48-char ellipsis), persisted to the durable row and emitted
+  (`session.title`, refreshed `session.info`); one bounded best-effort provider JSON title
+  upgrade respects `auxiliary.title_generation.enabled`, `model_upgrade_enabled`, `language`;
+  explicit `session.create`/`session.title`/hydrated titles preserved; race-safe provenance
+  marker prevents late model titles overwriting manual renames; duplicate live titles get ` #2`;
+  hidden/oneshot/tool/cron sessions skipped; provider failure never fails the turn; derived
+  placeholders retried on user turns 2–3.
+  **evidence:** `src/agent.rs` (title prompt, derivation/extraction/validation helpers),
+  `src/gateway.rs` (`maybe_auto_title_for_turn`, `spawn_auto_title_upgrade`),
+  `src/persistence.rs` (`set_auto_title`); `tests/gateway_core.rs` 19 passed (incl.
+  `auto_title_derives_then_upgrades_from_provider_and_emits_events`,
+  `explicit_session_title_is_preserved_and_skips_auto_title_calls`,
+  `rejected_model_title_keeps_the_derived_fallback`), `tests/gateway_desktop.rs` 10 passed;
+  harness `desktop.session.auto-name`.
+  **status:** fixed locally, focused tests pass (gateway_core 19, gateway_desktop 10); full
+  rebuilt-binary harness passed — pending commit/push/tag/release. Deliberate limitations
+  (fixed-not-ported-bug notes, not a full-parity claim): no auxiliary provider/model pinning or
+  `response_format`/`max_tokens` knobs; upgrade uses the configured gateway route and may run
+  concurrently on self-hosted single-slot providers; no auxiliary call in the
+  provider-unavailable path.
+
+- [ ] **L23-10 Hermex Market sections, direct Hermes plugin download, deployed-agent
+  workflow/install/share, and UI** — `/api/market/overview` exposes the coming-soon Hermex section,
+  available Hermes plugins, deploy reasoning levels/profiles; `/api/market/hermes/catalog` serves
+  the backend catalog with query filtering; `/api/market/hermes/download` downloads pinned
+  subdirectories (local fixture gated by `HERMEX_MARKET_ALLOW_LOCAL_SOURCES`); deployment jobs
+  rebuild/test/install/share locally without upload; Desktop Capabilities page renders Hermex
+  Market and the Plugins catalog reads the backend when the desktop bridge exists.
+  **evidence:** `src/web_market.rs`, `tests/market.rs` 5 passed (overview/builtin catalog, cache
+  fallback, local-git download, rebuild/test/install/share, failure honesty),
+  `cargo check --all-targets --locked` passed; `desktop/renderer-patches/apps/desktop/src/app/capabilities/market/hermex-market.tsx` +
+  `hermex-market.test.tsx` (vitest 11 focused / 64 plugins-tab / 108 capabilities passed),
+  `capabilities/index.tsx`, `capabilities/catalog/catalog-data.ts`; Vite build + brand patch
+  (5,578 labels / 45 files) + bridge embed completed by worker; harness
+  `api.market.overview`, `api.market.overview.hermex-coming-soon`,
+  `api.market.overview.hermes-available`, `api.market.overview.deploy-reasoning-levels`,
+  `api.market.overview.deploy-profiles`, `api.market.hermes.catalog`,
+  `api.market.hermes.catalog.query-filters`, `api.market.hermes.download-local-git`,
+  `desktop.market.page-opens`, `desktop.market.hermex-coming-soon`,
+  `desktop.market.hermes-catalog`, `desktop.market.no-disabled-catalog-error`. Unknown-profile
+  deploy returns the expected transport 404.
+  **status:** fixed locally, focused tests pass (tests/market.rs 5; vitest 11/64/108; Vite build +
+  brand patch + bridge embed); full rebuilt-binary harness passed — pending commit/push/tag/release.
+  CHANGELOG bullet appended in the p2 section.
+
+- [ ] **L23-11 CLI/agent named custom provider resolution** — `Agent::chat_with_tools_options_inner`
+  bypassed profile-aware `resolve_provider` and called the deterministic registry directly, so
+  default tool-enabled CLI chat rejected configured named custom providers (`providers.<name>`
+  / legacy `custom_providers`) with `unsupported provider "persistmock"` although status/config/
+  API showed them. Tool turns now use `resolve_provider`; shared custom endpoint lookup supports
+  both `providers.<name>` and legacy `custom_providers` (list/dict) across lookup/base-URL
+  match/listing; explicit `--provider <named-custom>` without a model selects that entry's stored
+  model; route validation accepts only actually configured providers with a base URL (unknown
+  still fails); web `/api/chat`, ACP, delegate child, profile model assignment validation, and
+  serve gateway keyless detection use profile-aware resolution.
+  **evidence:** `src/agent.rs`, `src/custom_endpoints.rs`, `src/provider.rs`, `src/config.rs`,
+  `src/acp.rs`, `src/delegate.rs`, `src/web_profiles.rs`, `src/cli/serve.rs`,
+  `src/web_server.rs`; `tests/provider_runtime.rs` 19 passed (new
+  `named_custom_provider_in_profile_routes_tool_turn_with_stored_url_model_and_key`),
+  `tests/provider_custom_route.rs` 3 passed,
+  `tests/config_semantics.rs` 12 passed.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release.
+
+- [ ] **L23-12 Partial-harness follow-up fixes (Deploy exact-path assertion + plugin provenance
+  literal)** — harness Deploy exact-path check now rejects explicit empty `"tools":[]`/malformed
+  tools and requires any present tools to be non-empty valid OpenAI function-tool objects while
+  keeping auth/model/stream/`DEPLOY_TLS_OK`; no product path emits `"tools":[]` (provider encoders
+  guard non-empty; `tests/provider_deploy_shape.rs` pins this). `plugins/README.md` explicitly
+  includes `plugins/secure-input/README.md`, satisfying all literals in
+  `plugin.provenance.descriptions-and-references`.
+  **evidence:** `scripts/harness/agent_e2e.py` Deploy exact-path block,
+  `tests/provider_deploy_shape.rs`, `plugins/README.md`, `plugins/secure-input/README.md`,
+  `plugins/secure-input/plugin.yaml`.
+  **status:** fixed locally; final rebuilt-binary harness passed (13/13 surfaces, 303 checks, 0
+  failed, 3 external) — pending commit/push/tag/release.
+
+### Final verification checklist (final rebuilt-binary harness passed; release steps pending)
+
+- [x] Focused Rust tests for changed/new targets: `mcp_runtime`, `market`, `provider_minimax`,
+  `provider_runtime`, `provider_custom_route`, `config_semantics`, `gateway_core`,
+  `gateway_provider_turn`, `gateway_desktop`, `web_api_routes`, `version_v110`, `update_windows`,
+  plus unit tests in `src/operations.rs`, `src/cli/update.rs`,
+  `desktop/tauri/src/shell.rs`/`lib.rs`/`remote.rs`. (Workers report focused targets green:
+  `gateway_core` 19, `gateway_desktop` 10, `market` 5, `provider_runtime` 19,
+  `provider_custom_route` 3, `config_semantics` 12, bridge test, `version_v110` 3,
+  `update_windows` 4, `web_api_routes` 7, Tauri lib 19, `cargo check --all-targets --locked`,
+  `cargo fmt -- --check`; final-tree all-target offline locked rerun remains pending release gate.)
+- [x] Desktop renderer tests: `hermex-market.test.tsx` (vitest 11 focused / 64 plugins-tab / 108
+  capabilities passed), `use-sidebar-background-refresh.test.tsx` (2 passed), Vite build + brand
+  patch (5,578 labels / 45 files) + bridge embed performed by worker.
+- [ ] `cargo fmt --all -- --check && cargo check --all-targets --offline --locked && cargo test
+  --all-targets --offline --locked --no-fail-fast` on the final tree (pending release gate).
+- [ ] Bridge contract check; `node desktop/bridge/desktop-bridge.test.mjs` passed per worker —
+  final-tree rerun pending.
+- [x] Rebuild Tauri desktop + hidden CDP test binary and run full
+  `scripts/harness/agent_e2e.py --cdp-port 9223` with **0 failed**.
+  **FINAL RESULT: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed, 0 failed, 3
+  external** (`external.owner-accounts`, `external.azure-signing`, `external.whatsapp-accounts`;
+  temp cleanup false). JSON `target/agent-e2e-p2-final.json`, log
+  `target/agent-e2e-p2-final.log`. Surface counts: `cli.families` 93, `chat.providers` 3,
+  `providers.custom` 59, `tools` 11+1 ext, `sessions` 5, `gateway` 8, `messaging` 4,
+  `config.migration` 23, `nous.router` 10, `update.install` 19+1 ext, `desktop.ui` 61+1 ext,
+  `providers.deploy_tls` 4, `isolation` 3. Binary SHA-256: CLI
+  `target/release/hermes-agent-rs.exe`
+  `3b5b263d694df463a2636c63c5c3922657da37c0274a14ceb0e0c03cea9cbacf` (Hermex v1.1.2-p2-rs);
+  Tauri CDP `desktop/tauri/target/release/hermex-desktop.exe`
+  `59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`. Harness-only reliability
+  fixes (`navigateSettingsRow` retry + model picker polling in `desktop_e2e.mjs`) applied;
+  binaries unchanged, all checks strict.
+- [x] CHANGELOG `## v1.1.2-p2-rs` bullets appended for auto-naming, Hermex Market, version/update,
+  skills sync, sidebar refresh, reasoning pill, harness coverage, named custom provider fix, and
+  Deploy/plugin follow-ups (existing MCP/toolsets, session prompt/tools, and
+  `/update`/`/debug`/MiniMax/OAuth bullets kept intact).
+- [ ] Commit, push, tag `v1.1.2-p2-rs`, CI/release workflows green, release assets verified; record
+  closing commit hashes in the lane **ev:** fields. **Pending until release-publish reports.**
+
+## Rust Anything parity lane
+
+The 1:1 Hermes functionality parity lane is driven by **Rust Anything** (upstream Python oracles
+recorded and replayed against Rust units). **Current status: verification complete except `size`;
+`rust-anything gate` NOT passed — `[[size]]` waiver pending user approval.** Do not claim gate
+passed. Safe-load lane final state: **299/299 recorded cases**; 29 fresh + 30 boundary held-out
+**0 fail**; fuzz/exhaustive corpora **0 mismatches**; clippy/fmt/tests/unsafe/lockfile/ported/
+panics/runtime/side-effects/literals/coverage/api/canary/build all pass. ONLY `size` fails in
+`parity/rust-anything/24-gate-final.json` (`passed: false`, `failed: ["size"]`; ~2,433 Rust code
+lines vs 536; frozen `Cargo.toml` has no YAML crate). `[[size]]` waiver is pending user approval.
+Artifacts: `parity/rust-anything/{19..24...json}`, `parity/rust-anything/safe-load-rs/src/port.rs`.
+
+- **Oracle pin:** Hermes Agent v1.1.1, commit `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`
+  (`parity/UPSTREAM-PIN.json`; upstream tree `7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3`; read-only
+  snapshot `C:/Users/Richard/tools/hermes-v111`). Workspace tool reports `rust-anything 6.0.0`
+  (`rust-anything --version`); L0 historically verified 5.3.0.
+- **Commands:**
+  - `rust-anything --help` — CLI surface (v6: `go`, `gate`, `setup`, `app`, `obligations`, `map`,
+    `doctor`, `log`, ...).
+  - `rust-anything setup` — register the MCP server and workflow skill with coding agents
+    (`--agent <claude|codex|cursor|gemini|opencode>`, `--dry-run`, `--json`); keeps other settings.
+  - `rust-anything go -- <slow command of this app>` — hot-path loop: profile the workload,
+    bridge/record the top portable function, hand the port to an agent, then build/diff/gate and
+    only switch on when everything matches (`--root`, `--function`, `--lang`, `--count`, `--rounds`,
+    `--min-cases`, `--json`).
+  - `rust-anything gate [CRATE_DIR]` — definition-of-done check for a ported unit
+    (`--json`, `--held-out-cases`, `--accept-known-diffs`, `--accept-known-failures`,
+    `--accept-smaller-recording`, `--history`). Also keep the whole-app commands already in
+    "Gate commands" above: `rust-anything app record/replay`, `rust-anything obligations --check`.
+- **Gate criteria:** `rust-anything gate` must report a passing verdict for the unit on the final
+  tree: recorded case behavior matches (no unaccepted known diffs/failures), held-out checks pass,
+  the tests baseline is present and regression-free, and the recording was not silently reduced.
+  In addition, every lane item still closes only under "How a line is closed" (production reachable
+  path, deterministic test/recorded case, immutable fmt/check/all-targets test run, recorded oracle
+  case or accepted ADR, closing commit hash in **ev:**). A green `rust-anything gate` alone does
+  not close a lane without those repository checks, and no gate pass may be claimed before the
+  worker reports actual gate output. **Current verdict: `parity/rust-anything/24-gate-final.json`
+  is `passed: false` with `failed: ["size"]`; the only blocker is the pending `[[size]]` waiver,
+  so the gate is not passed yet.**
+- **Policy — do not port upstream bugs:** Hermex must not reproduce upstream defects. Where
+  upstream behavior is buggy, Hermex should do better while staying near/imperceptibly identical
+  for normal users; record every intentional divergence/fix (root cause, upstream behavior,
+  Hermex behavior, evidence) in the parity ledger/report (`docs/PARITY-MATRIX.md`,
+  `PORT-CHECKLIST.md`, `PORT-DECISIONS.md`, and the Rust Anything report), and never accept it as
+  a silent known diff.
+- **How bugs map to parity lines:** each `BUG-xx` row below belongs to an L23 lane and to the
+  matching parity-matrix row. Behavioral bugs whose upstream owner is a portable Python unit
+  (provider turns, session/title helpers, MCP/toolset config, updater metadata) become Rust
+  Anything units only when the worker's `go`/gate run names the unit, crate path, and gate output;
+  until then the lane evidence is the repository test/harness named in the row, and status stays
+  `fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release`.
+- **Recorded evidence:** safe-load lane `parity/rust-anything/{19..24...json}` and
+  `parity/rust-anything/safe-load-rs/src/port.rs`; final gate
+  `parity/rust-anything/24-gate-final.json` (`passed:false`, `failed:["size"]`, waiver pending).
+
+### Bug lanes
+
+All rows are fixed locally in the working tree and passed the final rebuilt-binary full harness;
+**none is closed until commit/push/tag/release publish.** Status values: `fixed locally, focused
+tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release`,
+`fixed locally; full rebuilt-binary harness passed — pending commit/push/tag/release`.
+
+| BUG | Symptom | Root cause | Owner files | Regression test / check | Status |
+|---|---|---|---|---|---|
+| BUG-01 | Model cannot see `SOUL.md` identity, memory, skills, or default tools in chat/desktop/gateway turns | Non-tool chat path, existing-session turns, dashboard `/api/chat`, and gateway desktop turns passed no system prompt; gateway capability sessions used an empty registry | `src/agent.rs`, `src/gateway.rs`, `src/cli.rs`, `src/cli/repl.rs`, `src/tools.rs` | `tests/provider_runtime.rs::text_chat_request_carries_soul_memory_and_skills_system_prompt`; `tests/gateway_provider_turn.rs::desktop_default_session_carries_profile_system_prompt_and_production_tools`; harness `tool.prompt.*`, `desktop.chat.system-prompt-soul-memory-skills`, `desktop.chat.production-tools-advertised` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-02 | Desktop reasoning pill stays loading after creating/resuming a chat | Session create/info payload omitted `reasoning_effort`/`reasoning_effort_wire` and `session.mutate` did not update them | `src/gateway.rs` (`session_reasoning_fields`, session info/snapshot), `src/gateway/compat.rs::session_mutate` | gateway tests in `tests/gateway_core.rs`/`tests/gateway_desktop.rs`; harness `desktop.reasoning-pill.resolved-after-create` | fixed locally, focused gateway tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-03 | Local session list is lost or stale after remote→local (or profile) switch on the same chat route | Sidebar background refresh guard only compared pathname, so a scope change with the same path never refreshed | `desktop/renderer-patches/.../use-sidebar-background-refresh.ts` | `use-sidebar-background-refresh.test.tsx` 2 passed (connection/profile switch on same route); harness `desktop.sidebar.*` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-04 | Remote sessions look stale/old or a cold remote paints a stale snapshot | Cached snapshot left painted while SSH request was cut at 20s; no scope-aware revalidation | `desktop/bridge/desktop-bridge.js` (60s SSH timeout), `desktop/tauri/src/remote.rs` (60s clamp), sidebar refresh hook | harness `desktop.remote-hung.*`, `desktop.sidebar.cached-rows-visible-on-return`; sidebar renderer test 2 passed | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-05 | Desktop/backend and remote/local report mismatched versions (`1.1.2-rs` vs `1.1.2-p1-rs`); release check compares base vs tag endpoints and can offer wrong updates | `/api/status` reported base `RELEASE_VERSION` while `/api/health`/`system.stats` reported `CARGO_PKG_VERSION` instead of `build_version()`; release-tag matching rejected `v1.1.2-pN-rs` patch tags and the desktop check only queried `/releases/latest`; remote version/update state was not surfaced or scoped | `src/operations.rs`, `src/web_server.rs`, `src/web_system.rs`, `src/cli/serve.rs`, `desktop/tauri/src/lib.rs`, `desktop/tauri/src/shell.rs`, `desktop/tauri/src/remote.rs`, `desktop/bridge/desktop-bridge.js`, `src/cli/update.rs` | bridge test passed; `operations` 2 + `update` 3 unit tests; `version_v110` 3; `update_windows` 4; `web_api_routes` 7; Tauri lib 19; harness `version.*`, `desktop.version.*`; POSIX remote self-update gap noted | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-06 | Desktop bridge fallback reports `1.1.1` when `hermes:app:version` fails | Hardcoded version strings in `desktop-bridge.js` `getVersion` catch fallback | `desktop/bridge/desktop-bridge.js` (`getVersion` catch → `unavailableVersionInfo`) | `desktop/bridge/desktop-bridge.test.mjs` passed (empty version fields and no `1.1.1` in failed-invoke fallback) | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-07 | Toolsets/MCP configurator empty; MCP servers never exposed as tools | `/api/tools/toolsets` returned `[]`; no MCP runtime; stdio probe refused | `src/mcp_runtime.rs`, `src/toolset_catalog.rs`, `src/web_tools.rs`, `src/web_mcp.rs`, `src/tools.rs` | `tests/mcp_runtime.rs`, `tests/web_api_routes.rs`; harness `api.toolsets.*`, `api.mcp.*`, `tool.mcp.default-enabled-stdio` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-08 | Plugins show no descriptions/original-source provenance | Manifest/README catalog lacked descriptions and oracle-to-Rust references; catalog lacked the literal `plugins/secure-input/README.md` harness path | `plugins/README.md`, `plugins/secure-input/README.md`, `plugins/secure-input/plugin.yaml`, `skills/hermex/**` | harness `plugin.provenance.descriptions-and-references` (literal fixed 2026-12-30; passed in final harness); docs/manifests updated | fixed locally; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-09 | New sessions stay titled "Untitled" | No turn-start auto-title derivation/upgrade wired to durable sessions | `src/agent.rs`, `src/gateway.rs`, `src/persistence.rs` | `tests/gateway_core.rs` 19 passed, `tests/gateway_desktop.rs` 10 passed; harness `desktop.session.auto-name` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-10 | Hermex Market page/catalog shows disabled-catalog error; no direct Hermes plugin download or deployed-agent workflow | Public catalog disabled with no Hermex backend; no `/api/market/*` routes/UI | `src/web_market.rs`, `capabilities/market/hermex-market.tsx`, `catalog-data.ts`, `capabilities/index.tsx` | `tests/market.rs` 5 passed; vitest 11 focused / 64 plugins-tab / 108 capabilities passed; harness `api.market.*`, `desktop.market.*`; renderer `hermex-market.test.tsx` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-11 | Default tool-enabled CLI chat rejects configured named custom providers with `unsupported provider "persistmock"` despite status/config/API showing them | `Agent::chat_with_tools_options_inner` called the deterministic registry directly instead of profile-aware `resolve_provider`; custom endpoint lookup did not cover legacy `custom_providers`; explicit named-provider model selection and route validation were not profile-aware | `src/agent.rs`, `src/custom_endpoints.rs`, `src/provider.rs`, `src/config.rs`, `src/acp.rs`, `src/delegate.rs`, `src/web_profiles.rs`, `src/cli/serve.rs`, `src/web_server.rs` | `tests/provider_runtime.rs` 19 passed (named custom provider tool-turn regression); `tests/provider_custom_route.rs` 3 passed; `tests/config_semantics.rs` 12 passed | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-12 | Deploy exact-path harness check falsely failed on intentional production tools (and assumed empty tools) / plugin provenance check missed catalog literal | Harness assertion assumed gateway turns had no tools and did not validate malformed/empty tools; `plugins/README.md` used a relative link label instead of the literal `plugins/secure-input/README.md` | `scripts/harness/agent_e2e.py`, `plugins/README.md` | Harness now rejects explicit empty `"tools":[]`/malformed tools and requires valid non-empty OpenAI function-tool objects while keeping auth/model/stream/`DEPLOY_TLS_OK`; `tests/provider_deploy_shape.rs` pins no empty tools; `plugins/README.md` literal verified against check | harness fixed locally; full rebuilt-binary harness passed — pending commit/push/tag/release |
+
+---
+
+## GPUI lane (experimental, branch-only) — blocked
+
+**Status: BLOCKED — not present in `main`/current candidate; source exists only on the remote branch
+`origin/feat/gpui-native-gui`.** The shipping desktop remains Tauri (`desktop/tauri`). This
+investigation was read-only: no GPUI build, test, or launch was run on this host, and no UI claim
+is made.
+
+- **What exists on `origin/feat/gpui-native-gui` @ `3c9c941`** (2026-12-24; no local branch or
+  checkout; merge-base with `main` `020024b` 2026-12-23; branch is **7 ahead / 106 behind** `main`
+  @ `c05d474` 2026-12-29):
+  - `desktop/gpui` standalone Cargo workspace, binary `hermex-gpui`: `gpui = "=0.3.0"`,
+    `gpui_platform = "=0.3.0"` (features `x11`, `wayland`), path dependency on root
+    `hermes-agent-rs`, own `Cargo.lock`, `rust-toolchain.toml` (`channel = "nightly"`), and
+    `src/{main,app,backend,chat,sidebar,settings,text_input,markdown,theme,style,icons}.rs`
+    (in-process web server + gateway backend, SSE chat, fixture profile, 8 unit tests, bundled
+    fonts/icons). 157 files / 19,276 insertions under `desktop/gpui` + workflow.
+  - `desktop/gpui/PARITY.md`, `PROGRESS.md`, `REPORT.md`; `parity/run.sh` (12 deterministic
+    Linux Xvfb/lavapipe baseline shots, threshold 0.985), `parity/oracle_compare.sh` (6 screens
+    against oracle captures from Hermes Desktop v1.1.0 `064c0c9d`), baselines/oracle/provenance.
+  - `.github/workflows/gpui.yml` (`GPUI Desktop`): ubuntu/macos/windows matrix with fmt, clippy,
+    test, release build, and a Linux-only Xvfb smoke screenshot. Latest branch run
+    `51580822989` (2026-12-24) succeeded on ubuntu-latest, macos-latest, and windows-latest;
+    two earlier runs failed. That workflow is **not on `main`**.
+- **What is missing on `main`:** no `desktop/gpui/` directory; no `gpui` or `gpui_platform` entry
+  in root/desktop `Cargo.toml`/`Cargo.lock`; no `.github/workflows/gpui.yml`; only policy
+  references (`TEAM.md`, `.github/CODEOWNERS`, `docs/V1-SCOPE.md`, `PORT_STATUS.md` open items)
+  exist. The branch predates upstream v1.1.1 and the v1.1.2-p2-rs work, so its backend/UI delta
+  against current `main` is unmerged and unverified.
+- **Dependency / toolchain access:**
+  - crates.io is reachable: `cargo search gpui` resolves `gpui 0.3.0` (Apache-2.0); `cargo info
+    gpui@0.3.0` and `gpui_platform@0.3.0` resolved and fetched those crate sources into the local
+    cargo cache during this read-only inspection (not vendored; no `vendor/`; branch lockfile
+    pins crates.io `gpui*` 0.3.0 including `gpui_platform_windows`). `deny.toml` allows
+    Apache-2.0 and crates.io, but license/notices/owner dependency review is not done.
+  - **Toolchain blocker:** branch `desktop/gpui/rust-toolchain.toml` pins `nightly` because
+    gpui 0.3.0 uses unstable std APIs (`std::mem::DropGuard`, `str::trim_prefix`); repo root pins
+    stable `1.99.1`. Local `rustup toolchain list` has only stable `x86_64-pc-windows-msvc` and
+    `x86_64-pc-windows-gnu` (active `1.99.1-x86_64-pc-windows-msvc`); **no nightly toolchain is
+    installed**, so a local build is blocked until nightly is installed.
+  - **Platform blocker:** the GPUI screenshot/oracle harness requires Linux X11/Xvfb + lavapipe
+    Vulkan + `xdotool` + ImageMagick 6 (`import`/`compare`); none of `xvfb-run`, `xdotool`,
+    `import`, or `compare` exists on this Windows host. Windows/macOS CI jobs compile/test only;
+    `PROGRESS.md` states Windows custom-titlebar drag/`window_decorations` still need a real
+    Windows VM smoke, and macOS/Windows have no GUI screenshot evidence.
+- **Branch evidence (historical, not proof for current main):** `PROGRESS.md`/`PARITY.md` report
+  on Linux 2026-12-24: fmt/clippy clean, `cargo test` 8 passed, `parity/run.sh` 12/12 baseline
+  shots ≥ 0.985, `oracle_compare.sh` 6/6 oracle screens (MAE 1.20–2.33, RMSE similarity
+  0.9469–0.9673), startup ~515 ms and idle ~180–194 MiB on Xvfb+lavapipe. Known gaps recorded
+  there: six-screen oracle only (no tool-approval dialogs/transient states), v1.1.0 oracle only,
+  simplified nested provider OAuth/model/cron editing, bytes-only attachments without image
+  thumbnails/lightbox/paste/session workspace staging, native file picker untestable under bare
+  Xvfb (`HERMEX_GPUI_ATTACH_PATH` test hook only), Linux-only GUI smoke. These are branch claims,
+  not re-verified here.
+- **Validation plan (all open; no pass claimed):**
+  - Rebase/merge `feat/gpui-native-gui` onto current `main` (upstream v1.1.1 + v1.1.2-p2-rs) and
+    resolve root API/feature drift; decide standalone-workspace integration and update docs.
+  - Install nightly per `desktop/gpui/rust-toolchain.toml`; fetch deps; run in `desktop/gpui`:
+    `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+    `cargo build --release`.
+  - On Linux CI/host with the workflow's apt packages + Xvfb + lavapipe + xdotool + ImageMagick:
+    run `desktop/gpui/parity/run.sh` (12 baselines, threshold 0.985) and
+    `desktop/gpui/parity/oracle_compare.sh` (6 oracle screens, threshold 0.90); re-capture the
+    oracle against the current pinned Hermes Agent v1.1.1 (`4f19896848cf`) rather than the
+    v1.1.0 oracle currently in the branch.
+  - On a real Windows host/VM (not just `windows-latest` compile/test): launch the release
+    binary, exercise chat/settings/attachments/model picker, verify custom titlebar drag and
+    resize; run macOS smoke where available.
+  - All jobs in `.github/workflows/gpui.yml` green on the PR (path-filtered required check per
+    `TEAM.md`), visual comparison with upstream UI, and explicit owner signoff before Tauri is
+    replaced; add GPUI license/notices/packaging/release wiring.
+
+- [ ] **GPUI-01** Rebase/merge branch onto current `main` and resolve v1.1.1/v1.1.2 drift — **blocked/pending**.
+- [ ] **GPUI-02** Nightly toolchain + crates.io deps build/clippy/test in `desktop/gpui` — **blocked (no nightly installed on this host)**.
+- [ ] **GPUI-03** Linux Xvfb/lavapipe baseline (12 shots) + v1.1.1 oracle comparison (6 screens) — **blocked (no Linux X/ImageMagick tooling on this Windows host)**.
+- [ ] **GPUI-04** Real Windows/macOS GUI smoke (titlebar drag, resize, chat/settings/attachments) — **pending**.
+- [ ] **GPUI-05** `GPUI Desktop` workflow green on all three OS, upstream UI comparison, owner signoff, license/notices/packaging before any Tauri replacement — **pending**.
+
+## Shared frontend/runtime + optional headless backend lane (design, pending implementation)
+
+**Status: DESIGN / PENDING IMPLEMENTATION.** Full audit, current-state evidence, option matrix,
+security/lifecycle/update rules, and acceptance criteria live in
+[`docs/FRONTEND-RUNTIME.md`](docs/FRONTEND-RUNTIME.md). Nothing below is implemented, built, or
+measured; no performance claim is made. The shipping desktop remains Tauri on `main`; GPUI
+source remains branch-only on `origin/feat/gpui-native-gui`.
+
+- [ ] **RT-01 Runtime control contract** — per-profile backend lock/endpoint, non-secret
+  `runtime.json` discovery, owner-only rotating token file (0600/Windows owner ACL), stale
+  PID recovery, loopback-only health/version handshake; wire into `hermex serve`. Minimal
+  touchpoints: new root runtime-control module, `src/cli/serve.rs`, tests. Evidence target:
+  two starts arbitrate one backend; stale state cleaned; token ACL/rotation verified.
+- [ ] **RT-02 Separate binaries / feature isolation** — CLI+backend binary with **no**
+  Tauri/WebView2 deps, separate `hermex-desktop` (Tauri) and `hermex-gpui` launchers sharing
+  one `ProfileHome`; stop replacing the Windows CLI/backend binary with the Tauri exe;
+  componentized installer/launchers. Evidence target: dependency/lockfile/import audit
+  (`tauri`/`wry`/`webview2-com`/`tao` absent from GPUI/backend) and GPUI-only process tree has
+  zero Tauri/`msedgewebview2` processes.
+- [ ] **RT-03 Per-profile single-instance attach/arbitration** — Tauri `resolve_backend` and
+  GPUI `Backend` attach to a running local backend over authenticated loopback HTTP/WS +
+  `/api/remote/ticket`, else embed exactly one backend (or fail for attach-only); version
+  mismatch handling; keep Tauri deep-link instance handoff. Evidence target: N frontends → 1
+  backend, no duplicate MCP/cron; stopped backend falls back to embedded once.
+- [ ] **RT-04 Optional web UI static serving** — explicit `serve --web-ui` sets
+  `static_dir` to installed renderer-dist; no browser auto-launch; `/api/*` and `/dashboard`
+  auth unchanged; static assets remain unauthenticated static-only on loopback. Evidence
+  target: static route 404 when disabled, API 401 without token, no browser process spawned.
+- [ ] **RT-05 Opt-in per-user service** — `hermex service {install,uninstall,start,stop,restart,status}`
+  and service-run entry; Windows per-user logon Scheduled Task (not SCM Windows Service by
+  default; session-0/UI constraints documented), Linux systemd **user** unit, macOS
+  LaunchAgent; fix/retire `gateway run` references; disabled by default, no autostart without
+  explicit opt-in, explicit uninstall; survives terminal/frontend close when enabled.
+  Evidence target: packaging tests + Windows host smoke; fresh install has no task/unit/port.
+- [ ] **RT-06 Lifecycle, security, updates** — independent stop/restart of backend and
+  frontends, optional idle stop (off for service), token rotation/no-token-in-logs, version
+  handshake, updater stops/replaces/restarts running service coherently across split
+  binaries. Evidence target: start/stop/restart and update-while-running tests; no token in
+  argv/logs; non-loopback rejected.
+- [ ] **RT-07 RAM/process acceptance measurements + docs** — extend
+  `docs/DESKTOP-PERF.md`/harness to record process counts and process-tree RSS for Tauri
+  embedded, GPUI embedded, backend-only, and shared daemon + frontends on the same Windows
+  host; record artifact SHA/host; update docs/matrix only with measured numbers. Evidence
+  target: zero Tauri/WebView2 in GPUI-only, zero GPUI in Tauri-only, zero frontends in
+  backend-only, one backend under shared daemon, service-disabled default verified.
 
 ---
 

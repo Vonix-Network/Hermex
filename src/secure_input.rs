@@ -828,8 +828,47 @@ pub fn register_if_installed(
     registry: &mut ToolRegistry,
     home: &Path,
 ) -> Result<(), RegistryError> {
-    if plugin_installed(home) {
+    if plugin_installed(home) && !plugin_disabled(home) {
         register_interactive_tools(registry)?;
     }
     Ok(())
+}
+
+/// Native plugin disablement: `plugins.disabled` membership or
+/// `plugins.entries.secure-input.enabled: false` (or a non-empty
+/// `plugins.enabled` allow-list without the plugin id).
+fn plugin_disabled(home: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(home.join("config.yaml")) else {
+        return false;
+    };
+    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return false;
+    };
+    let json_value = serde_json::to_value(value).unwrap_or(Value::Null);
+    let Some(plugins) = json_value.get("plugins") else {
+        return false;
+    };
+    if plugins
+        .get("disabled")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|row| row.as_str() == Some(PLUGIN_ID)))
+    {
+        return true;
+    }
+    if plugins
+        .get("entries")
+        .and_then(|entries| entries.get(PLUGIN_ID))
+        .and_then(|entry| entry.get("enabled"))
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        return true;
+    }
+    if let Some(enabled) = plugins.get("enabled").and_then(Value::as_array) {
+        let names: Vec<&str> = enabled.iter().filter_map(Value::as_str).collect();
+        if !names.is_empty() && !names.contains(&PLUGIN_ID) {
+            return true;
+        }
+    }
+    false
 }

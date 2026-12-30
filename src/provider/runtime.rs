@@ -467,6 +467,53 @@ pub fn resolve_auth(
         extra.push(("originator".to_owned(), originator.to_owned()));
         return Ok((api_key, extra));
     }
+    if canonical == "minimax-oauth" {
+        let store = super::auth::OAuthTokenStore::new(
+            home,
+            "minimax-oauth",
+            super::auth::TokenLayout::Flat,
+        );
+        if let Ok(Some(tokens)) = store.load() {
+            if tokens.is_expiring(
+                super::minimax::MINIMAX_OAUTH_REFRESH_SKEW_SECONDS,
+                super::auth::now_epoch(),
+            ) {
+                minimax_refresh_stored_tokens(home, false)?;
+            }
+        }
+    }
+    if canonical == "xai-oauth" {
+        let store =
+            super::auth::OAuthTokenStore::new(home, "xai-oauth", super::auth::TokenLayout::Nested);
+        let tokens = store
+            .load()
+            .map_err(|error| AppError::Config(error.to_string()))?;
+        if let Some(tokens) = tokens {
+            if tokens.is_expiring(3600, super::auth::now_epoch()) {
+                let env = profile_environment(home);
+                let client_id = super::auth::oauth_client_id_from_env(
+                    &env,
+                    super::auth::XAI_OAUTH_CLIENT_ID_ENV,
+                )
+                .ok_or_else(|| {
+                    AppError::Provider(
+                        "xAI OAuth token expired and no OAuth client ID is configured. Set HERMEX_XAI_OAUTH_CLIENT_ID in the profile .env or process environment, sign in again, or use XAI_API_KEY."
+                            .to_owned(),
+                    )
+                })?;
+                let http = HttpOAuthTransport;
+                let config =
+                    super::auth::RefreshConfig::new(super::auth::XAI_OAUTH_TOKEN_URL, client_id);
+                let refreshed =
+                    super::auth::refresh_tokens(&http, &config, &tokens).map_err(|error| {
+                        AppError::Provider(format!("xAI token refresh failed: {}", error.message()))
+                    })?;
+                store
+                    .save(&refreshed)
+                    .map_err(|error| AppError::Config(error.to_string()))?;
+            }
+        }
+    }
     let env = profile_environment(home);
     let custom_entry = if canonical == "custom" {
         crate::custom_endpoints::provider_entry_by_base_url(home, base_url)
@@ -1330,6 +1377,160 @@ pub fn codex_refresh_stored_tokens(home: &ProfileHome) -> Result<(), AppError> {
     let refreshed = refresh_tokens(&http, &config, &tokens).map_err(|error| {
         AppError::Provider(format!("Codex token refresh failed: {}", error.message()))
     })?;
+    store
+        .save(&refreshed)
+        .map_err(|error| AppError::Config(error.to_string()))?;
+    Ok(())
+}
+
+/// Store a successful MiniMax OAuth login in the profile auth store and activate it when
+/// no provider is configured yet.
+pub fn minimax_save_login(
+    home: &ProfileHome,
+    tokens: &super::auth::OAuthTokens,
+    config: &super::minimax::MiniMaxOAuthConfig,
+) -> Result<(), AppError> {
+    let store =
+        super::auth::OAuthTokenStore::new(home, "minimax-oauth", super::auth::TokenLayout::Flat);
+    store
+        .save(tokens)
+        .map_err(|error| AppError::Config(error.to_string()))?;
+    let mut auth = crate::credential_pool::read_auth_store(home)?;
+    if !auth.contains_key("version") {
+        auth.insert("version".into(), serde_json::json!(1));
+    }
+    {
+        let providers = auth
+            .entry("providers".to_owned())
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or_else(|| {
+                AppError::Config("auth store providers field is not an object".into())
+            })?;
+        let state = providers
+            .entry("minimax-oauth".to_owned())
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or_else(|| {
+                AppError::Config("auth store minimax-oauth state is not an object".into())
+            })?;
+        state.insert("provider".into(), serde_json::json!("minimax-oauth"));
+        state.insert("region".into(), serde_json::json!("global"));
+        state.insert(
+            "portal_base_url".into(),
+            serde_json::json!(config.portal_base_url),
+        );
+        state.insert(
+            "inference_base_url".into(),
+            serde_json::json!(config.inference_base_url),
+        );
+        state.insert("client_id".into(), serde_json::json!(config.client_id));
+        state.insert("scope".into(), serde_json::json!(config.scope));
+    }
+    let unset_active = auth
+        .get("active_provider")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty();
+    if unset_active {
+        auth.insert(
+            "active_provider".into(),
+            serde_json::Value::String("minimax-oauth".to_owned()),
+        );
+    }
+    crate::credential_pool::write_auth_store(home, &auth)?;
+    let _ = crate::credential_pool::load_pool(home, "minimax-oauth");
+    Ok(())
+}
+
+fn minimax_stored_config(
+    home: &ProfileHome,
+) -> Result<super::minimax::MiniMaxOAuthConfig, AppError> {
+    let auth = crate::credential_pool::read_auth_store(home)?;
+    let state = auth
+        .get("providers")
+        .and_then(|providers| providers.get("minimax-oauth"));
+    let env = profile_environment(home);
+    let client_id = state
+        .and_then(|state| state.get("client_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            super::auth::oauth_client_id_from_env(
+                &env,
+                super::minimax::MINIMAX_OAUTH_CLIENT_ID_ENV,
+            )
+        })
+        .ok_or_else(|| {
+            AppError::Provider(format!(
+                "MiniMax OAuth refresh requires your own MiniMax-issued OAuth client ID. Set {} in the profile .env or process environment, or sign in again with `hermex auth add minimax-oauth --type oauth`.",
+                super::minimax::MINIMAX_OAUTH_CLIENT_ID_ENV
+            ))
+        })?;
+    let mut config = super::minimax::MiniMaxOAuthConfig::global(client_id);
+    if let Some(value) = state
+        .and_then(|state| state.get("portal_base_url"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        config.portal_base_url = value.trim_end_matches('/').to_owned();
+    }
+    if let Some(value) = state
+        .and_then(|state| state.get("inference_base_url"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        config.inference_base_url = value.trim_end_matches('/').to_owned();
+    }
+    if let Some(value) = state
+        .and_then(|state| state.get("scope"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        config.scope = value.to_owned();
+    }
+    Ok(config)
+}
+
+/// Refresh stored MiniMax OAuth tokens when they are within the refresh window (or `force`).
+pub fn minimax_refresh_stored_tokens(home: &ProfileHome, force: bool) -> Result<(), AppError> {
+    let store =
+        super::auth::OAuthTokenStore::new(home, "minimax-oauth", super::auth::TokenLayout::Flat);
+    let tokens = store
+        .load()
+        .map_err(|error| AppError::Config(error.to_string()))?
+        .ok_or_else(|| {
+            AppError::Provider(
+                "No MiniMax OAuth credentials stored. Run `hermex auth add minimax-oauth --type oauth` or set MINIMAX_API_KEY."
+                    .to_owned(),
+            )
+        })?;
+    if !force
+        && !tokens.is_expiring(
+            super::minimax::MINIMAX_OAUTH_REFRESH_SKEW_SECONDS,
+            super::auth::now_epoch(),
+        )
+    {
+        return Ok(());
+    }
+    let refresh_token = tokens.refresh_token().ok_or_else(|| {
+        AppError::Provider(
+            "MiniMax OAuth state has no refresh_token; run `hermex auth add minimax-oauth --type oauth` again."
+                .to_owned(),
+        )
+    })?;
+    let config = minimax_stored_config(home)?;
+    let http = HttpOAuthTransport;
+    let refreshed = super::minimax::refresh_tokens(&http, &config, refresh_token.expose())
+        .map_err(|error| {
+            AppError::Provider(format!("MiniMax OAuth refresh failed: {}", error.message()))
+        })?;
     store
         .save(&refreshed)
         .map_err(|error| AppError::Config(error.to_string()))?;

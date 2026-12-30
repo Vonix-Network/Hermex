@@ -13,7 +13,21 @@ metadata:
 
 # Hermes Plugin to Rust Port
 
-Hermes is an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of Hermes Agent. Derived from the upstream Hermes Agent v1.0.5 skill `skills/autonomous-ai-agents/hermes-agent/SKILL.md` (skill version 3.3.0, MIT), adapted for porting Python plugin features into this repository's Rust runtime. The pinned oracle is `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5`. This port deliberately implements a narrower plugin surface than upstream Hermes; do not claim parity for surfaces listed as unavailable below.
+Hermes is an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of Hermes Agent. Derived from the upstream Hermes Agent v1.1.1 skill `skills/autonomous-ai-agents/hermes-agent/SKILL.md` (MIT), adapted for porting Python plugin features into this repository's Rust runtime. The pinned oracle tag/commit is recorded in `parity/UPSTREAM-PIN.json` (do not hard-code a local checkout path). This port deliberately implements a narrower plugin surface than upstream Hermes; do not claim parity for surfaces listed as unavailable below.
+
+## Original and references (ported plugins and plugin-owned lanes)
+
+Every ported plugin must document what it does and where it came from. `plugins/README.md` is the catalog; requirements and the shipped map:
+
+| Ported item | Native owners | Upstream original |
+|---|---|---|
+| `secure-input` plugin package (`plugins/secure-input/`) | `src/secure_input.rs`, `src/tools.rs`, `src/gateway.rs`, `src/turns.rs`, `src/platforms/discord.rs` | `secure-input/__init__.py`, `store.py`, `discord_form.py`; Hermes gateway `secret` interactive control; pre-tool/result hooks (full table in `plugins/secure-input/README.md`) |
+| Native plugin runtime | `src/plugins.rs`, `src/provider/plugin.rs` | `hermes_cli/plugins_manifest.py`, `plugins/plugin_loader.py`, `hermes_cli/plugins_cmd*.py`, `hermes_cli/plugin_isolation.py`, `hermes_cli/plugin_identity.py`, `hermes_cli/plugin_data.py` |
+| MCP runtime + configurable toolsets | `src/mcp_runtime.rs`, `src/toolset_catalog.rs`, `src/web_tools.rs`, `src/web_mcp.rs`, `src/tools.rs` | `tools/mcp/transport.py`, `tools/mcp/manager.py`, `tools/mcp/schema.py`, `hermes_cli/web_routers/tools.py`, `hermes_cli/tools_config.py`, `tools/toolsets.py` |
+
+Do not merge a ported plugin without: a detailed manifest `description` + README, an **Original and
+references** section naming upstream files, a catalog entry in `plugins/README.md`, configurable
+toolset row/description when it adds tools, and a `CHANGELOG.md` entry.
 
 Use this skill to map an upstream Python seam to its Rust port, decide where behavior must fail closed, and verify the port against upstream semantics and existing Rust tests.
 
@@ -97,7 +111,7 @@ Read the upstream file named in the oracle before changing the corresponding Rus
 - `src/skills_hub.rs`: source parsing (`parse_source`), plan construction (`plan_install`, `plan_install_bundle`), lock verification (`verify_install`), provider entry parsers, and lock path helpers. Verification defaults to `RequireVerified`; plan tampering, hash mismatch, and source mismatch must remain distinct errors.
 - `src/skills_hub_install.rs`: quarantine and install pipeline (`quarantine_bundle`, `install_from_quarantine`, `discard_quarantine`, `uninstall_skill`, path validation, audit log). Validate every bundle-relative path and install parent category; reject symlinks and path escapes.
 - `src/skills_sync.rs` and `src/skills_sync_optional.rs`: bundled skill discovery/sync/reset/ensure/diff, manifest suppression, and optional-skill provenance restore/backfill.
-- `src/skills_report_export.rs`, `src/skills_citation.rs`, `src/skills_cohort.rs`: v1.0.5 skill script ports (report parsing/Markdown export, grounded citation ledger/provenance/reports, cohort table reconciliation). Markdown outputs are byte-identical; Word/PDF exports honestly report `documents_env_missing` instead of faking success.
+- `src/skills_report_export.rs`, `src/skills_citation.rs`, `src/skills_cohort.rs`: upstream skill script ports (report parsing/Markdown export, grounded citation ledger/provenance/reports, cohort table reconciliation). Markdown outputs are byte-identical; Word/PDF exports honestly report `documents_env_missing` instead of faking success.
 
 ### CLI and runtime boundaries
 
@@ -107,7 +121,7 @@ Read the upstream file named in the oracle before changing the corresponding Rus
 
 ## Porting Procedure
 
-1. Locate the upstream Python file and function under the pinned v1.0.5 oracle. Copy its exact error categories and truth tables into notes; list behavior the Rust port intentionally refuses.
+1. Locate the upstream Python file and function under the pinned v1.1.1 oracle. Copy its exact error categories and truth tables into notes; list behavior the Rust port intentionally refuses.
 2. Find the Rust owner from the map above and its tests (`tests/plugin_lifecycle.rs`, `tests/plugin_host.rs`, `tests/plugin_contributions.rs`, `tests/provider_plugin.rs`, `tests/mcp_plugins.rs`, `tests/skills_hub.rs`, `tests/skills_parity.rs`, `tests/skills_v105.rs`).
 3. Port the pure validation/decision layer first, then I/O and process seams. Keep failure closed on unknown fields, unknown capabilities, newer schema versions, symlinks, path escapes, inline secrets, and ungranted capabilities.
 4. Preserve strings that tests or user-facing reports pin (verdicts, error codes, report headings). Do not re-pin tests just because wording changed incidentally in upstream.

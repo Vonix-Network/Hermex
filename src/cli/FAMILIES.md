@@ -95,7 +95,7 @@ while platform-specific capability limits fail closed with an explicit diagnosti
 
 | Command | Status | Notes |
 |---|---|---|
-| `chat` | wired | `-q/--query`, `--query-file`, `--json`, `--format stream-json`, bounded `--tools` loop |
+| `chat` | wired | `-q/--query`, `--query-file`, `--json`, `--format stream-json`, production tool loop enabled by default (`--tools` accepted, hidden `--no-tools`) |
 | `models` | wired | provider registry defaults + configured route |
 | `pm` | wired | doctor/status preflight; install/update/bundle surface reports its boundary |
 | `project` | wired | list/create/show/switch via `desktop_project` |

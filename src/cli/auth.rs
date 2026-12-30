@@ -334,11 +334,9 @@ fn add_credential(home: &ProfileHome, provider: &str, args: &AddArgs) -> Result<
                 .map_err(|error| AppError::Config(error.message().to_owned()))?;
             login_generic_device(home, "xai-oauth", TokenLayout::Nested, config, args)
         }
+        "minimax-oauth" => login_minimax_oauth(home, args),
+        "qwen-oauth" => login_qwen_external(home, args),
         "openrouter" => login_openrouter(home, args),
-        "minimax-oauth" => Err(AppError::Provider(
-            "MiniMax OAuth login requires its browser/device handshake which is not wired in this build; set `MINIMAX_API_KEY` and use the `minimax` provider instead."
-                .into(),
-        )),
         other => Err(AppError::Provider(format!(
             "`hermex auth add {other} --type oauth` is not implemented for auth type oauth; pass --api-key or --type api-key."
         ))),
@@ -442,6 +440,125 @@ fn login_codex(home: &ProfileHome, args: &AddArgs) -> Result<String, AppError> {
     provider_runtime::select_codex_default_model(home, &access);
     Ok(format!(
         "\n✓ Logged in to openai-codex\n  Config updated: {path} (model.provider=openai-codex)\n"
+    ))
+}
+
+fn login_minimax_oauth(home: &ProfileHome, args: &AddArgs) -> Result<String, AppError> {
+    use crate::provider::minimax::{
+        poll_token, random_state, request_user_code, MiniMaxOAuthConfig,
+    };
+    let env = provider_runtime::profile_environment(home);
+    let mut config = MiniMaxOAuthConfig::from_env(args.client_id.as_deref(), &env)
+        .map_err(|error| AppError::Provider(error.message().to_owned()))?;
+    if let Some(scope) = args
+        .scope
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        config = config.with_scope(scope);
+    }
+    if let Some(seconds) = args.timeout {
+        config = config.with_request_timeout(Duration::from_secs_f64(seconds.clamp(1.0, 300.0)));
+    }
+    let http = HttpOAuthTransport;
+    let pkce = crate::provider::auth::Pkce::generate();
+    let state = random_state();
+    let authorization = request_user_code(&http, &config, &pkce, &state).map_err(|error| {
+        AppError::Provider(format!("MiniMax login failed: {}", error.message()))
+    })?;
+    print_device_instructions(&authorization.verification_uri, &authorization.user_code);
+    if !args.no_browser {
+        open_browser(&authorization.verification_uri);
+    }
+    let _ = std::io::stdout().flush();
+    let tokens = poll_token(
+        &http,
+        &config,
+        &authorization.user_code,
+        pkce.verifier(),
+        authorization.expired_in,
+        authorization.interval_ms,
+    )
+    .map_err(|error| AppError::Provider(format!("MiniMax login failed: {}", error.message())))?;
+    provider_runtime::minimax_save_login(home, &tokens, &config)?;
+    provider_runtime::mark_provider_active_if_unset(home, "minimax-oauth")?;
+    let path = update_config_for_provider(home, "minimax-oauth", Some(&config.inference_base_url))?;
+    Ok(format!(
+        "\n✓ Logged in to minimax-oauth\n  Config updated: {path} (model.provider=minimax-oauth)\n"
+    ))
+}
+
+fn login_qwen_external(home: &ProfileHome, _args: &AddArgs) -> Result<String, AppError> {
+    let user_home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| {
+            AppError::Config("HOME or USERPROFILE is required for Qwen CLI tokens".into())
+        })?;
+    let token_path = crate::provider::auth::qwen_cli_token_path(&user_home);
+    let text = std::fs::read_to_string(&token_path).map_err(|error| {
+        AppError::Provider(format!(
+            "Qwen CLI credentials not found or unreadable at {}: {error}. Qwen OAuth was discontinued on 2026-04-15; pick an API-key provider in `hermex model` instead (for example `DASHSCOPE_API_KEY` / `alibaba`).",
+            token_path.display()
+        ))
+    })?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        AppError::Provider(format!(
+            "Invalid Qwen CLI credentials at {}: {error}",
+            token_path.display()
+        ))
+    })?;
+    let access = value
+        .get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::Provider("Qwen CLI credentials are missing access_token.".into())
+        })?;
+    let mut store = credential_pool::read_auth_store(home)?;
+    if !store.contains_key("version") {
+        store.insert("version".into(), serde_json::json!(1));
+    }
+    {
+        let providers = store
+            .entry("providers".to_owned())
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or_else(|| {
+                AppError::Config("auth store providers field is not an object".into())
+            })?;
+        let state = providers
+            .entry("qwen-oauth".to_owned())
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or_else(|| {
+                AppError::Config("auth store qwen-oauth state is not an object".into())
+            })?;
+        state.insert("access_token".into(), serde_json::json!(access));
+        state.insert(
+            "source".into(),
+            serde_json::json!({ "kind": "qwen_cli", "path": token_path.display().to_string() }),
+        );
+    }
+    let unset_active = store
+        .get("active_provider")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty();
+    if unset_active {
+        store.insert(
+            "active_provider".into(),
+            serde_json::Value::String("qwen-oauth".to_owned()),
+        );
+    }
+    credential_pool::write_auth_store(home, &store)?;
+    provider_runtime::mark_provider_active_if_unset(home, "qwen-oauth")?;
+    let config_path = update_config_for_provider(home, "qwen-oauth", None)?;
+    Ok(format!(
+        "Added qwen-oauth from Qwen CLI token file ({}).\n  Config updated: {config_path} (model.provider=qwen-oauth)\n",
+        token_path.display()
     ))
 }
 
@@ -861,6 +978,12 @@ fn refresh_credential(
         let mut pool = credential_pool::load_pool(home, &provider)?;
         pool.reset_statuses();
         return Ok("Refreshed openai-codex OAuth tokens.\n".to_owned());
+    }
+    if provider == "minimax-oauth" {
+        provider_runtime::minimax_refresh_stored_tokens(home, true)?;
+        let mut pool = credential_pool::load_pool(home, &provider)?;
+        pool.reset_statuses();
+        return Ok("Refreshed minimax-oauth OAuth tokens.\n".to_owned());
     }
     if let Some(family) = crate::provider::auth::ProviderFamily::from_id(&provider) {
         if family.is_oauth() {

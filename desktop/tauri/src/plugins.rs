@@ -57,7 +57,9 @@ fn single_segment(name: &str) -> Option<String> {
 
 fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
     if dst.exists() {
-        std::fs::remove_dir_all(dst).or_else(|_| std::fs::remove_file(dst)).ok();
+        std::fs::remove_dir_all(dst)
+            .or_else(|_| std::fs::remove_file(dst))
+            .ok();
     }
     std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
@@ -155,24 +157,21 @@ fn prepare_source(payload: &Value, prefix: &str) -> Result<(PathBuf, Option<Path
         return Ok((local.to_path_buf(), None));
     }
     let tmp_root = temp_repo_dir(prefix);
-    std::fs::create_dir_all(&tmp_root).map_err(|e| {
-        json!({ "ok": false, "error": format!("failed to create temp folder: {e}") })
-    })?;
+    std::fs::create_dir_all(&tmp_root).map_err(
+        |e| json!({ "ok": false, "error": format!("failed to create temp folder: {e}") }),
+    )?;
     let workspace = tmp_root.join("repo");
-    let mut args = vec![
-        "clone".to_string(),
-        "--depth".to_string(),
-        "1".to_string(),
-    ];
+    let mut args = vec!["clone".to_string(), "--depth".to_string(), "1".to_string()];
     if let Some(r) = &git_ref {
         args.push("--branch".to_string());
         args.push(r.clone());
     }
     args.push(repo.clone());
     args.push(workspace.to_string_lossy().into_owned());
-    let output = crate::util::hidden_command("git").args(&args).output().map_err(|e| {
-        json!({ "ok": false, "error": format!("git clone failed: {e}") })
-    })?;
+    let output = crate::util::hidden_command("git")
+        .args(&args)
+        .output()
+        .map_err(|e| json!({ "ok": false, "error": format!("git clone failed: {e}") }))?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let _ = std::fs::remove_dir_all(&tmp_root);
@@ -294,10 +293,7 @@ pub fn install_desktop_plugin(payload: &Value) -> Value {
 }
 
 pub fn remove_desktop_plugin(payload: &Value) -> Value {
-    let name = payload
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let Some(clean) = single_segment(name) else {
         return json!({ "ok": false, "error": "Invalid plugin name." });
     };
@@ -398,10 +394,9 @@ fn dirs_equivalent(a: &Path, b: &Path) -> bool {
                     return false;
                 }
             } else {
-                let (Ok(a_bytes), Ok(b_bytes)) = (
-                    std::fs::read(entry.path()),
-                    std::fs::read(&other),
-                ) else {
+                let (Ok(a_bytes), Ok(b_bytes)) =
+                    (std::fs::read(entry.path()), std::fs::read(&other))
+                else {
                     return false;
                 };
                 if a_bytes != b_bytes {
@@ -422,10 +417,7 @@ pub fn reconcile_desktop_plugins() -> Value {
 }
 
 pub fn adopt_desktop_half(payload: &Value) -> Value {
-    let name = payload
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
     if single_segment(name).is_none() {
         return json!({
             "published": [],
@@ -459,8 +451,11 @@ fn save_grants(grants: &Value) -> Result<(), String> {
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let body = json!({ "version": 1, "grants": grants });
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -664,7 +659,10 @@ fn open_folder(plugin_id: &str, folder: &str) -> Result<PathBuf, Value> {
     let data_dir = home_root()
         .join("plugin-files")
         .join("data")
-        .join(plugin_id.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "_"));
+        .join(plugin_id.replace(
+            |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_',
+            "_",
+        ));
     if folder == "data" || folder == "__data__" || folder.is_empty() {
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| failure("folder-missing", &e.to_string()))?;
@@ -711,13 +709,14 @@ struct Resolved {
 }
 
 fn resolve_op(plugin_id: &str, request: &Value) -> Result<Resolved, Value> {
-    let folder = request
-        .get("folder")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let folder = request.get("folder").and_then(|v| v.as_str()).unwrap_or("");
     let raw_path = request.get("path").and_then(|v| v.as_str()).unwrap_or("");
-    let parts = safe_rel(raw_path)
-        .ok_or_else(|| failure("invalid-path", "That path is not a plain path inside the folder."))?;
+    let parts = safe_rel(raw_path).ok_or_else(|| {
+        failure(
+            "invalid-path",
+            "That path is not a plain path inside the folder.",
+        )
+    })?;
     let root = open_folder(plugin_id, folder)?;
     if parts.is_empty() {
         return Ok(Resolved {
@@ -741,7 +740,10 @@ fn resolve_op(plugin_id: &str, request: &Value) -> Result<Resolved, Value> {
     let target = parent.join(&parts[parts.len() - 1]);
     if let Ok(meta) = std::fs::symlink_metadata(&target) {
         if meta.file_type().is_symlink() {
-            return Err(failure("outside-folder", "Linked files cannot be used by a plugin."));
+            return Err(failure(
+                "outside-folder",
+                "Linked files cannot be used by a plugin.",
+            ));
         }
         if let Ok(real) = std::fs::canonicalize(&target) {
             if !path_inside(&real, &root) {
@@ -801,9 +803,7 @@ pub fn plugin_files_op(payload: &Value) -> Value {
                 };
                 let is_directory = if file_type.is_symlink() {
                     match std::fs::canonicalize(&entry_path) {
-                        Ok(real) if path_inside(&real, &resolved.root) => {
-                            real.is_dir()
-                        }
+                        Ok(real) if path_inside(&real, &resolved.root) => real.is_dir(),
                         _ => continue,
                     }
                 } else {
@@ -851,14 +851,11 @@ pub fn plugin_files_op(payload: &Value) -> Value {
             if resolved.parent.is_none() {
                 return failure("invalid-path", "That path is the folder itself.");
             }
-            if sensitive_name(
-                resolved
-                    .parts
-                    .last()
-                    .map(|s| s.as_str())
-                    .unwrap_or(""),
-            ) {
-                return failure("sensitive-file", "That file is protected and cannot be read by a plugin.");
+            if sensitive_name(resolved.parts.last().map(|s| s.as_str()).unwrap_or("")) {
+                return failure(
+                    "sensitive-file",
+                    "That file is protected and cannot be read by a plugin.",
+                );
             }
             let meta = match std::fs::symlink_metadata(&resolved.target) {
                 Ok(meta) => meta,
@@ -917,7 +914,10 @@ pub fn plugin_files_op(payload: &Value) -> Value {
                 return failure("invalid-path", "That path is the folder itself.");
             };
             if sensitive_name(name) {
-                return failure("sensitive-file", "That file is protected and cannot be written by a plugin.");
+                return failure(
+                    "sensitive-file",
+                    "That file is protected and cannot be written by a plugin.",
+                );
             }
             let text = request.get("text").and_then(|v| v.as_str()).unwrap_or("");
             if text.len() > TEXT_MAX_BYTES {
@@ -958,9 +958,16 @@ pub fn plugin_files_op(payload: &Value) -> Value {
             if resolved.parent.is_none() {
                 return failure("invalid-path", "That path is the folder itself.");
             }
-            let name = request.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let name = request
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             let Some(clean) = single_segment(name) else {
-                return failure("invalid-path", "A new name is one plain file or folder name.");
+                return failure(
+                    "invalid-path",
+                    "A new name is one plain file or folder name.",
+                );
             };
             if sensitive_name(&clean) {
                 return failure("sensitive-file", "That name is protected.");

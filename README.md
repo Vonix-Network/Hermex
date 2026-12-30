@@ -308,14 +308,23 @@ Google OAuth integration you enable requires your own Google Cloud OAuth client 
 in the Google Cloud Console and configured in your profile; the MIT license does not
 grant permission to reuse Nous Research's credentials.
 
+**Sessions and tools.** Chat sessions load the profile `SOUL.md`, `MEMORY.md`/`USER.md`, skills
+index, and tool guidance into the system prompt on every provider turn (CLI, dashboard, and
+desktop gateway). Production tools (files, terminal, web, memory, skills, cron, delegation) are
+enabled by default for CLI chat/REPL and desktop sessions; use the hidden `--no-tools` flag or
+explicit capability toolsets to narrow a CLI invocation.
+
 **OAuth client policy.** Hermex does not bundle public third-party CLI OAuth client
 IDs. Codex subscription OAuth requires your own provider-issued client ID in
-`HERMEX_CODEX_OAUTH_CLIENT_ID` and xAI OAuth requires `HERMEX_XAI_OAUTH_CLIENT_ID`
-(set in `~/.hermex/.env` or the process environment; CLI `--client-id` is also
-accepted where available). Without one, those sign-in flows fail with setup guidance
-instead of using a shared client; `OPENAI_API_KEY` and `XAI_API_KEY` remain fully
-supported. Release archives and installed directories include `LICENSE` and
-`THIRD-PARTY-NOTICES.md`; see [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md).
+`HERMEX_CODEX_OAUTH_CLIENT_ID`, xAI OAuth requires `HERMEX_XAI_OAUTH_CLIENT_ID`,
+and MiniMax OAuth requires `HERMEX_MINIMAX_OAUTH_CLIENT_ID` (set in
+`~/.hermex/.env` or the process environment; CLI `--client-id` is also accepted
+where available). Qwen OAuth only imports an existing external Qwen CLI login
+(`~/.qwen/oauth_creds.json`) and sends no OAuth client credentials. Without a
+configured client ID, those sign-in flows fail with setup guidance instead of using
+a shared client; API-key paths remain fully supported. Release archives and
+installed directories include `LICENSE` and `THIRD-PARTY-NOTICES.md`; see
+[`docs/COMPLIANCE.md`](docs/COMPLIANCE.md).
 
 ---
 

@@ -229,7 +229,7 @@ pub fn all_panels(home: &ProfileHome, options: &PanelOptions) -> Result<Vec<Pane
 fn status_panel(home: &ProfileHome, options: &PanelOptions) -> Result<PanelData, AppError> {
     let (gateway, instance) = gateway_state(home);
     let mut rows = vec![
-        row(&["version", env!("CARGO_PKG_VERSION")]),
+        row(&["version", crate::operations::build_version()]),
         row(&["profile", &home.name]),
         row(&["uptime", &human_uptime(options.uptime_seconds)]),
         row(&["timezone", &options.time.label()]),
@@ -242,7 +242,7 @@ fn status_panel(home: &ProfileHome, options: &PanelOptions) -> Result<PanelData,
         "Status",
         format!(
             "Hermes {} on profile {} · gateway {}",
-            env!("CARGO_PKG_VERSION"),
+            crate::operations::build_version(),
             home.name,
             gateway
         ),

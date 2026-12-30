@@ -717,17 +717,20 @@ pub struct ChatArgs {
     /// Enable the bounded tool-call loop for dispatchable port_probe tools.
     #[arg(long)]
     pub tools: bool,
-    /// Maximum provider tool-call rounds when --tools is enabled.
-    #[arg(long, requires = "tools")]
+    /// Disable the bounded tool-call loop (tools are enabled by default, as upstream).
+    #[arg(long = "no-tools", hide = true)]
+    pub no_tools: bool,
+    /// Maximum provider tool-call rounds for the bounded tool loop (enabled by default).
+    #[arg(long)]
     pub max_tool_rounds: Option<u32>,
-    /// Maximum total tool calls in one turn when --tools is enabled.
-    #[arg(long, requires = "tools")]
+    /// Maximum total tool calls in one turn for the bounded tool loop.
+    #[arg(long)]
     pub max_tool_calls: Option<u32>,
-    /// Tool scope for the bounded loop when --tools is enabled.
-    #[arg(long, value_enum, requires = "tools")]
+    /// Tool scope for the bounded tool loop.
+    #[arg(long, value_enum)]
     pub tool_scope: Option<ToolScopeArg>,
-    /// Per-call tool timeout in milliseconds when --tools is enabled.
-    #[arg(long, requires = "tools")]
+    /// Per-call tool timeout in milliseconds for the bounded tool loop.
+    #[arg(long)]
     pub tool_timeout_ms: Option<u64>,
     /// Force the line-oriented interactive REPL even when stdin is not a TTY
     #[arg(long)]
@@ -809,6 +812,7 @@ impl Default for ChatArgs {
             format: OutputFormat::Text,
             resume: None,
             tools: false,
+            no_tools: false,
             max_tool_rounds: None,
             max_tool_calls: None,
             tool_scope: None,
@@ -2771,7 +2775,7 @@ fn chat(home: &ProfileHome, ignore: bool, mut args: ChatArgs) -> Result<String, 
         args.base_url.as_deref(),
     )?;
     let agent = Agent::open(home.clone(), route)?;
-    let (session, response) = if args.tools {
+    let (session, response) = if !args.no_tools {
         let mut options = AgentToolOptions::default();
         if let Some(rounds) = args.max_tool_rounds {
             options.max_rounds = rounds;

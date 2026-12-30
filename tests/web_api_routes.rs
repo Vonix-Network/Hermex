@@ -583,10 +583,57 @@ async fn implemented_gap_families_return_real_state_and_typed_unavailable() {
         .await
         .unwrap();
     assert_eq!(probe["value"]["ok"], false);
+    assert!(probe["value"]["tools"].as_array().unwrap().is_empty());
     assert!(probe["value"]["error"]
         .as_str()
+        .is_some_and(|error| !error.is_empty()));
+    let toolsets = api
+        .request("GET", "/api/tools/toolsets", None)
+        .await
+        .unwrap();
+    let rows = toolsets["value"].as_array().unwrap();
+    assert!(rows
+        .iter()
+        .any(|row| row["name"] == "web" && row["enabled"] == true));
+    assert!(rows.iter().any(|row| row["name"] == "terminal"));
+    let mcp_row = rows
+        .iter()
+        .find(|row| row["name"] == "mcp-local-stdio")
+        .expect("configured MCP server is a default toolset row");
+    assert_eq!(mcp_row["enabled"], true);
+    assert!(mcp_row["description"]
+        .as_str()
         .unwrap()
-        .contains("stdio MCP servers require the Hermes MCP runtime"));
+        .contains("tools/mcp/"));
+    let disabled = api
+        .request(
+            "PUT",
+            "/api/tools/toolsets/mcp-local-stdio",
+            Some(&json!({"enabled": false})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disabled["value"]["ok"], true);
+    assert_eq!(disabled["value"]["enabled"], false);
+    let enabled = api
+        .request(
+            "PUT",
+            "/api/tools/toolsets/mcp-local-stdio",
+            Some(&json!({"enabled": true})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(enabled["value"]["ok"], true);
+    assert_eq!(enabled["value"]["enabled"], true);
+    let web = api
+        .request("GET", "/api/tools/toolsets/web", None)
+        .await
+        .unwrap();
+    assert_eq!(web["value"]["name"], "web");
+    assert!(web["value"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("web_search"));
     let bad_callback = api
         .request("GET", "/api/mcp/oauth/callback?state=missing", None)
         .await
@@ -662,12 +709,12 @@ async fn implemented_gap_families_return_real_state_and_typed_unavailable() {
         )
         .await
         .unwrap();
-    assert!(ok_message(&memory_start).contains("OAuth sign-in is not implemented"));
+    assert_eq!(memory_start["hermesIpc"], "not-found");
     let memory_status = api
         .request("GET", "/api/memory/providers/builtin/oauth/status", None)
         .await
         .unwrap();
-    assert_eq!(memory_status["value"]["status"], "unsupported");
+    assert_eq!(memory_status["hermesIpc"], "not-found");
 
     drop(runtime);
     let _ = fs::remove_dir_all(root);
@@ -687,7 +734,11 @@ async fn skills_cron_existing_routes_still_resolve() {
         .request("GET", "/api/tools/toolsets", None)
         .await
         .unwrap();
-    assert_eq!(toolsets["value"], json!([]));
+    let rows = toolsets["value"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().any(|row| row["name"] == "web"));
+    assert!(rows.iter().any(|row| row["name"] == "terminal"));
+    assert!(!rows.iter().any(|row| row["name"] == "mcp-missing"));
     let skills = api.request("GET", "/api/skills", None).await.unwrap();
     assert_eq!(skills["value"], json!([]));
 

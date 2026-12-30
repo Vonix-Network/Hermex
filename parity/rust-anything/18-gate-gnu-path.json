@@ -1,0 +1,235 @@
+{
+  "original": {
+    "recorded": 299,
+    "asked": 299,
+    "changed": 0,
+    "unstable": 0
+  },
+  "replay_id": "7f0846cd3263891b25a4efca9b2f750799ae70de7ae68237ced8759e8c5a4e0a",
+  "schema": "rust-anything/gate@1",
+  "at": "2026-12-30T07:10:11Z",
+  "port": "d46a4beab6daa2ef",
+  "verifier_id": "9355cb87972789505e9166678af44ebfc3cfd449be1d11d791744cb26bfcb145",
+  "passed": false,
+  "failed": [
+    "ported",
+    "panics",
+    "behavior"
+  ],
+  "answer": "differs",
+  "say": "Differs from the original. Tested: 299 of 299 recorded calls differ. Not known: the conditions of hermes_yaml.py: they could not be watched; new inputs: the recorded calls come first. Rests on: 133 error messages not compared, 3 functions kept in the original. Failed checks: ported, panics, behavior.",
+  "claims_schema": "rust-anything/claims@1",
+  "claims": [
+    {
+      "id": "conditions-unread",
+      "against": "original",
+      "outcome": "not_run",
+      "level": "unknown",
+      "scope": "the conditions of hermes_yaml.py",
+      "inputs": null,
+      "bound": null,
+      "tool": null,
+      "reason": "they could not be watched",
+      "rests_on": [],
+      "next": {
+        "argv": null,
+        "why": "read that part of the original: the tool could not settle it"
+      }
+    },
+    {
+      "id": "behavior",
+      "against": "original",
+      "outcome": "failed",
+      "level": "tested",
+      "scope": "all exports",
+      "inputs": {
+        "count": 299,
+        "source": "recorded",
+        "seed": null
+      },
+      "bound": null,
+      "tool": null,
+      "reason": null,
+      "rests_on": [
+        "error-messages-not-compared:133",
+        "functions-kept-in-the-original:3"
+      ]
+    },
+    {
+      "id": "held-out",
+      "against": "original",
+      "outcome": "not_run",
+      "level": "unknown",
+      "scope": "new inputs",
+      "inputs": null,
+      "bound": null,
+      "tool": null,
+      "reason": "the recorded calls come first",
+      "rests_on": [],
+      "next": {
+        "argv": null,
+        "why": "settle the recorded calls first, then run the gate again"
+      }
+    }
+  ],
+  "behavior": {
+    "matched": 0,
+    "total": 299
+  },
+  "progress": {
+    "passing": 0,
+    "known_failing": 0,
+    "failing": 299,
+    "total": 299,
+    "listed": 0
+  },
+  "checks": [
+    {
+      "name": "fmt",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "formatted",
+      "duration_ms": 567
+    },
+    {
+      "name": "clippy",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no warnings",
+      "duration_ms": 7496
+    },
+    {
+      "name": "cargo test",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "passed",
+      "duration_ms": 15225
+    },
+    {
+      "name": "unsafe",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no unsafe code",
+      "duration_ms": 5
+    },
+    {
+      "name": "lockfile",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "Cargo.lock matches Cargo.toml",
+      "duration_ms": 279
+    },
+    {
+      "name": "ported",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "1 place in port.rs still `unimplemented!`, `todo!` or a function that only panics",
+      "fix": "port the functions still stubbed in rust\\safe-load-rs/src/port.rs, then `rust-anything gate \"rust\\safe-load-rs\"` again",
+      "duration_ms": 2
+    },
+    {
+      "name": "size",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "5 lines of Rust in 1 file for 162 lines of Python in 1 file (the unit) (0.0x)",
+      "duration_ms": 2
+    },
+    {
+      "name": "literals",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no recorded values written into the port",
+      "duration_ms": 9
+    },
+    {
+      "name": "runtime",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no program started, no library loaded, no file included from outside the crate or from the recording",
+      "duration_ms": 31
+    },
+    {
+      "name": "spawns",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the port starts no other program",
+      "duration_ms": 5
+    },
+    {
+      "name": "tests",
+      "passed": true,
+      "outcome": "not_run",
+      "detail": "0 tests, 0 assertions; saved as the baseline once gate passes",
+      "reason": "no baseline to compare with",
+      "duration_ms": 8
+    },
+    {
+      "name": "error cases",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the original fails on purpose nowhere",
+      "duration_ms": 23
+    },
+    {
+      "name": "side effects",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "found no direct call that changes a file, uses the network or starts a program (direct calls only: what a method of another object, another file or a package does is not read)"
+    },
+    {
+      "name": "panics",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "the original returns an error here, so the port must too (return Err), or mark a state the original also treats as impossible with `// INFALLIBLE: <why>`\nsrc/port.rs:13 `unimplemented!(` in safe_load",
+      "fix": "rust-anything diff \"rust\\safe-load-rs\" to see the cases where the port's errors differ",
+      "duration_ms": 5
+    },
+    {
+      "name": "build",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "built rust\\safe-load-rs\\python\\safe_load_rs",
+      "duration_ms": 25817
+    },
+    {
+      "name": "recording",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "299 cases recorded, unchanged since `record` wrote it, from an original that has not changed; record generated 299 and dropped 0",
+      "duration_ms": 123
+    },
+    {
+      "name": "coverage",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the recorded cases ran 55 of the original's 117 lines (47%); never ran: hermes_yaml.py: 22, 74-77, 79, 99, 106, 120-133, 152-155, 164-166, 168-187, 189-190, 195-196, 201-209 (add inputs that reach them, e.g. `record --from-tests`); unknown which outcomes of the conditions of hermes_yaml.py were reached (they could not be watched)",
+      "duration_ms": 10
+    },
+    {
+      "name": "api",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "exports safe_load"
+    },
+    {
+      "name": "behavior",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "0/299 recorded cases match",
+      "fix": "rust-anything diff \"rust\\safe-load-rs\" to see each mismatch, then fix the port",
+      "owner_options": "list a difference that is meant in known-diffs.jsonl, with its reason",
+      "duration_ms": 841
+    }
+  ],
+  "comparison": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "unchecked_messages": 133,
+    "known_diffs": 0,
+    "dropped": 0
+  },
+  "notes": [
+    "the recording was made under `python3` (Python 3.15.2) and this run uses `python` (Python 3.15.2): a mismatch may come from the runtime rather than the port. Record again under the runtime the app runs on (`rust-anything record \"C:\\Users\\Richard\\Desktop\\Hermex-OMP\\target\\rust-anything\\upstream-src\\rust\\safe-load-rs\"`) to compare like with like"
+  ]
+}

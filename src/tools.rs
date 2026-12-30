@@ -1068,11 +1068,22 @@ impl PropertyDefinition {
 pub struct ToolSchema {
     properties: BTreeMap<String, PropertyDefinition>,
     required: BTreeSet<String>,
+    passthrough: bool,
 }
 
 impl ToolSchema {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Accept any JSON object arguments; used by MCP tools whose schemas are
+    /// validated by their server. The exact wire schema travels in the raw
+    /// definition registered alongside this schema.
+    pub fn passthrough() -> Self {
+        Self {
+            passthrough: true,
+            ..Self::default()
+        }
     }
 
     pub fn property(mut self, name: &str, schema: PropertySchema) -> Self {
@@ -1134,6 +1145,9 @@ impl ToolSchema {
     }
 
     fn validate(&self, arguments: &Map<String, Value>) -> Result<(), ToolError> {
+        if self.passthrough {
+            return Ok(());
+        }
         let missing = self
             .required
             .iter()
@@ -1491,6 +1505,42 @@ impl ToolRegistry {
         };
         tool.cleanup_join = true;
         Ok(())
+    }
+
+    /// Register a non-interactive tool with an exact OpenAI-format definition
+    /// (used for MCP tools). Argument validation is delegated to the server.
+    pub fn register_with_definition<F>(
+        &mut self,
+        name: &str,
+        description: &str,
+        definition: Value,
+        scopes: &[Scope],
+        handler: F,
+    ) -> Result<(), RegistryError>
+    where
+        F: Fn(&ToolContext, &Value) -> Result<Value, ToolError> + Send + Sync + 'static,
+    {
+        if definition
+            .get("function")
+            .and_then(|function| function.get("name"))
+            .and_then(Value::as_str)
+            != Some(name)
+        {
+            return Err(RegistryError::InvalidSchema {
+                tool: name.to_owned(),
+                reason: "exact definition does not describe this tool name".to_owned(),
+            });
+        }
+        self.insert_tool(
+            name,
+            description,
+            ToolSchema::passthrough(),
+            scopes,
+            handler,
+            None,
+            false,
+            Some(definition),
+        )
     }
 
     /// Register a tool that may only run through [`ToolRuntime::dispatch_interactive`].
@@ -2121,6 +2171,9 @@ impl ToolRuntime {
         );
         crate::secure_input::register_if_installed(&mut registry, &arc.home)
             .expect("secure-input plugin registrations are valid");
+        crate::mcp_runtime::register_profile_tools(&mut registry, &arc)
+            .expect("MCP tool registrations are valid");
+        apply_profile_toolset_config(&mut registry, &arc);
         if let Ok(filter) = std::env::var("HERMEX_TOOLSETS") {
             let tokens: Vec<String> = filter
                 .split(',')
@@ -3199,13 +3252,100 @@ fn toolset_allows_tool(toolset: &str, name: &str) -> bool {
             "read_file" | "write_file" | "patch" | "search_files" | "list_dir" | "apply_patch"
         ),
         "browser" => prefix(&["browser"]),
-        "memory" => matches!(name, "memory" | "session_search"),
+        "memory" => name == "memory",
+        "session_search" => name == "session_search",
         "skills" | "skill" => matches!(name, "skills_list" | "skill_view" | "skill_manage"),
         "todo" | "planning" => matches!(name, "todo_list" | "todo"),
-        "delegate" | "agents" => matches!(name, "delegate_task" | "agents"),
+        "delegate" | "delegation" | "agents" => matches!(name, "delegate_task" | "agents"),
+        "code_execution" => name == "execute_code",
+        "vision" => name == "vision_analyze",
+        "video" => name == "video_analyze",
+        "image_gen" => name == "image_generate",
+        "video_gen" => name == "video_generate",
+        "x_search" => name == "x_search",
+        "tts" => name == "text_to_speech",
+        "stt" => false,
+        "kanban" => prefix(&["kanban_"]),
+        "context_engine" => false,
+        "connections" => name == "manage_connections",
+        "clarify" => name == "clarify",
+        "cronjob" => name == "cronjob_manage",
         "mcp" => prefix(&["mcp_"]),
+        "secure_input" | "secure-input" => matches!(name, "request_secret" | "list_secrets"),
         "computer-use" | "computer_use" => prefix(&["computer_use"]),
+        other if other.starts_with("mcp-") => {
+            let server = &other[4..];
+            let prefix = format!("mcp__{}__", crate::mcp_runtime::sanitize_component(server));
+            let legacy = format!("mcp_{}_", crate::mcp_runtime::sanitize_component(server));
+            name.starts_with(&prefix) || name.starts_with(&legacy)
+        }
         other => name == other || name.starts_with(other),
+    }
+}
+
+/// Apply persisted `platform_toolsets.cli` (configurator selection) and
+/// `agent.disabled_toolsets` to a production registry. Absent/empty platform
+/// selection keeps the existing default production surface; an explicitly
+/// saved list restricts to its toolsets.
+fn apply_profile_toolset_config(registry: &mut ToolRegistry, home: &crate::home::ProfileHome) {
+    let config = crate::web_common::config_file(home);
+    let disabled = config
+        .get("agent")
+        .and_then(|agent| agent.get("disabled_toolsets"))
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(Value::as_str)
+                .map(|value| value.to_owned())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let platform = config
+        .get("platform_toolsets")
+        .and_then(|value| value.get("cli"))
+        .and_then(Value::as_array);
+    if let Some(selected) = platform {
+        if !selected.is_empty() {
+            let tokens = selected
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|value| value.to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            let all = tokens
+                .iter()
+                .any(|value| value == "*" || value == "all" || value == "hermes-cli");
+            if !all {
+                let known = crate::toolset_catalog::builtin_names();
+                registry.retain(|name| {
+                    if name.starts_with("mcp__") {
+                        return true;
+                    }
+                    if !known
+                        .iter()
+                        .any(|toolset| toolset_allows_tool(toolset, name))
+                    {
+                        // Tools outside the configurable groups (desktop UI,
+                        // plugins, provider lanes) are not removed by a builtin
+                        // selection; `agent.disabled_toolsets` still applies.
+                        return true;
+                    }
+                    tokens
+                        .iter()
+                        .any(|toolset| toolset_allows_tool(toolset, name))
+                });
+            }
+        }
+    }
+    if !disabled.is_empty() {
+        let tokens = disabled
+            .into_iter()
+            .map(|value| value.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        registry.retain(|name| {
+            !tokens
+                .iter()
+                .any(|toolset| toolset_allows_tool(toolset, name))
+        });
     }
 }
 

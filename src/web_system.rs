@@ -217,7 +217,7 @@ fn stats(request: &Request) -> Response {
     info.insert("python_impl".to_owned(), json!("rust"));
     info.insert(
         "hermes_version".to_owned(),
-        json!(env!("CARGO_PKG_VERSION")),
+        json!(crate::operations::build_version()),
     );
     info.insert(
         "cpu_count".to_owned(),
@@ -1072,7 +1072,7 @@ fn gateway_connection_test(request: &Request, home: &ProfileHome, id: &str) -> R
                 "ok": true,
                 "reachable": true,
                 "baseUrl": Value::Null,
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": crate::operations::build_version(),
             }),
         ),
         "ssh" => {

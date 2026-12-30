@@ -1,0 +1,972 @@
+{
+  "total": 299,
+  "passed": 175,
+  "failed": 124,
+  "missing": [],
+  "mismatches": [
+    {
+      "case_number": 12,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            195,
+            81,
+            158,
+            205
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00c3: invalid continuation byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              195,
+              "utf-8",
+              "invalid continuation byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00c3: invalid continuation byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,195,\"utf-8\",\"invalid continuation byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 16,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            139,
+            24,
+            215,
+            233
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x008b: invalid start byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              139,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x008b: invalid start byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,139,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 19,
+      "fn": "safe_load",
+      "args": [
+        "tab\tseparated"
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.scanner.ScannerError",
+            "message": "while scanning for the next token\nfound character '\\t' that cannot start any token\n  in \"<unicode string>\", line 1, column 4:\n    tab\tseparated\n       ^ (line: 1)",
+            "args": [
+              "while scanning for the next token",
+              null,
+              "found character '\\t' that cannot start any token",
+              {
+                "$repr": "StringMark",
+                "text": "  in \"<unicode string>\", line 1, column 4:\n    tab\tseparated\n       ^ (line: 1)"
+              }
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.scanner.ScannerError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.scanner.ScannerError\",\"message\":\"while scanning for the next token\\nfound character '\\\\t' that cannot start any token\\n  in \\\"<unicode string>\\\", line 1, column 4:\\n    tab\\tseparated\\n       ^ (line: 1)\",\"args\":[\"while scanning for the next token\",null,\"found character '\\\\t' that cannot start any token\",{\"$repr\":\"StringMark\",\"text\":\"  in \\\"<unicode string>\\\", line 1, column 4:\\n    tab\\tseparated\\n       ^ (line: 1)\"}]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.scanner.ScannerError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 21,
+      "fn": "safe_load",
+      "args": [
+        ":"
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.parser.ParserError",
+            "message": "while parsing a block mapping\nexpected <block end>, but found ':'\n  in \"<unicode string>\", line 1, column 1:\n    :\n    ^ (line: 1)",
+            "args": [
+              "while parsing a block mapping",
+              {
+                "$repr": "StringMark",
+                "text": "  in \"<unicode string>\", line 1, column 1:\n    :\n    ^ (line: 1)"
+              },
+              "expected <block end>, but found ':'",
+              {
+                "$repr": "StringMark",
+                "text": "  in \"<unicode string>\", line 1, column 1:\n    :\n    ^ (line: 1)"
+              }
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.parser.ParserError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.parser.ParserError\",\"message\":\"while parsing a block mapping\\nexpected <block end>, but found ':'\\n  in \\\"<unicode string>\\\", line 1, column 1:\\n    :\\n    ^ (line: 1)\",\"args\":[\"while parsing a block mapping\",{\"$repr\":\"StringMark\",\"text\":\"  in \\\"<unicode string>\\\", line 1, column 1:\\n    :\\n    ^ (line: 1)\"},\"expected <block end>, but found ':'\",{\"$repr\":\"StringMark\",\"text\":\"  in \\\"<unicode string>\\\", line 1, column 1:\\n    :\\n    ^ (line: 1)\"}]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.parser.ParserError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 24,
+      "fn": "safe_load",
+      "args": [
+        "key_name-1tab\tseparated"
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.scanner.ScannerError",
+            "message": "while scanning for the next token\nfound character '\\t' that cannot start any token\n  in \"<unicode string>\", line 1, column 14:\n    key_name-1tab\tseparated\n                 ^ (line: 1)",
+            "args": [
+              "while scanning for the next token",
+              null,
+              "found character '\\t' that cannot start any token",
+              {
+                "$repr": "StringMark",
+                "text": "  in \"<unicode string>\", line 1, column 14:\n    key_name-1tab\tseparated\n                 ^ (line: 1)"
+              }
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.scanner.ScannerError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.scanner.ScannerError\",\"message\":\"while scanning for the next token\\nfound character '\\\\t' that cannot start any token\\n  in \\\"<unicode string>\\\", line 1, column 14:\\n    key_name-1tab\\tseparated\\n                 ^ (line: 1)\",\"args\":[\"while scanning for the next token\",null,\"found character '\\\\t' that cannot start any token\",{\"$repr\":\"StringMark\",\"text\":\"  in \\\"<unicode string>\\\", line 1, column 14:\\n    key_name-1tab\\tseparated\\n                 ^ (line: 1)\"}]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.scanner.ScannerError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 25,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            152,
+            1
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x0098: invalid start byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              152,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x0098: invalid start byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,152,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 26,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            38,
+            168,
+            100,
+            51,
+            126
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00a8: invalid start byte\n  in \"<byte string>\", position 1",
+            "args": [
+              "<byte string>",
+              1,
+              168,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00a8: invalid start byte\\n  in \\\"<byte string>\\\", position 1\",\"args\":[\"<byte string>\",1,168,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 27,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            143
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x008f: invalid start byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              143,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x008f: invalid start byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,143,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 28,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            14,
+            192,
+            149,
+            109
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00c0: invalid start byte\n  in \"<byte string>\", position 1",
+            "args": [
+              "<byte string>",
+              1,
+              192,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00c0: invalid start byte\\n  in \\\"<byte string>\\\", position 1\",\"args\":[\"<byte string>\",1,192,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 29,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            76,
+            119,
+            238
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00ee: unexpected end of data\n  in \"<byte string>\", position 2",
+            "args": [
+              "<byte string>",
+              2,
+              238,
+              "utf-8",
+              "unexpected end of data"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00ee: unexpected end of data\\n  in \\\"<byte string>\\\", position 2\",\"args\":[\"<byte string>\",2,238,\"utf-8\",\"unexpected end of data\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 32,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            137,
+            173,
+            76,
+            216
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x0089: invalid start byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              137,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x0089: invalid start byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,137,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 36,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            86,
+            198
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00c6: unexpected end of data\n  in \"<byte string>\", position 1",
+            "args": [
+              "<byte string>",
+              1,
+              198,
+              "utf-8",
+              "unexpected end of data"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00c6: unexpected end of data\\n  in \\\"<byte string>\\\", position 1\",\"args\":[\"<byte string>\",1,198,\"utf-8\",\"unexpected end of data\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 38,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            242,
+            211
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00f2: invalid continuation byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              242,
+              "utf-8",
+              "invalid continuation byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00f2: invalid continuation byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,242,\"utf-8\",\"invalid continuation byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 40,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            241,
+            201,
+            36
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00f1: invalid continuation byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              241,
+              "utf-8",
+              "invalid continuation byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00f1: invalid continuation byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,241,\"utf-8\",\"invalid continuation byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 41,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            169
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00a9: invalid start byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              169,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00a9: invalid start byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,169,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 42,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            38,
+            5,
+            253,
+            185,
+            12
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00fd: invalid start byte\n  in \"<byte string>\", position 2",
+            "args": [
+              "<byte string>",
+              2,
+              253,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00fd: invalid start byte\\n  in \\\"<byte string>\\\", position 2\",\"args\":[\"<byte string>\",2,253,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 43,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            183,
+            151
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00b7: invalid start byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              183,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00b7: invalid start byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,183,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 45,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            142,
+            215
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x008e: invalid start byte\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              142,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x008e: invalid start byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,142,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 46,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            114,
+            249,
+            61,
+            97
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00f9: invalid start byte\n  in \"<byte string>\", position 1",
+            "args": [
+              "<byte string>",
+              1,
+              249,
+              "utf-8",
+              "invalid start byte"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00f9: invalid start byte\\n  in \\\"<byte string>\\\", position 1\",\"args\":[\"<byte string>\",1,249,\"utf-8\",\"invalid start byte\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    },
+    {
+      "case_number": 49,
+      "fn": "safe_load",
+      "args": [
+        {
+          "$bytes": [
+            225,
+            181
+          ]
+        }
+      ],
+      "expected": {
+        "error": {
+          "$error": {
+            "type": "ruamel.yaml.reader.ReaderError",
+            "message": "unacceptable character #x00e1: unexpected end of data\n  in \"<byte string>\", position 0",
+            "args": [
+              "<byte string>",
+              0,
+              225,
+              "utf-8",
+              "unexpected end of data"
+            ]
+          }
+        },
+        "error_type": "ruamel.yaml.reader.ReaderError"
+      },
+      "actual": {
+        "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00e1: unexpected end of data\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,225,\"utf-8\",\"unexpected end of data\"]}}",
+        "error_type": "ValueError"
+      },
+      "from": {
+        "source": "generated"
+      },
+      "at": {
+        "channel": "throw",
+        "path": "$",
+        "kind": "value",
+        "expected_type": "ruamel.yaml.reader.ReaderError",
+        "actual_type": "ValueError",
+        "cause": "error class"
+      }
+    }
+  ],
+  "trend": {
+    "passed": [
+      0,
+      175,
+      175
+    ],
+    "total": 299,
+    "stalled": false
+  },
+  "groups": [
+    {
+      "id": "4121ec7f",
+      "fn": "safe_load",
+      "channel": "throw",
+      "path": "$",
+      "kind": "value",
+      "cause": "error class",
+      "cases": 124,
+      "example": {
+        "case_number": 12,
+        "fn": "safe_load",
+        "args": [
+          {
+            "$bytes": [
+              195,
+              81,
+              158,
+              205
+            ]
+          }
+        ],
+        "expected": {
+          "error": {
+            "$error": {
+              "type": "ruamel.yaml.reader.ReaderError",
+              "message": "unacceptable character #x00c3: invalid continuation byte\n  in \"<byte string>\", position 0",
+              "args": [
+                "<byte string>",
+                0,
+                195,
+                "utf-8",
+                "invalid continuation byte"
+              ]
+            }
+          },
+          "error_type": "ruamel.yaml.reader.ReaderError"
+        },
+        "actual": {
+          "error": "ValueError: {\"$error\":{\"type\":\"ruamel.yaml.reader.ReaderError\",\"message\":\"unacceptable character #x00c3: invalid continuation byte\\n  in \\\"<byte string>\\\", position 0\",\"args\":[\"<byte string>\",0,195,\"utf-8\",\"invalid continuation byte\"]}}",
+          "error_type": "ValueError"
+        },
+        "from": {
+          "source": "generated"
+        },
+        "at": {
+          "channel": "throw",
+          "path": "$",
+          "kind": "value",
+          "expected_type": "ruamel.yaml.reader.ReaderError",
+          "actual_type": "ValueError",
+          "cause": "error class"
+        }
+      }
+    }
+  ],
+  "schema": "rust-anything/diff@1",
+  "at": "2026-12-30T07:36:44Z",
+  "port": "d0fa0d0022180080",
+  "comparison": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "unchecked_messages": 133,
+    "known_diffs": 0,
+    "dropped": 0
+  },
+  "wording_only": 0,
+  "recording": {
+    "problems": [],
+    "notes": [
+      "the recording was made under `python3` (Python 3.15.2) and this run uses `python` (Python 3.15.2): a mismatch may come from the runtime rather than the port. Record again under the runtime the app runs on (`rust-anything record \"C:\\Users\\Richard\\Desktop\\Hermex-OMP\\target\\rust-anything\\upstream-src\\rust\\safe-load-rs\"`) to compare like with like"
+    ],
+    "cases": 299,
+    "generated": 299,
+    "dropped": 0,
+    "legacy": false
+  },
+  "progress": {
+    "passing": 175,
+    "known_failing": 0,
+    "failing": 124,
+    "total": 299,
+    "listed": 0
+  }
+}

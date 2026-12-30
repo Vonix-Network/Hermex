@@ -147,6 +147,7 @@ pub fn normalize(raw: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
             | "--verbose"
             | "--repl"
             | "--tools"
+            | "--no-tools"
             | "-Q"
             | "--quiet" => {
                 if matches!(flag, "--repl" | "--tui" | "--native" | "--tui-native") {

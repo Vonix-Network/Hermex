@@ -13,7 +13,7 @@ metadata:
 
 # Hermes Plugin Build (Rust Port)
 
-Derived from the upstream Hermes Agent v1.0.5 skill `skills/autonomous-ai-agents/hermes-agent/SKILL.md` (skill version 3.3.0, MIT), adapted to this repository's Zeryn Agents Hermes 1:1+ Rust port. Upstream Hermes ships more plugin surfaces than this port; treat this file as the contract of the Rust candidate, not as a description of the full Hermes product.
+Derived from the upstream Hermes Agent v1.1.1 skill `skills/autonomous-ai-agents/hermes-agent/SKILL.md` (MIT), adapted to this repository's Zeryn Agents Hermes 1:1+ Rust port. Upstream Hermes ships more plugin surfaces than this port; treat this file as the contract of the Rust candidate, not as a description of the full Hermes product. Every ported package must carry a detailed description in `plugin.yaml`/its configurator row plus an original-upstream reference in its README; see `plugins/README.md` and `plugins/secure-input/README.md` for the shipped exemplar.
 
 This skill covers native plugin work that exists in this port: manifest authoring and validation, in-process contribution registration, hosted plugin child processes, provider plugins, lifecycle state, and containment audit. It does not cover desktop UI plugins, TUI widgets, pet mascots, catalog search/install commands, or portable Agent Plugins v1 packages.
 

@@ -2,6 +2,28 @@
 
 Native Rust implementation of the Hermes `secure-input` plugin for the Hermex port.
 
+## Original and provenance
+
+This is a Rust port, not a new invention. The oracle named in `src/secure_input.rs` is the Hermes
+`secure-input` plugin package:
+
+| Oracle / related source | What was ported |
+|---|---|
+| `secure-input/__init__.py` | `register(ctx)` hooks, `request_secret` / `list_secrets` tool names and schemas, `pre_tool_call`, `transform_terminal_output`, `transform_tool_result` hook wiring |
+| `secure-input/store.py` | Per-profile secret store (`plugin-data/agent-plugin-secure-input-<hash>/store.json`), 24-hour expiry, session binding, `{{secret:NAME}}` substitution and output scrubbing |
+| `secure-input/discord_form.py` | Private Discord form button / modal interaction and ephemeral acknowledgement contract |
+| Hermes gateway interactive controls | `secret` server request with `SecretKind::Secret`; `InteractiveControlOpener::open_secret` / `InteractiveToolHost::ask_secret` in `src/turns.rs` and `src/gateway.rs` |
+| Hermes tool interception pipeline | Guarded-argument refusal and just-before-run substitution in `src/tools.rs` |
+
+Hermex-native implementation owners: `src/secure_input.rs` (store, tools, validation, scrub),
+`src/tools.rs` (registration/interception/scrubbing), `src/gateway.rs` + `src/turns.rs` (Desktop
+masked prompt), `src/platforms/discord.rs` (button/modal contract), and
+`plugins/secure-input/plugin.yaml` + `__init__.py` (manifest/lifecycle entrypoint markers).
+The plugin is listed and toggled as the `secure_input` toolset in the Desktop configurator
+(`GET /api/tools/toolsets`, `PUT /api/tools/toolsets/secure_input`); its enable state persists in
+`plugins.entries.secure-input.enabled` / `plugins.disabled` and is honored by
+`secure_input::register_if_installed`.
+
 The agent calls `request_secret(name, reason)` to ask for a password, API key or token through a
 secure form instead of the chat:
 

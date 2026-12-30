@@ -11,7 +11,7 @@
 
 use crate::util::hidden_command;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -29,9 +29,9 @@ fn valid_host(host: &str) -> bool {
     !host.is_empty()
         && !host.starts_with('-')
         && host.len() <= 255
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '@' | '[' | ']' | '%'))
+        && host.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '@' | '[' | ']' | '%')
+        })
 }
 
 fn valid_user(user: &str) -> bool {
@@ -124,10 +124,7 @@ fn proxy_ws_client(mut client: TcpStream, upstream_port: u16) {
             return;
         }
     }
-    let header_end = match request
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-    {
+    let header_end = match request.windows(4).position(|window| window == b"\r\n\r\n") {
         Some(index) => index + 4,
         None => return,
     };
@@ -195,10 +192,14 @@ impl TunnelCleanup {
         let mut command = hidden_command("ssh");
         command
             .arg("-T")
-            .arg("-o").arg("BatchMode=yes")
-            .arg("-o").arg("ConnectTimeout=4")
-            .arg("-o").arg("StrictHostKeyChecking=accept-new")
-            .arg("-o").arg("LogLevel=ERROR");
+            .arg("-o")
+            .arg("BatchMode=yes")
+            .arg("-o")
+            .arg("ConnectTimeout=4")
+            .arg("-o")
+            .arg("StrictHostKeyChecking=accept-new")
+            .arg("-o")
+            .arg("LogLevel=ERROR");
         if let Some(port) = self.port {
             if port > 0 && port <= 65535 {
                 command.arg("-p").arg(port.to_string());
@@ -247,6 +248,7 @@ struct Tunnel {
     local_gateway: u16,
     token: String,
     profile: String,
+    backend_version: String,
     remote_host: String,
     key: String,
 }
@@ -282,7 +284,9 @@ const REMOTE_HTTP_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const ROSTER_CACHE_TTL: Duration = Duration::from_secs(30);
 
 fn connection_init_guard(connection_id: &str) -> Arc<Mutex<()>> {
-    let mut guards = TUNNELS_INIT.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut guards = TUNNELS_INIT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     Arc::clone(
         guards
             .entry(connection_id.to_owned())
@@ -392,14 +396,11 @@ impl Target {
             .and_then(Value::as_u64)
             .or(port_from_host);
         let key_path = get_str(&["keyPath", "sshKeyPath"]);
-        if !key_path.is_empty()
-            && (key_path.starts_with('-') || key_path.contains('\0'))
-        {
+        if !key_path.is_empty() && (key_path.starts_with('-') || key_path.contains('\0')) {
             return Err("invalid SSH key path".into());
         }
         let remote_path = get_str(&["remoteHermesPath", "sshRemoteHermesPath"]);
-        let flavor = get_str(&["remoteFlavor", "sshRemoteFlavor"])
-            .to_ascii_lowercase();
+        let flavor = get_str(&["remoteFlavor", "sshRemoteFlavor"]).to_ascii_lowercase();
         let flavor = match flavor.as_str() {
             "hermes" | "hermex" => flavor,
             _ => "auto".to_owned(),
@@ -461,11 +462,16 @@ impl Target {
         let mut command = hidden_command("ssh");
         command
             .arg("-T")
-            .arg("-o").arg("BatchMode=yes")
-            .arg("-o").arg("ConnectTimeout=5")
-            .arg("-o").arg("StrictHostKeyChecking=accept-new")
-            .arg("-o").arg("LogLevel=ERROR")
-            .arg("-o").arg("ServerAliveInterval=15");
+            .arg("-o")
+            .arg("BatchMode=yes")
+            .arg("-o")
+            .arg("ConnectTimeout=5")
+            .arg("-o")
+            .arg("StrictHostKeyChecking=accept-new")
+            .arg("-o")
+            .arg("LogLevel=ERROR")
+            .arg("-o")
+            .arg("ServerAliveInterval=15");
         if let Some(port) = self.port {
             if port > 0 && port <= 65535 {
                 command.arg("-p").arg(port.to_string());
@@ -488,6 +494,58 @@ impl Target {
             self.remote_path,
             self.profile,
             self.flavor
+        )
+    }
+
+    /// Remote update command for a Hermex-flavored target. Mirrors the serve
+    /// command's home/flavor/binary resolution, then runs the unified updater
+    /// and reports sentinel lines with the pre/post `--version` and exit code.
+    /// Upstream Hermes targets exit after printing their protocol so the
+    /// caller refuses without running a Hermes update.
+    fn remote_update_script(&self, correlation_id: &str) -> String {
+        let flavor = shell_quote(&self.flavor);
+        let explicit = shell_quote(self.remote_path.trim());
+        let profile = shell_quote(&self.profile);
+        let correlation = shell_quote(correlation_id);
+        format!(
+            r#"flavor={flavor}; explicit={explicit}; home=""
+if [ -n "$explicit" ]; then home="$explicit"; else
+  case "$flavor" in
+    hermex) home="$HOME/.hermex" ;;
+    hermes) home="$HOME/.hermes" ;;
+    *) if [ -d "$HOME/.hermex" ]; then home="$HOME/.hermex"; flavor=hermex; elif [ -d "$HOME/.hermes" ]; then home="$HOME/.hermes"; flavor=hermes; fi ;;
+  esac
+fi
+if [ -z "$home" ] || [ ! -d "$home" ]; then echo 'HERMEX_ERROR=No Hermex or Hermes home found on the remote host'; exit 3; fi
+if [ "$flavor" = "auto" ]; then
+  case "$home" in */.hermex|*/.hermex/*) flavor=hermex ;; */.hermes|*/.hermes/*) flavor=hermes ;; esac
+fi
+if [ "$flavor" = "auto" ]; then
+  if [ -x "$HOME/.local/bin/hermex" ] || [ -x "$home/bin/hermex" ] || command -v hermex >/dev/null 2>&1; then flavor=hermex; else flavor=hermes; fi
+fi
+printf 'HERMEX_PROTOCOL=%s\n' "$flavor"
+printf 'HERMEX_HOME=%s\n' "$home"
+if [ "$flavor" != "hermex" ]; then exit 0; fi
+bin=""
+for candidate in "$HOME/.local/bin/hermex" "$home/bin/hermex" "$HOME/.hermex/bin/hermex" hermex; do
+  if [ -x "$candidate" ] || command -v "$candidate" >/dev/null 2>&1; then bin="$candidate"; break; fi
+done
+if [ -z "$bin" ]; then echo 'HERMEX_ERROR=Hermex CLI is not installed on the remote host'; exit 4; fi
+printf 'HERMEX_BIN=%s\n' "$bin"
+printf 'HERMEX_CORRELATION=%s\n' {correlation}
+pre=$("$bin" --version 2>&1 | head -n 1)
+printf 'HERMEX_PRE_VERSION=%s\n' "$pre"
+set +e
+output=$(env HERMEX_HOME="$home" HERMEX_NO_TUI=1 HERMEX_FORCE_TUI=0 NO_COLOR=1 CI=1 "$bin" --profile {profile} update --yes --no-gateway-restart 2>&1)
+rc=$?
+set -e
+printf 'HERMEX_UPDATE_EXIT=%s\n' "$rc"
+post=$("$bin" --version 2>&1 | head -n 1)
+printf 'HERMEX_POST_VERSION=%s\n' "$post"
+printf '%s\n' 'HERMEX_UPDATE_OUTPUT_BEGIN'
+printf '%s\n' "$output"
+printf '%s\n' 'HERMEX_UPDATE_OUTPUT_END'
+exit 0"#
         )
     }
 
@@ -551,6 +609,7 @@ struct Readiness {
     gateway_port: u16,
     token: String,
     profile: String,
+    backend_version: String,
 }
 
 fn parse_hermes_ready_port(line: &str) -> Option<u16> {
@@ -621,7 +680,10 @@ fn read_readiness(
     loop {
         let now = Instant::now();
         if now >= deadline {
-            let detail = stderr_log.lock().map(|s| s.trim().to_owned()).unwrap_or_default();
+            let detail = stderr_log
+                .lock()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
             return Err(if detail.is_empty() {
                 "timed out waiting for remote backend readiness".to_owned()
             } else {
@@ -649,6 +711,7 @@ fn read_readiness(
                         gateway_port: port,
                         token: fallback_token.to_owned(),
                         profile: fallback_profile.to_owned(),
+                        backend_version: String::new(),
                     });
                 }
                 if line.starts_with('{') {
@@ -672,12 +735,18 @@ fn read_readiness(
                                 .and_then(Value::as_str)
                                 .unwrap_or(fallback_profile)
                                 .to_owned();
+                            let backend_version = value
+                                .get("version")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned();
                             return Ok(Readiness {
                                 protocol: protocol.unwrap_or(Protocol::Hermex),
                                 web_port: web_port as u16,
                                 gateway_port: gateway_port as u16,
                                 token,
                                 profile,
+                                backend_version,
                             });
                         }
                     }
@@ -687,7 +756,10 @@ fn read_readiness(
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    let detail = stderr_log.lock().map(|s| s.trim().to_owned()).unwrap_or_default();
+    let detail = stderr_log
+        .lock()
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
     Err(if detail.is_empty() {
         "remote serve exited without a readiness line".to_owned()
     } else {
@@ -699,7 +771,14 @@ fn wait_health(local_web: u16, token: &str, timeout: Duration) -> Result<(), Str
     let deadline = Instant::now() + timeout;
     let mut last = String::from("not attempted");
     while Instant::now() < deadline {
-        match http_request(local_web, token, "GET", "/api/health", None, Duration::from_secs(4)) {
+        match http_request(
+            local_web,
+            token,
+            "GET",
+            "/api/health",
+            None,
+            Duration::from_secs(4),
+        ) {
             Ok((200..=299, _)) => return Ok(()),
             Ok((status, _)) => last = format!("HTTP {status}"),
             Err(error) => last = error,
@@ -816,7 +895,8 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
     let mut forward = target.ssh_base();
     forward
         .arg("-N")
-        .arg("-o").arg("ExitOnForwardFailure=yes")
+        .arg("-o")
+        .arg("ExitOnForwardFailure=yes")
         .arg("-L")
         .arg(format!("127.0.0.1:{local_web}:127.0.0.1:{remote_web}"));
     if protocol == Protocol::Hermex {
@@ -902,6 +982,7 @@ fn ensure_tunnel(payload: &Value) -> Result<Value, String> {
         local_gateway,
         token: readiness.token,
         profile: readiness.profile,
+        backend_version: readiness.backend_version,
         remote_host: target.host.clone(),
         key,
     };
@@ -926,6 +1007,7 @@ fn info_json(tunnel: &Tunnel) -> Value {
         "localWebPort": tunnel.local_web,
         "localGatewayPort": tunnel.local_gateway,
         "wsProxyPort": tunnel.ws_proxy.as_ref().map(|proxy| proxy.port),
+        "backendVersion": tunnel.backend_version,
     })
 }
 
@@ -945,10 +1027,10 @@ fn ws_url_for(payload: &Value) -> Result<Value, String> {
         .get("localWebPort")
         .and_then(Value::as_u64)
         .ok_or_else(|| "tunnel has no local web port".to_owned())? as u16;
-    let local_gateway = info
-        .get("localGatewayPort")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "tunnel has no local gateway port".to_owned())? as u16;
+    let local_gateway =
+        info.get("localGatewayPort")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "tunnel has no local gateway port".to_owned())? as u16;
     let token = info
         .get("token")
         .and_then(Value::as_str)
@@ -1098,7 +1180,11 @@ pub fn api(payload: &Value) -> Result<Value, String> {
         .get("localWebPort")
         .and_then(Value::as_u64)
         .unwrap_or(0) as u16;
-    let token = info.get("token").and_then(Value::as_str).unwrap_or("").to_owned();
+    let token = info
+        .get("token")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     let path = payload
         .get("path")
         .and_then(Value::as_str)
@@ -1116,7 +1202,7 @@ pub fn api(payload: &Value) -> Result<Value, String> {
         .get("timeoutMs")
         .and_then(Value::as_u64)
         .unwrap_or(REMOTE_HTTP_DEFAULT_TIMEOUT.as_millis() as u64)
-        .clamp(1_000, 30_000);
+        .clamp(1_000, 60_000);
     let timeout = Duration::from_millis(timeout_ms);
     let (status, value) = http_request(local_web, &token, &method, path, body, timeout)?;
     if status == 404 {
@@ -1143,7 +1229,9 @@ pub fn roster(payload: &Value) -> Result<Value, String> {
         .unwrap_or(0) as u16;
     let cache_key = format!(
         "{}|{}|{}",
-        info.get("connectionId").and_then(Value::as_str).unwrap_or(""),
+        info.get("connectionId")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
         info.get("profile").and_then(Value::as_str).unwrap_or(""),
         local_web
     );
@@ -1154,7 +1242,11 @@ pub fn roster(payload: &Value) -> Result<Value, String> {
             }
         }
     }
-    let token = info.get("token").and_then(Value::as_str).unwrap_or("").to_owned();
+    let token = info
+        .get("token")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     let response = http_request(
         local_web,
         &token,
@@ -1237,19 +1329,573 @@ pub fn disconnect_all() -> usize {
     count
 }
 
+fn drop_tunnel(connection_id: &str) -> bool {
+    let removed = if let Ok(mut map) = TUNNELS.lock() {
+        map.remove(connection_id)
+    } else {
+        None
+    };
+    if let Some(tunnel) = removed {
+        drop(tunnel);
+        true
+    } else {
+        false
+    }
+}
+
 pub fn disconnect(payload: &Value) -> Result<Value, String> {
     let connection_id = payload
         .get("connectionId")
         .or_else(|| payload.get("id"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    if let Ok(mut map) = TUNNELS.lock() {
-        if let Some(tunnel) = map.remove(connection_id) {
-            drop(tunnel);
-            return Ok(json!({"ok": true, "disconnected": true}));
+    let disconnected = drop_tunnel(connection_id);
+    if !connection_id.is_empty() {
+        clear_tunnel_failure(connection_id);
+    }
+    Ok(json!({"ok": true, "disconnected": disconnected}))
+}
+
+// ── Desktop-managed SSH update ───────────────────────────────────────────
+
+const REMOTE_UPDATE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const REMOTE_UPDATE_OUTPUT_LIMIT: usize = 500;
+
+static MANAGED_UPDATES: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct ManagedUpdateLease {
+    connection_id: String,
+}
+
+impl Drop for ManagedUpdateLease {
+    fn drop(&mut self) {
+        if let Ok(mut active) = MANAGED_UPDATES.lock() {
+            active.remove(&self.connection_id);
         }
     }
-    Ok(json!({"ok": true, "disconnected": false}))
+}
+
+fn claim_managed_update(connection_id: &str) -> Option<ManagedUpdateLease> {
+    let mut active = MANAGED_UPDATES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if !active.insert(connection_id.to_owned()) {
+        return None;
+    }
+    Some(ManagedUpdateLease {
+        connection_id: connection_id.to_owned(),
+    })
+}
+
+fn managed_correlation_id(payload: &Value) -> String {
+    let supplied = payload
+        .get("correlationId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if (8..=64).contains(&supplied.len())
+        && supplied
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    {
+        return supplied.to_owned();
+    }
+    hermes_agent_rs::web_common::random_secret_hex(16)
+}
+
+fn managed_receipt(
+    correlation_id: &str,
+    outcome: &str,
+    pre_version: &str,
+    post_version: &str,
+    stop_reason: Option<&str>,
+) -> Value {
+    let mut receipt = serde_json::Map::new();
+    receipt.insert("correlationId".into(), json!(correlation_id));
+    receipt.insert("outcome".into(), json!(outcome));
+    if !pre_version.is_empty() {
+        receipt.insert("preVersion".into(), json!(pre_version));
+    }
+    if !post_version.is_empty() {
+        receipt.insert("postVersion".into(), json!(post_version));
+    }
+    if let Some(reason) = stop_reason.filter(|reason| !reason.is_empty()) {
+        receipt.insert("stopReason".into(), json!(reason));
+    }
+    receipt.insert("userAction".into(), Value::Null);
+    Value::Object(receipt)
+}
+
+fn refused_managed_update(connection_id: &str, correlation_id: &str, message: &str) -> Value {
+    json!({
+        "connectionId": connection_id,
+        "correlationId": correlation_id,
+        "ok": false,
+        "updateOk": false,
+        "restoreOk": true,
+        "outcome": "refused",
+        "exitCode": Value::Null,
+        "receipt": Value::Null,
+        "scopes": [],
+        "error": message,
+        "message": message,
+    })
+}
+
+fn failed_managed_update(
+    connection_id: &str,
+    correlation_id: &str,
+    profile: &str,
+    exit_code: Option<i32>,
+    pre_version: &str,
+    post_version: &str,
+    reason: &str,
+    message: &str,
+) -> Value {
+    let receipt = managed_receipt(
+        correlation_id,
+        "failed",
+        pre_version,
+        post_version,
+        Some(reason),
+    );
+    json!({
+        "connectionId": connection_id,
+        "correlationId": correlation_id,
+        "ok": false,
+        "updateOk": false,
+        "restoreOk": true,
+        "outcome": "update-failed",
+        "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
+        "receipt": receipt,
+        "scopes": [{ "profile": profile, "restored": true }],
+        "error": reason,
+        "message": message,
+    })
+}
+
+fn run_remote_script(
+    target: &Target,
+    script: &str,
+    timeout: Duration,
+) -> Result<(i32, String, String), String> {
+    let mut command = target.ssh_base();
+    command
+        .arg(target.destination())
+        .arg(script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not start ssh: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "ssh stdout unavailable".to_owned())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "ssh stderr unavailable".to_owned())?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut text = String::new();
+        let _ = reader.read_to_string(&mut text);
+        text
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut text = String::new();
+        let _ = reader.read_to_string(&mut text);
+        text
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err("remote update timed out".to_owned());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(format!("remote update process failed: {error}"));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok((status.code().unwrap_or(-1), stdout, stderr))
+}
+
+#[derive(Default)]
+struct RemoteUpdateObservation {
+    protocol: String,
+    error: Option<String>,
+    exit_code: Option<i32>,
+    pre_version: String,
+    post_version: String,
+    output: String,
+}
+
+fn parse_remote_update_observation(raw: &str) -> RemoteUpdateObservation {
+    let mut observation = RemoteUpdateObservation::default();
+    let mut in_output = false;
+    for line in raw.lines() {
+        let line = line.trim_end_matches('\r');
+        if line == "HERMEX_UPDATE_OUTPUT_BEGIN" {
+            in_output = true;
+            continue;
+        }
+        if line == "HERMEX_UPDATE_OUTPUT_END" {
+            in_output = false;
+            continue;
+        }
+        if in_output {
+            if !observation.output.is_empty() {
+                observation.output.push('\n');
+            }
+            observation.output.push_str(line);
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("HERMEX_PROTOCOL=") {
+            observation.protocol = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("HERMEX_ERROR=") {
+            observation.error = Some(value.trim().to_owned());
+        } else if let Some(value) = line.strip_prefix("HERMEX_UPDATE_EXIT=") {
+            observation.exit_code = value.trim().parse::<i32>().ok();
+        } else if let Some(value) = line.strip_prefix("HERMEX_PRE_VERSION=") {
+            observation.pre_version = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("HERMEX_POST_VERSION=") {
+            observation.post_version = value.trim().to_owned();
+        }
+    }
+    observation
+}
+
+/// Reduce a `--version` line (or a bare version) to the bare version token.
+fn normalized_remote_version(raw: &str) -> String {
+    let line = raw.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        return String::new();
+    }
+    for token in line.split_whitespace() {
+        let cleaned = token
+            .trim_matches(|character: char| matches!(character, ',' | ';' | '(' | ')' | '[' | ']'));
+        if hermes_agent_rs::operations::parse_build_version(cleaned).is_some() {
+            return cleaned.trim_start_matches(['v', 'V']).to_owned();
+        }
+    }
+    line.to_owned()
+}
+
+fn last_output_line(output: &str) -> String {
+    output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(REMOTE_UPDATE_OUTPUT_LIMIT)
+        .collect()
+}
+
+fn reconnect_payload(payload: &Value, target: &Target) -> Value {
+    if payload.get("connection").is_some_and(Value::is_object) {
+        return payload.clone();
+    }
+    json!({
+        "connection": {
+            "id": target.connection_id,
+            "kind": "ssh",
+            "host": target.host,
+            "user": target.user,
+            "port": target.port,
+            "keyPath": target.key_path,
+            "remoteHermesPath": target.remote_path,
+            "remoteFlavor": target.flavor,
+            "remoteProfile": target.profile,
+        },
+        "connectionId": target.connection_id,
+        "profile": target.profile,
+    })
+}
+
+fn verify_reconnected_version(
+    payload: &Value,
+    target: &Target,
+    expected_version: &str,
+) -> Result<(), String> {
+    let reconnect = reconnect_payload(payload, target);
+    let info = ensure_tunnel(&reconnect)?;
+    let local_web = info
+        .get("localWebPort")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u16;
+    let token = info
+        .get("token")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let (status, value) = http_request(
+        local_web,
+        &token,
+        "GET",
+        "/api/health",
+        None,
+        Duration::from_secs(5),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!(
+            "reconnected remote /api/health returned HTTP {status}"
+        ));
+    }
+    let health_version =
+        normalized_remote_version(value.get("version").and_then(Value::as_str).unwrap_or(""));
+    if health_version.is_empty() {
+        return Err("reconnected remote did not report its version".to_owned());
+    }
+    if !hermes_agent_rs::operations::same_build_version(&health_version, expected_version) {
+        return Err(format!(
+            "reconnected remote reports v{health_version}, expected v{expected_version}"
+        ));
+    }
+    Ok(())
+}
+
+/// Desktop-managed update for a registered Hermex SSH connection. Refuses
+/// upstream Hermes targets honestly; for Hermex it runs
+/// `hermex update --yes --no-gateway-restart` on the remote, verifies the
+/// binary version before/after, cycles the tunnel so the next dial runs the new
+/// binary, and returns the renderer's `DesktopManagedConnectionUpdateResult`.
+pub fn update_managed(payload: &Value) -> Result<Value, String> {
+    let connection = payload
+        .get("connection")
+        .filter(|value| value.is_object())
+        .unwrap_or(payload);
+    let requested_id = payload
+        .get("connectionId")
+        .or_else(|| connection.get("id"))
+        .or_else(|| connection.get("connectionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let correlation_id = managed_correlation_id(payload);
+    if connection
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind != "ssh")
+    {
+        return Ok(refused_managed_update(
+            &requested_id,
+            &correlation_id,
+            "Only registered SSH connections can use managed remote updates.",
+        ));
+    }
+    let target = match Target::from_payload(payload) {
+        Ok(target) => target,
+        Err(error) => {
+            return Ok(refused_managed_update(
+                &requested_id,
+                &correlation_id,
+                &format!("Invalid SSH connection: {error}"),
+            ));
+        }
+    };
+    let connection_id = if requested_id.is_empty() {
+        target.connection_id.clone()
+    } else {
+        requested_id
+    };
+    let Some(_lease) = claim_managed_update(&connection_id) else {
+        return Ok(refused_managed_update(
+            &connection_id,
+            &correlation_id,
+            "A managed update is already in progress for this connection.",
+        ));
+    };
+    let script = target.remote_update_script(&correlation_id);
+    let (ssh_code, stdout, stderr) =
+        match run_remote_script(&target, &script, REMOTE_UPDATE_TIMEOUT) {
+            Ok(result) => result,
+            Err(error) => {
+                return Ok(failed_managed_update(
+                    &connection_id,
+                    &correlation_id,
+                    &target.profile,
+                    None,
+                    "",
+                    "",
+                    &error,
+                    &format!("Could not run the remote Hermex update over SSH: {error}"),
+                ));
+            }
+        };
+    let observation = parse_remote_update_observation(&stdout);
+    if observation.protocol == "hermes" {
+        return Ok(refused_managed_update(
+            &connection_id,
+            &correlation_id,
+            "Hermex Desktop cannot update an upstream Hermes installation. Update Hermes manually on that machine, or point this connection at a Hermex install.",
+        ));
+    }
+    if let Some(error) = observation.error {
+        return Ok(failed_managed_update(
+            &connection_id,
+            &correlation_id,
+            &target.profile,
+            None,
+            "",
+            "",
+            &error,
+            &format!("Remote Hermex update could not start: {error}"),
+        ));
+    }
+    let Some(exit_code) = observation.exit_code else {
+        let detail = if !stderr.trim().is_empty() {
+            stderr
+                .trim()
+                .chars()
+                .take(REMOTE_UPDATE_OUTPUT_LIMIT)
+                .collect::<String>()
+        } else {
+            format!("SSH command exited with status {ssh_code} without a managed-update result")
+        };
+        return Ok(failed_managed_update(
+            &connection_id,
+            &correlation_id,
+            &target.profile,
+            None,
+            "",
+            "",
+            &detail,
+            &format!("Remote Hermex update did not report a result: {detail}"),
+        ));
+    };
+    let pre = normalized_remote_version(&observation.pre_version);
+    let post = normalized_remote_version(&observation.post_version);
+    if exit_code != 0 {
+        let tail = last_output_line(&observation.output);
+        let reason = if tail.is_empty() {
+            format!("remote update exited with status {exit_code}")
+        } else {
+            tail
+        };
+        return Ok(failed_managed_update(
+            &connection_id,
+            &correlation_id,
+            &target.profile,
+            Some(exit_code),
+            &pre,
+            &post,
+            &reason,
+            &format!("Remote Hermex update failed (exit {exit_code}): {reason}"),
+        ));
+    }
+    if pre != post && !post.is_empty() {
+        drop_tunnel(&connection_id);
+        clear_tunnel_failure(&connection_id);
+        let restore_error = verify_reconnected_version(payload, &target, &post).err();
+        let restore_ok = restore_error.is_none();
+        let receipt = managed_receipt(&correlation_id, "success", &pre, &post, None);
+        let outcome = if restore_ok {
+            "updated"
+        } else {
+            "restore-failed"
+        };
+        let scopes = if restore_ok {
+            json!([{ "profile": target.profile, "restored": true }])
+        } else {
+            json!([{
+                "profile": target.profile,
+                "restored": false,
+                "error": restore_error.clone().unwrap_or_default(),
+            }])
+        };
+        let message = if restore_ok {
+            format!(
+                "Remote Hermex updated from v{pre} to v{post}; the connection is now running the new backend."
+            )
+        } else {
+            format!(
+                "Remote Hermex was updated to v{post}, but reconnecting failed: {}. Reconnect this machine to use the new binary.",
+                restore_error.clone().unwrap_or_default()
+            )
+        };
+        let mut result = json!({
+            "connectionId": connection_id,
+            "correlationId": correlation_id,
+            "ok": restore_ok,
+            "updateOk": true,
+            "restoreOk": restore_ok,
+            "outcome": outcome,
+            "exitCode": exit_code,
+            "receipt": receipt,
+            "scopes": scopes,
+            "message": message,
+        });
+        if let Some(error) = restore_error {
+            result["error"] = json!(error);
+        }
+        return Ok(result);
+    }
+    let lower = observation.output.to_ascii_lowercase();
+    if lower.contains("already up to date") && pre == post {
+        let label = if pre.is_empty() {
+            "unknown"
+        } else {
+            pre.as_str()
+        };
+        let receipt = managed_receipt(&correlation_id, "up-to-date", &pre, &post, None);
+        return Ok(json!({
+            "connectionId": connection_id,
+            "correlationId": correlation_id,
+            "ok": true,
+            "updateOk": true,
+            "restoreOk": true,
+            "outcome": "updated",
+            "exitCode": exit_code,
+            "receipt": receipt,
+            "scopes": [{ "profile": target.profile, "restored": true }],
+            "message": format!("Remote Hermex is already up to date (v{label})."),
+        }));
+    }
+    let tail = last_output_line(&observation.output);
+    let reason = if tail.is_empty() {
+        "remote updater did not replace the binary".to_owned()
+    } else {
+        format!("remote updater did not replace the binary: {tail}")
+    };
+    let label = if pre.is_empty() {
+        "unknown"
+    } else {
+        pre.as_str()
+    };
+    let message = format!(
+        "Remote updater exited 0, but the installed Hermex binary is still v{label}. Nothing was replaced; in-place remote updates are not supported on this remote installation, so update Hermex manually on that machine."
+    );
+    Ok(failed_managed_update(
+        &connection_id,
+        &correlation_id,
+        &target.profile,
+        Some(exit_code),
+        &pre,
+        &post,
+        &reason,
+        &message,
+    ))
 }
 
 #[cfg(test)]
@@ -1300,11 +1946,115 @@ mod tests {
             profile: "default".into(),
             flavor: "hermes".into(),
         };
-        let script = target.remote_serve_command(&"ab".repeat(32), &"cd".repeat(8), &"ef".repeat(16));
+        let script =
+            target.remote_serve_command(&"ab".repeat(32), &"cd".repeat(8), &"ef".repeat(16));
         assert!(script.contains("hermes serve") || script.contains("serve --isolated"));
         assert!(script.contains("--ssh-session-token-file"));
         assert!(script.contains("--ssh-owner-nonce"));
         assert!(script.contains("HERMEX_PROTOCOL"));
         assert!(script.contains(".hermes/desktop-ssh"));
+    }
+
+    #[test]
+    fn managed_update_script_quotes_inputs_and_refuses_non_hermex_before_update() {
+        let target = Target::from_payload(&json!({
+            "connection": {
+                "id": "conn-2",
+                "kind": "ssh",
+                "host": "box",
+                "user": "u",
+                "remoteHermesPath": "/opt/it's hermex",
+                "remoteFlavor": "auto",
+                "remoteProfile": "work"
+            },
+            "connectionId": "conn-2"
+        }))
+        .unwrap();
+        let script = target.remote_update_script("corr-1234");
+        assert!(script.contains("flavor='auto'"));
+        assert!(script.contains("explicit='/opt/it'\\''s hermex'"));
+        assert!(script.contains("--profile 'work'"));
+        assert!(script.contains("HERMEX_PRE_VERSION="));
+        assert!(script.contains("HERMEX_POST_VERSION="));
+        assert!(script.contains("HERMEX_UPDATE_EXIT="));
+        assert!(script.contains("HERMEX_UPDATE_OUTPUT_BEGIN"));
+        assert!(script.contains("update --yes --no-gateway-restart"));
+        let guard = script
+            .find("if [ \"$flavor\" != \"hermex\" ]; then exit 0; fi")
+            .unwrap();
+        let update = script.find("update --yes --no-gateway-restart").unwrap();
+        assert!(
+            guard < update,
+            "upstream Hermes must exit before running update"
+        );
+    }
+
+    #[test]
+    fn parses_managed_update_observation_and_versions() {
+        let raw = "\
+HERMEX_PROTOCOL=hermex
+HERMEX_HOME=/home/u/.hermex
+HERMEX_BIN=/home/u/.local/bin/hermex
+HERMEX_PRE_VERSION=Hermex v1.1.2-rs (2026.9.24) · stable
+HERMEX_UPDATE_EXIT=0
+HERMEX_POST_VERSION=Hermex v1.1.2-p1-rs (2026.9.24) · stable
+HERMEX_UPDATE_OUTPUT_BEGIN
+→ Checking for updates...
+✓ Hermex upgraded: v1.1.2-rs → v1.1.2-p1-rs
+  Release archive SHA-256: abc
+HERMEX_UPDATE_OUTPUT_END
+";
+        let observation = parse_remote_update_observation(raw);
+        assert_eq!(observation.protocol, "hermex");
+        assert_eq!(observation.exit_code, Some(0));
+        assert_eq!(observation.error, None);
+        assert_eq!(
+            normalized_remote_version(&observation.pre_version),
+            "1.1.2-rs"
+        );
+        assert_eq!(
+            normalized_remote_version(&observation.post_version),
+            "1.1.2-p1-rs"
+        );
+        assert!(observation.output.contains("Hermex upgraded"));
+        assert_eq!(
+            last_output_line(&observation.output),
+            "Release archive SHA-256: abc"
+        );
+    }
+
+    #[test]
+    fn managed_update_refuses_non_ssh_and_invalid_payloads_without_running_ssh() {
+        let local = update_managed(&json!({
+            "connection": { "id": "local", "kind": "local" },
+            "connectionId": "local",
+            "correlationId": "corr-local"
+        }))
+        .unwrap();
+        assert_eq!(local["outcome"], "refused");
+        assert_eq!(local["ok"], false);
+        assert_eq!(local["connectionId"], "local");
+        assert_eq!(local["correlationId"], "corr-local");
+        assert!(local["receipt"].is_null());
+        assert_eq!(local["scopes"], json!([]));
+
+        let invalid = update_managed(&json!({
+            "connection": { "id": "bad", "kind": "ssh", "host": "-oProxyCommand=evil" },
+            "connectionId": "bad"
+        }))
+        .unwrap();
+        assert_eq!(invalid["outcome"], "refused");
+        assert!(invalid["message"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid SSH connection"));
+        assert!(!invalid["correlationId"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn managed_update_busy_gate_refuses_second_update() {
+        let _lease = claim_managed_update("conn-busy").expect("first claim");
+        assert!(claim_managed_update("conn-busy").is_none());
+        assert!(claim_managed_update("conn-other").is_some());
     }
 }

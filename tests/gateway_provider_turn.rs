@@ -796,7 +796,8 @@ async fn desktop_empty_toolset_session_uses_provider_turn() {
     let (requests, _raw_requests) = server.finish_with_raw();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["stream"], true);
-    assert_eq!(requests[0]["messages"][0]["content"], "hello desktop");
+    assert_eq!(requests[0]["messages"][0]["role"], "system");
+    assert_eq!(requests[0]["messages"][1]["content"], "hello desktop");
     harness.shutdown().await;
 }
 
@@ -846,7 +847,8 @@ async fn gui_empty_toolset_session_uses_provider_turn_and_streams() {
     let (requests, _raw_requests) = server.finish_with_raw();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["stream"], true);
-    assert_eq!(requests[0]["messages"][0]["content"], "hello gui");
+    assert_eq!(requests[0]["messages"][0]["role"], "system");
+    assert_eq!(requests[0]["messages"][1]["content"], "hello gui");
     harness.shutdown().await;
 }
 
@@ -950,11 +952,16 @@ async fn desktop_provider_streams_first_delta_before_tail_and_commits_once() {
     let messages = request["messages"].as_array().expect("request messages");
     assert_eq!(
         messages.len(),
-        1,
-        "gateway-owned stream sends only the admitted prompt"
+        2,
+        "gateway-owned stream sends system prompt plus the admitted prompt"
     );
-    assert_eq!(messages[0]["role"], "user");
-    assert_eq!(messages[0]["content"], "hello desktop");
+    assert_eq!(messages[0]["role"], "system");
+    assert!(messages[0]["content"]
+        .as_str()
+        .expect("system content")
+        .contains("Hermex"));
+    assert_eq!(messages[1]["role"], "user");
+    assert_eq!(messages[1]["content"], "hello desktop");
 
     tail_gate.release();
     let second = next_event(&mut viewer).await;
@@ -1081,8 +1088,9 @@ async fn gateway_route_owns_the_provider_turn_and_emits_the_existing_lifecycle()
     );
     assert!(!raw_headers.contains("cookie:"));
     assert_eq!(requests[0]["model"], "gateway-fixture");
-    assert_eq!(requests[0]["messages"][0]["role"], "user");
-    assert_eq!(requests[0]["messages"][0]["content"], "hello");
+    assert_eq!(requests[0]["messages"][0]["role"], "system");
+    assert_eq!(requests[0]["messages"][1]["role"], "user");
+    assert_eq!(requests[0]["messages"][1]["content"], "hello");
     assert!(requests[0]["tools"]
         .as_array()
         .unwrap()
@@ -1294,7 +1302,7 @@ async fn interactive_clarify_round_trip_keeps_ping_live_and_persists_in_order() 
         .iter()
         .any(|definition| definition["function"]["name"] == "port_probe_echo"));
     let clarify_result: Value = serde_json::from_str(
-        requests[1]["messages"][2]["content"]
+        requests[1]["messages"][3]["content"]
             .as_str()
             .expect("tool result content"),
     )
@@ -1307,7 +1315,7 @@ async fn interactive_clarify_round_trip_keeps_ping_live_and_persists_in_order() 
         json!(["prod"])
     );
     let rejected: Value = serde_json::from_str(
-        requests[1]["messages"][3]["content"]
+        requests[1]["messages"][4]["content"]
             .as_str()
             .expect("rejected result content"),
     )
@@ -1407,7 +1415,7 @@ async fn capability_surface_is_clarify_only_and_rejects_filesystem_tools() {
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0]["function"]["name"], "clarify");
     let rejected: Value = serde_json::from_str(
-        requests[1]["messages"][2]["content"]
+        requests[1]["messages"][3]["content"]
             .as_str()
             .expect("rejected tool result"),
     )
@@ -1475,7 +1483,7 @@ async fn code_execution_capability_exposes_and_runs_execute_code() {
         .iter()
         .any(|tool| tool["function"]["name"] == "clarify"));
     let script_result: Value = serde_json::from_str(
-        requests[1]["messages"][2]["content"]
+        requests[1]["messages"][3]["content"]
             .as_str()
             .expect("tool result content"),
     )
@@ -1583,7 +1591,7 @@ async fn capability_turn_does_not_load_ambient_web_credentials() {
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0]["function"]["name"], "clarify");
     let rejected: Value = serde_json::from_str(
-        requests[1]["messages"][2]["content"]
+        requests[1]["messages"][3]["content"]
             .as_str()
             .expect("rejected web result"),
     )
@@ -2066,6 +2074,103 @@ async fn empty_success_is_terminal_and_uses_one_transcript_policy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_default_session_carries_profile_system_prompt_and_production_tools() {
+    let server = fixture_server(vec![fixture_response(streaming_final_body("soul-ok"))]);
+    let harness = Harness::start(Some(GatewayProviderConfig::new(
+        server.base_url.clone(),
+        "gateway-fixture",
+    )))
+    .await;
+    fs::write(
+        harness.root.join("SOUL.md"),
+        "SOUL-MARKER: You are Hermex.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(harness.root.join("memories")).unwrap();
+    fs::write(
+        harness.root.join("memories").join("MEMORY.md"),
+        "memory fact: prefers short answers\n",
+    )
+    .unwrap();
+    fs::create_dir_all(harness.root.join("skills").join("demo-skill")).unwrap();
+    fs::write(
+        harness
+            .root
+            .join("skills")
+            .join("demo-skill")
+            .join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: Demo skill.\n---\nDemo body.\n",
+    )
+    .unwrap();
+
+    let mut socket = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut socket).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let _ = call_ok(
+        &mut socket,
+        1,
+        "client.capabilities",
+        json!({"server_requests": true}),
+    )
+    .await;
+    let created = call_ok(
+        &mut socket,
+        2,
+        "session.create",
+        json!({"source": "desktop", "title": "desktop-default"}),
+    )
+    .await;
+    let session_id = created["session_id"].as_str().unwrap().to_owned();
+    socket
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "who are you", "input_id": "soul-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut socket).await;
+    assert_eq!(receipt["result"]["status"], "started", "{receipt}");
+    let (_, terminal) = terminal_events(&mut socket).await;
+    assert_eq!(
+        terminal["params"]["payload"]["status"], "complete",
+        "{terminal}"
+    );
+    assert_eq!(terminal["params"]["payload"]["text"], "soul-ok");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 1);
+    let messages = requests[0]["messages"].as_array().expect("messages array");
+    assert_eq!(messages[0]["role"], "system");
+    let system = messages[0]["content"].as_str().expect("system content");
+    assert!(system.contains("SOUL-MARKER: You are Hermex."), "{system}");
+    assert!(
+        system.contains("memory fact: prefers short answers"),
+        "{system}"
+    );
+    assert!(system.contains("demo-skill"), "{system}");
+    let names: Vec<&str> = requests[0]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|definition| definition["function"]["name"].as_str())
+        .collect();
+    for expected in [
+        "memory",
+        "skills_list",
+        "skill_view",
+        "read_file",
+        "terminal",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "production tool {expected} missing from {names:?}"
+        );
+    }
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn final_quota_failure_precedes_the_durable_assistant_commit() {
     // Eight bounded provider texts stay under MAX_SESSION_TEXT_BYTES; the ninth crosses
     // it once the user rows are charged too. The failed completion must exist in neither
@@ -2340,8 +2445,8 @@ async fn per_session_exclusive_turn_and_execution_generation_are_enforced() {
 
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0]["messages"][0]["content"], "one");
-    assert_eq!(requests[1]["messages"][0]["content"], "two");
+    assert_eq!(requests[0]["messages"][1]["content"], "one");
+    assert_eq!(requests[1]["messages"][1]["content"], "two");
     harness.shutdown().await;
 }
 
@@ -2494,7 +2599,7 @@ async fn interactive_secret_round_trip_saves_privately_and_returns_reference() {
     assert!(names.contains(&"request_secret"), "{names:?}");
     assert!(names.contains(&"list_secrets"), "{names:?}");
 
-    let tool_content = requests[1]["messages"][2]["content"]
+    let tool_content = requests[1]["messages"][3]["content"]
         .as_str()
         .expect("tool result content");
     let result: Value = serde_json::from_str(tool_content).expect("tool result JSON");

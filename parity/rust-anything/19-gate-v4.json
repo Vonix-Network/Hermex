@@ -1,0 +1,232 @@
+{
+  "replay_id": "7916f5c9e1f93a47522916df94ee88a9ea545f66f473d0a546d061a2935dce16",
+  "schema": "rust-anything/gate@1",
+  "at": "2026-12-30T07:34:21Z",
+  "port": "a7fcd5be8677da76",
+  "verifier_id": "9355cb87972789505e9166678af44ebfc3cfd449be1d11d791744cb26bfcb145",
+  "passed": false,
+  "failed": [
+    "fmt",
+    "clippy",
+    "size",
+    "behavior"
+  ],
+  "answer": "differs",
+  "say": "Differs from the original. Tested: 124 of 299 recorded calls differ. Not known: the conditions of hermes_yaml.py: they could not be watched; new inputs: the recorded calls come first. Rests on: 133 error messages not compared, 3 functions kept in the original. Failed checks: fmt, clippy, size, behavior.",
+  "claims_schema": "rust-anything/claims@1",
+  "claims": [
+    {
+      "id": "conditions-unread",
+      "against": "original",
+      "outcome": "not_run",
+      "level": "unknown",
+      "scope": "the conditions of hermes_yaml.py",
+      "inputs": null,
+      "bound": null,
+      "tool": null,
+      "reason": "they could not be watched",
+      "rests_on": [],
+      "next": {
+        "argv": null,
+        "why": "read that part of the original: the tool could not settle it"
+      }
+    },
+    {
+      "id": "behavior",
+      "against": "original",
+      "outcome": "failed",
+      "level": "tested",
+      "scope": "all exports",
+      "inputs": {
+        "count": 299,
+        "source": "recorded",
+        "seed": null
+      },
+      "bound": null,
+      "tool": null,
+      "reason": null,
+      "rests_on": [
+        "error-messages-not-compared:133",
+        "functions-kept-in-the-original:3"
+      ]
+    },
+    {
+      "id": "held-out",
+      "against": "original",
+      "outcome": "not_run",
+      "level": "unknown",
+      "scope": "new inputs",
+      "inputs": null,
+      "bound": null,
+      "tool": null,
+      "reason": "the recorded calls come first",
+      "rests_on": [],
+      "next": {
+        "argv": null,
+        "why": "settle the recorded calls first, then run the gate again"
+      }
+    }
+  ],
+  "behavior": {
+    "matched": 175,
+    "total": 299
+  },
+  "progress": {
+    "passing": 175,
+    "known_failing": 0,
+    "failing": 124,
+    "total": 299,
+    "listed": 0
+  },
+  "checks": [
+    {
+      "name": "fmt",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "not formatted",
+      "fix": "cargo fmt --manifest-path \"rust\\safe-load-rs/Cargo.toml\"",
+      "duration_ms": 464
+    },
+    {
+      "name": "clippy",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "error: unused \"map closure\" when calling `Option::map_or_else` value\n   --> src\\port.rs:267:21\n    |\n267 |               None => pint(s)\n    |  _____________________^\n268 | |                 .map(int_v)\n269 | |                 .or_else(|| pfloat(s).map(flt_v))\n270 | |                 .or_else(|| pdate(s).map(|d| map1(\"$date\", Value::String(d))))\n271 | |                 .map_or_else(|| Value::String(s.to_string()), |v| v),\n    | |____________________________________________________________________^\n    |\n    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#unnecessary_option_map_or_else\n    = note: `-D clippy::unnecessary-option-map-or-else` implied by `-D warnings`\n    = help: to override `-D warnings` add `#[allow(clippy::unnecessary_option_map_or_else)]`\nhelp: consider using `unwrap_or_else`",
+      "fix": "cargo clippy --all-targets --manifest-path \"rust\\safe-load-rs/Cargo.toml\" -- -D warnings, then fix each warning",
+      "duration_ms": 2573
+    },
+    {
+      "name": "cargo test",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "passed",
+      "duration_ms": 5182
+    },
+    {
+      "name": "unsafe",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no unsafe code",
+      "duration_ms": 6
+    },
+    {
+      "name": "lockfile",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "Cargo.lock matches Cargo.toml",
+      "duration_ms": 166
+    },
+    {
+      "name": "ported",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "nothing in port.rs is `unimplemented!`, `todo!` or only a `panic!`",
+      "duration_ms": 3
+    },
+    {
+      "name": "size",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "1313 lines of Rust in 1 file for 162 lines of Python in 1 file (the unit) (8.1x); over 3x usually means code a crate already provides, or a case handled one by one",
+      "fix": "use the crates `rust-anything analyze` lists and fold repeated code",
+      "duration_ms": 3
+    },
+    {
+      "name": "literals",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no recorded values written into the port",
+      "duration_ms": 15
+    },
+    {
+      "name": "runtime",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no program started, no library loaded, no file included from outside the crate or from the recording",
+      "duration_ms": 32
+    },
+    {
+      "name": "spawns",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the port starts no other program",
+      "duration_ms": 6
+    },
+    {
+      "name": "tests",
+      "passed": true,
+      "outcome": "not_run",
+      "detail": "0 tests, 0 assertions; saved as the baseline once gate passes",
+      "reason": "no baseline to compare with",
+      "duration_ms": 22
+    },
+    {
+      "name": "error cases",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the original fails on purpose nowhere",
+      "duration_ms": 21
+    },
+    {
+      "name": "side effects",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "found no direct call that changes a file, uses the network or starts a program (direct calls only: what a method of another object, another file or a package does is not read)"
+    },
+    {
+      "name": "panics",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no unwrap, expect or panic where the original returns an error",
+      "duration_ms": 7
+    },
+    {
+      "name": "build",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "built rust\\safe-load-rs\\python\\safe_load_rs",
+      "duration_ms": 6292
+    },
+    {
+      "name": "recording",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "299 cases recorded, unchanged since `record` wrote it, from an original that has not changed; record generated 299 and dropped 0",
+      "duration_ms": 61
+    },
+    {
+      "name": "coverage",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the recorded cases ran 55 of the original's 117 lines (47%); never ran: hermes_yaml.py: 22, 74-77, 79, 99, 106, 120-133, 152-155, 164-166, 168-187, 189-190, 195-196, 201-209 (add inputs that reach them, e.g. `record --from-tests`); unknown which outcomes of the conditions of hermes_yaml.py were reached (they could not be watched)",
+      "duration_ms": 4
+    },
+    {
+      "name": "api",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "exports safe_load"
+    },
+    {
+      "name": "behavior",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "175/299 recorded cases match",
+      "fix": "rust-anything diff \"rust\\safe-load-rs\" to see each mismatch, then fix the port",
+      "owner_options": "list a difference that is meant in known-diffs.jsonl, with its reason",
+      "duration_ms": 598
+    }
+  ],
+  "comparison": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "unchecked_messages": 133,
+    "known_diffs": 0,
+    "dropped": 0
+  },
+  "notes": [
+    "the recording was made under `python3` (Python 3.15.2) and this run uses `python` (Python 3.15.2): a mismatch may come from the runtime rather than the port. Record again under the runtime the app runs on (`rust-anything record \"C:\\Users\\Richard\\Desktop\\Hermex-OMP\\target\\rust-anything\\upstream-src\\rust\\safe-load-rs\"`) to compare like with like",
+    "the original was not asked its recorded inputs again, so whether it changed is not known: ModuleNotFoundError: No module named 'ruamel'"
+  ]
+}

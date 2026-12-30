@@ -4695,10 +4695,21 @@ fn session_mutate(
                 "agent.reasoning_effort",
                 &Value::String(effort.clone()),
             );
+            let normalized_effort = match effort.as_str() {
+                "false" | "disabled" => "none".to_owned(),
+                other => other.to_owned(),
+            };
+            let wire_effort = if normalized_effort == "ultra" {
+                "max".to_owned()
+            } else {
+                normalized_effort.clone()
+            };
             let mut revision = 0u64;
             let mut execution_generation = 0u64;
             if let Some(session_id) = &session_id {
                 if let Some(session) = guard.sessions.get_mut(session_id) {
+                    session.reasoning_effort = normalized_effort.clone();
+                    session.reasoning_effort_wire = wire_effort;
                     session.revision = session.revision.saturating_add(1);
                     revision = session.revision;
                     execution_generation = session.execution_generation;

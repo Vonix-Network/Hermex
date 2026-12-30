@@ -2024,8 +2024,8 @@ impl<W: AcpLineWriter + 'static> Server<'_, W> {
 
         let resolved = if self.provider.is_none() {
             Some(
-                default_provider_registry()
-                    .resolve(&self.route)
+                self.agent
+                    .resolve_provider(&self.route)
                     .map_err(AcpError::from)?,
             )
         } else {

@@ -229,7 +229,10 @@ fn start_backend() -> Result<BackendInfo, String> {
             // per profile, so a second desktop window (or an older instance still running after
             // an update) would otherwise fail to start its gateway and every WS dial would close
             // during handshake (code 1006). Loopback transport has no discovery side effects.
-            if let Err(error) = server.run_until_loopback(std::future::pending::<()>()).await {
+            if let Err(error) = server
+                .run_until_loopback(std::future::pending::<()>())
+                .await
+            {
                 crate::health::append_log("gateway", &format!("gateway transport exited: {error}"));
             }
         });
@@ -324,20 +327,29 @@ async fn hermes_bridge(
     match channel.as_str() {
         "hermes:connection" | "hermes:connection:for" | "hermes:connection:revalidate" => {
             if requested_remote(&payload) {
-                return Err("Remote connections are not supported by this local Hermex Desktop build.".into());
+                return Err(
+                    "Remote connections are not supported by this local Hermex Desktop build."
+                        .into(),
+                );
             }
             Ok(connection_value(backend()?, &window))
         }
         "hermes:gateway:ws-url" | "hermes:gateway:ws-url-for" => {
             if requested_remote(&payload) {
-                return Err("Remote connections are not supported by this local Hermex Desktop build.".into());
+                return Err(
+                    "Remote connections are not supported by this local Hermex Desktop build."
+                        .into(),
+                );
             }
             let info = backend()?;
             Ok(json!({ "ok": true, "wsUrl": mint_ws_url(info)? }))
         }
         "hermes:api" => {
             if requested_remote(&payload) {
-                return Err("Remote connections are not supported by this local Hermex Desktop build.".into());
+                return Err(
+                    "Remote connections are not supported by this local Hermex Desktop build."
+                        .into(),
+                );
             }
             let info = backend()?;
             let target = payload
@@ -415,19 +427,18 @@ async fn hermes_bridge(
             }))
         }
         "hermes:events:drain" => Ok(json!(events::drain())),
-        "hermes:ssh:probe" => {
-            blocking_bridge(move || Ok(json!(ssh::probe(&payload)))).await
-        }
-        "hermes:remote:connection" => {
-            blocking_bridge(move || remote::connection(&payload)).await
-        }
+        "hermes:ssh:probe" => blocking_bridge(move || Ok(json!(ssh::probe(&payload)))).await,
+        "hermes:remote:connection" => blocking_bridge(move || remote::connection(&payload)).await,
         "hermes:remote:ws-url" => blocking_bridge(move || remote::ws_url(&payload)).await,
         "hermes:remote:api" => blocking_bridge(move || remote::api(&payload)).await,
         "hermes:remote:roster" => blocking_bridge(move || remote::roster(&payload)).await,
-        "hermes:remote:disconnect" => {
-            blocking_bridge(move || remote::disconnect(&payload)).await
+        "hermes:remote:disconnect" => blocking_bridge(move || remote::disconnect(&payload)).await,
+        "hermes:remote:update-managed" => {
+            blocking_bridge(move || remote::update_managed(&payload)).await
         }
-        "hermes:user-device:state" => blocking_bridge(move || Ok(user_device::state(&payload))).await,
+        "hermes:user-device:state" => {
+            blocking_bridge(move || Ok(user_device::state(&payload))).await
+        }
         "hermes:user-device:set-mode" => {
             blocking_bridge(move || Ok(user_device::set_mode(&payload))).await
         }
@@ -437,9 +448,7 @@ async fn hermes_bridge(
         "hermes:user-device:authorize" => {
             blocking_bridge(move || Ok(user_device::authorize(&payload))).await
         }
-        "hermes:user-device:exec" => {
-            blocking_bridge(move || Ok(user_device::exec(&payload))).await
-        }
+        "hermes:user-device:exec" => blocking_bridge(move || Ok(user_device::exec(&payload))).await,
         "hermes:user-device:cancel" => {
             blocking_bridge(move || Ok(user_device::cancel(&payload))).await
         }
@@ -470,13 +479,12 @@ async fn hermes_bridge(
         "hermes:shell:request-microphone-access" => Ok(json!(true)),
         "hermes:shell:watch-preview-file" => Ok(watchers::watch_preview_file(&payload)),
         "hermes:shell:watch-directory" => Ok(watchers::watch_directory(&payload)),
-        "hermes:shell:stop-preview-watch" => {
-            Ok(json!(watchers::stop_preview_file_watch(&payload)))
-        }
+        "hermes:shell:stop-preview-watch" => Ok(json!(watchers::stop_preview_file_watch(&payload))),
         "hermes:shell:reveal-path" => Ok(shell::reveal_path(&payload)),
         "hermes:shell:open-dir" => Ok(shell::open_dir(&payload)),
         "hermes:shell:git-root" => Ok(shell::git_root(&payload)),
         "hermes:updates:check" => blocking_bridge(move || Ok(native::updates_status())).await,
+        "hermes:updates:apply" => blocking_bridge(move || Ok(shell::updates_apply())).await,
         "hermes:logs:recent" => Ok(native::logs_recent()),
         "hermes:logs:reveal" => Ok(native::logs_reveal()),
         "hermes:setting:defaultProjectDir:get" => Ok(native::default_project_dir_get()),
@@ -494,10 +502,12 @@ async fn hermes_bridge(
         "hermes:files:write-text" => files::write_text_file(&payload),
         "hermes:files:trash" => files::trash_path(&payload),
         "hermes:files:save-image-buffer" => files::save_image_buffer(&payload),
-        "hermes:files:save-pasted-text" => files::save_pasted_text(&payload)
-            .map(|path| json!(path.as_str().unwrap_or(""))),
-        "hermes:files:stage-buffer" => files::save_buffer(&payload)
-            .map(|path| json!(path.as_str().unwrap_or(""))),
+        "hermes:files:save-pasted-text" => {
+            files::save_pasted_text(&payload).map(|path| json!(path.as_str().unwrap_or("")))
+        }
+        "hermes:files:stage-buffer" => {
+            files::save_buffer(&payload).map(|path| json!(path.as_str().unwrap_or("")))
+        }
         "hermes:files:stage" => files::stage_any(&payload)
             .map(|upload| json!(upload.get("path").and_then(Value::as_str).unwrap_or(""))),
         "hermes:files:staged-info" => Ok(files::staged_upload_for_path(&payload)),
@@ -505,10 +515,7 @@ async fn hermes_bridge(
         "hermes:files:staged-media-mime" => Ok(json!(files::staged_media_mime(&payload))),
         "hermes:files:save-gateway-file" => shell::save_gateway_file(&payload),
         "hermes:files:gateway-stream-url" => {
-            let path = payload
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
             if std::path::Path::new(path).is_file() {
                 Ok(json!(watchers::file_url(std::path::Path::new(path), 0)))
             } else {

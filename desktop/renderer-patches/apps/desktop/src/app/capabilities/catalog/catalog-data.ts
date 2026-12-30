@@ -1,6 +1,7 @@
 import { skillCatalogInstallIdentifier } from '@hermes/shared'
 import { queryOptions, useQuery } from '@tanstack/react-query'
 
+import { hermesApi } from '@/api/client'
 import { CATALOG_ORIGIN } from '@/lib/plugin-catalog'
 import { queryClient } from '@/lib/query-client'
 import type { CatalogManagedInstallation, CatalogProvider } from '@/types/skill-catalog'
@@ -60,9 +61,9 @@ export interface CatalogEntry {
 
 // The public domain redirects here without CORS headers on the redirect.
 // Use the docs' actual static host, not GitHub's API or repository endpoints.
-// Hermex: official Hermes public catalog snapshots are disabled until a Hermex backend
-// catalogue exists; no silent pull from nousresearch.github.io.
-const CATALOG_BASE = ''
+// Hermex Desktop reads the backend market catalog (`/api/market/hermes/catalog`); this
+// published snapshot base remains the non-desktop/legacy fallback (and the test seam).
+const CATALOG_BASE = 'https://nousresearch.github.io/hermes-agent/docs/api'
 /** A download with no new bytes for this long is aborted (inactivity, not total time). */
 const CATALOG_STALL_MS = 60_000
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
@@ -249,7 +250,62 @@ export function parseCatalog(kind: CatalogKind, data: unknown): CatalogEntry[] {
   return [...entries.values()]
 }
 
+/** Map a backend `/api/market/hermes/catalog` entry into the catalog row shape `catalogEntry` reads. */
+function marketCatalogRow(raw: unknown) {
+  const row = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const capabilities =
+    row.capabilities && typeof row.capabilities === 'object'
+      ? (row.capabilities as Record<string, unknown>)
+      : {}
+  const text = (value: unknown) => (typeof value === 'string' ? value : undefined)
+  const list = (value: unknown) => (Array.isArray(value) ? value.filter(item => typeof item === 'string') : [])
+
+  return {
+    name: text(row.name),
+    title: text(row.title),
+    description: text(row.description),
+    overview: text(row.overview) ?? text(row.description),
+    category: text(row.category),
+    tier: text(row.tier),
+    maintainer: text(row.maintainer) ?? text(row.author),
+    repo: text(row.repo),
+    sha: text(row.sha),
+    subdir: text(row.subdir),
+    version: text(row.version),
+    requiresHermes: text(row.requires_hermes) ?? text(row.requiresHermes),
+    tags: list(row.tags),
+    platforms: list(row.platforms),
+    license: text(row.license),
+    docsUrl: text(row.docs_url) ?? text(row.docsUrl),
+    capabilities: {
+      providesTools: list(row.tools ?? capabilities.providesTools),
+      providesHooks: list(row.hooks ?? capabilities.providesHooks),
+      requiresEnv: list(row.requirements ?? capabilities.requiresEnv)
+    }
+  }
+}
+
 export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
+  const hasDesktopBridge = typeof window !== 'undefined' && typeof window.hermesDesktop?.api === 'function'
+
+  // Hermex Desktop: the backend owns the catalog (pinned built-ins + refreshed cache).
+  // Without a desktop bridge (static snapshots / unit tests) the published snapshot below
+  // remains the fallback; a live bridge error is surfaced instead of silently hiding it.
+  if (kind === 'skills' && hasDesktopBridge) {
+    return []
+  }
+  if (kind === 'plugins') {
+    try {
+      const response = await hermesApi<{ entries?: unknown[] }>({ path: '/api/market/hermes/catalog' })
+      const rows = Array.isArray(response?.entries) ? response.entries : []
+
+      return parseCatalog('plugins', rows.map(marketCatalogRow))
+    } catch (error) {
+      if (hasDesktopBridge || !CATALOG_BASE) {
+        throw error
+      }
+    }
+  }
   if (!CATALOG_BASE) {
     throw new Error('The public catalog is disabled in Hermex until a Hermex catalog backend is configured.')
   }
@@ -347,9 +403,6 @@ export function useCatalog(kind: CatalogKind, wanted = true) {
 
 /** Warm a catalog while the browser is idle so switching tabs doesn't pay the fetch + parse. */
 export function prefetchCatalogWhenIdle(kind: CatalogKind) {
-  if (!CATALOG_BASE) {
-    return () => {}
-  }
   const prefetch = () => void queryClient.prefetchQuery(catalogQuery(kind))
 
   if (typeof window.requestIdleCallback === 'function') {

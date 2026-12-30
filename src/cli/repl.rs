@@ -20,7 +20,7 @@ use rustyline::history::FileHistory;
 use rustyline::validate::Validator;
 use rustyline::{Config as RustylineConfig, Editor, Helper, Result as RustylineResult};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,6 +44,7 @@ const SLASH_COMMANDS: &[&str] = &[
     "/status",
     "/doctor",
     "/update",
+    "/debug",
     "/config",
     "/version",
     "/memory",
@@ -211,7 +212,7 @@ fn banner_text(agent: &Agent, home: &ProfileHome) -> String {
         .unwrap_or_else(|_| "?".to_owned());
     format!(
         "Hermex v{} · {}/{}\nProfile: {}\nCwd: {}\nType /help for commands · /exit to quit\n\n",
-        crate::operations::RELEASE_VERSION,
+        crate::operations::build_version(),
         route.provider,
         route.model,
         home.home.display(),
@@ -257,8 +258,7 @@ pub fn run(
         .run_budget
         .map(|seconds| started + Duration::from_secs_f64(seconds.max(0.0)));
 
-    let stdin = std::io::stdin();
-    let mut lines = stdin.lock().lines();
+    let mut pending_relaunch: Option<Vec<String>> = None;
     loop {
         let line = if let Some(editor) = editor.as_mut() {
             match editor.readline(PROMPT) {
@@ -284,19 +284,17 @@ pub fn run(
         } else {
             write!(std::io::stdout(), "{PROMPT}")?;
             std::io::stdout().flush()?;
-            match lines.next() {
-                Some(Ok(line)) => line,
-                Some(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Some(Err(error)) if error.kind() == std::io::ErrorKind::InvalidData => {
-                    return Err(AppError::Io(error))
-                }
-                Some(Err(error)) => return Err(AppError::Io(error)),
-                None => {
+            let mut line = String::new();
+            match std::io::stdin().read_line(&mut line) {
+                Ok(0) => {
                     if stdout_is_tty {
                         writeln!(std::io::stdout())?;
                     }
                     break;
                 }
+                Ok(_) => line,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(AppError::Io(error)),
             }
         };
         let input = line.trim();
@@ -321,6 +319,10 @@ pub fn run(
                     std::io::stdout().flush()?;
                 }
                 SlashOutcome::Exit => break,
+                SlashOutcome::Relaunch(arguments) => {
+                    pending_relaunch = Some(arguments);
+                    break;
+                }
             }
             continue;
         }
@@ -431,7 +433,7 @@ pub fn run(
             }
             Ok(())
         };
-        let mut result = if args.tools {
+        let mut result = if !args.no_tools {
             let mut options = tool_options(&args);
             options.cancel = Some(token.clone());
             agent.chat_with_tools_streaming(
@@ -447,7 +449,7 @@ pub fn run(
         drop(emit);
         if unsupported_streaming {
             // Providers such as `mock` implement only non-streaming completion.
-            result = if args.tools {
+            result = if !args.no_tools {
                 agent.chat_with_tools_options(
                     input,
                     session_id.as_deref(),
@@ -490,6 +492,11 @@ pub fn run(
         }
         std::io::stdout().flush()?;
     }
+    if let Some(arguments) = pending_relaunch {
+        drop(editor.take());
+        std::io::stdout().flush()?;
+        return relaunch_self(home, ignore_user_config, arguments);
+    }
     if interactive {
         let mut out = std::io::stdout();
         write!(out, "{CLEAR_SCREEN}")?;
@@ -511,6 +518,36 @@ pub fn run(
 enum SlashOutcome {
     Continue(String),
     Exit,
+    Relaunch(Vec<String>),
+}
+
+fn relaunch_self(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+    arguments: Vec<String>,
+) -> Result<String, AppError> {
+    let exe = std::env::current_exe().map_err(|error| {
+        AppError::InvalidInput(format!("could not locate Hermex executable: {error}"))
+    })?;
+    let mut command = std::process::Command::new(exe);
+    if !home.is_default() {
+        command.arg("--profile").arg(&home.name);
+    }
+    if ignore_user_config {
+        command.arg("--ignore-user-config");
+    }
+    command.args(&arguments);
+    let status = command
+        .status()
+        .map_err(|error| AppError::InvalidInput(format!("could not relaunch Hermex: {error}")))?;
+    if status.success() {
+        Ok(String::new())
+    } else {
+        Err(AppError::Exit {
+            code: status.code().unwrap_or(1),
+            message: String::new(),
+        })
+    }
 }
 
 pub(super) fn repl_create_worktree(home: &ProfileHome) -> Result<(PathBuf, String), AppError> {
@@ -557,7 +594,7 @@ fn handle_slash(
     let output = match name {
         "exit" | "quit" => return Ok(SlashOutcome::Exit),
         "help" => {
-            "Slash commands:\n  /help                 Show this help\n  /exit, /quit          Leave the REPL\n  /clear, /redraw       Clear the screen and repaint the banner\n  /history              Show input history\n  /model [provider/model] Show or set the default model\n  /models               List configured providers\n  /sessions             List recent sessions\n  /resume <session-id>  Resume a session\n  /new                  Start a new session\n  /status               Show profile and model status\n  /whoami               Show profile, provider and model\n  /profile              Show the active profile home\n  /context              Show session id, message count and token usage\n  /usage                Show account rate-limit windows\n  /title [text]         Show or set the current session title\n  /save [path]          Export the current conversation as JSON\n  /compress             Compact the context on the next turn\n  /reasoning [level]    Show or pin reasoning effort for this session\n  /tools                List available tools\n  /toolsets             List enabled toolsets\n  /approvals            Show the approvals policy\n  /yolo                 Toggle approval bypass (approvals.yolo)\n  /verbose              Toggle verbose display\n  /skin [list|use NAME] List or switch skins\n  /diff                 Show git diff stat for the working directory\n  /stop                 Report that no turn is running\n  /doctor               Show doctor preflight checks\n  /update               Show update guidance\n  /config               Show config path\n  /version              Show the Hermex version\n  /memory [pending|approve|reject|approval]  Review pending memory writes\n  /skills [pending|diff|approve|reject|approval]  Review pending skill writes\n".to_owned()
+            "Slash commands:\n  /help                 Show this help\n  /exit, /quit          Leave the REPL\n  /clear, /redraw       Clear the screen and repaint the banner\n  /history              Show input history\n  /model [provider/model] Show or set the default model\n  /models               List configured providers\n  /sessions             List recent sessions\n  /resume <session-id>  Resume a session\n  /new                  Start a new session\n  /status               Show profile and model status\n  /whoami               Show profile, provider and model\n  /profile              Show the active profile home\n  /context              Show session id, message count and token usage\n  /usage                Show account rate-limit windows\n  /title [text]         Show or set the current session title\n  /save [path]          Export the current conversation as JSON\n  /compress             Compact the context on the next turn\n  /reasoning [level]    Show or pin reasoning effort for this session\n  /tools                List available tools\n  /toolsets             List enabled toolsets\n  /approvals            Show the approvals policy\n  /yolo                 Toggle approval bypass (approvals.yolo)\n  /verbose              Toggle verbose display\n  /skin [list|use NAME] List or switch skins\n  /diff                 Show git diff stat for the working directory\n  /stop                 Report that no turn is running\n  /doctor               Show doctor preflight checks\n  /update               Update Hermex (asks for confirmation; --yes skips it)\n  /config               Show config path\n  /debug [local|upload] Show or upload a public allowlisted debug summary\n  /version              Show the Hermex version\n  /memory [pending|approve|reject|approval]  Review pending memory writes\n  /skills [pending|diff|approve|reject|approval]  Review pending skill writes\n".to_owned()
         }
         "clear" | "redraw" => {
             if let Some(banner) = banner {
@@ -637,11 +674,32 @@ fn handle_slash(
         "status" => super::status(home, ignore_user_config)?,
         "doctor" => crate::operations::doctor_preflight(home, ignore_user_config)?,
         "update" => {
-            "Run `hermex update --check` to inspect updates; live updates are not implemented.\n"
-                .to_owned()
+            let tokens: Vec<String> = argument.split_whitespace().map(str::to_owned).collect();
+            let skip_confirmation = tokens
+                .iter()
+                .any(|token| matches!(token.as_str(), "--yes" | "-y"));
+            if !skip_confirmation {
+                if !std::io::stdin().is_terminal() {
+                    return Ok(SlashOutcome::Continue(
+                        "Update cancelled: confirmation needs an interactive terminal. Run `/update --yes` or `hermex update --yes`.\n"
+                            .to_owned(),
+                    ));
+                }
+                print!("Update Hermex now? [y/N] ");
+                let _ = std::io::stdout().flush();
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    return Ok(SlashOutcome::Continue("Update cancelled.\n".to_owned()));
+                }
+            }
+            let mut relaunch = vec!["update".to_owned()];
+            relaunch.extend(tokens);
+            return Ok(SlashOutcome::Relaunch(relaunch));
         }
+        "debug" => crate::cli::extras::debug_slash(home, ignore_user_config, argument),
         "config" => format!("{}\n", home.config_path().display()),
-        "version" => format!("hermex {}\n", crate::operations::RELEASE_VERSION),
+        "version" => format!("hermex {}\n", crate::operations::build_version()),
         "memory" => {
             let args: Vec<&str> = argument.split_whitespace().collect();
             let body = crate::write_approval::handle_pending_subcommand(
@@ -825,6 +883,7 @@ fn handle_slash(
         )? {
             SlashOutcome::Continue(output) => output,
             SlashOutcome::Exit => return Ok(SlashOutcome::Exit),
+            SlashOutcome::Relaunch(arguments) => return Ok(SlashOutcome::Relaunch(arguments)),
         },
         "plan" => {
             if argument.is_empty() {

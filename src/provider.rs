@@ -15,6 +15,7 @@ pub mod auth;
 pub mod bedrock;
 pub mod catalog;
 pub mod gemini;
+pub mod minimax;
 pub mod ollama;
 pub mod openai_responses;
 pub mod plugin;
@@ -1547,12 +1548,18 @@ pub fn resolve_route_with_base_url(
                 .unwrap_or("")
                 .to_owned();
         }
-        if model.is_empty() {
-            model = entry
+        let provider_override_uses_other_provider = model_override.is_none()
+            && provider_override.is_some()
+            && !provider_override_matches_configured;
+        if model.is_empty() || provider_override_uses_other_provider {
+            if let Some(entry_model) = entry
                 .get("model")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_owned();
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                model = entry_model.to_owned();
+            }
         }
     }
     let model = if model.is_empty() {

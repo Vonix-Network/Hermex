@@ -19,9 +19,9 @@ fn valid_host(host: &str) -> bool {
     !host.is_empty()
         && !host.starts_with('-')
         && host.len() <= 255
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '@' | '[' | ']' | '%'))
+        && host.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '@' | '[' | ']' | '%')
+        })
 }
 
 fn build_remote_script(flavor: &str, explicit_path: &str) -> String {
@@ -57,7 +57,14 @@ if [ -n "$bin" ]; then echo "HERMEX_BIN=$bin"; "$bin" --version 2>/dev/null | he
     )
 }
 
-fn probe_impl(host: &str, user: &str, port: Option<u64>, key_path: &str, flavor: &str, explicit_path: &str) -> Value {
+fn probe_impl(
+    host: &str,
+    user: &str,
+    port: Option<u64>,
+    key_path: &str,
+    flavor: &str,
+    explicit_path: &str,
+) -> Value {
     if !valid_host(host) {
         return json!({"ok": false, "reachable": false, "error": "invalid SSH host"});
     }
@@ -74,10 +81,14 @@ fn probe_impl(host: &str, user: &str, port: Option<u64>, key_path: &str, flavor:
     };
     let mut command = hidden_command("ssh");
     command
-        .arg("-o").arg("BatchMode=yes")
-        .arg("-o").arg("ConnectTimeout=8")
-        .arg("-o").arg("StrictHostKeyChecking=accept-new")
-        .arg("-o").arg("LogLevel=ERROR");
+        .arg("-o")
+        .arg("BatchMode=yes")
+        .arg("-o")
+        .arg("ConnectTimeout=8")
+        .arg("-o")
+        .arg("StrictHostKeyChecking=accept-new")
+        .arg("-o")
+        .arg("LogLevel=ERROR");
     if let Some(port) = port {
         if port == 0 || port > 65535 {
             return json!({"ok": false, "reachable": false, "error": "invalid SSH port"});
@@ -176,7 +187,11 @@ fn probe_impl(host: &str, user: &str, port: Option<u64>, key_path: &str, flavor:
             },
         })
     } else {
-        let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
         let error = if detail.is_empty() {
             format!("SSH probe failed (status {status}); no Hermex or Hermes home was found")
         } else {
@@ -195,10 +210,25 @@ fn probe_impl(host: &str, user: &str, port: Option<u64>, key_path: &str, flavor:
 }
 
 pub fn probe(payload: &Value) -> Value {
-    let host = payload.get("sshHost").or_else(|| payload.get("host")).and_then(Value::as_str).unwrap_or("");
-    let user = payload.get("sshUser").or_else(|| payload.get("user")).and_then(Value::as_str).unwrap_or("");
-    let port = payload.get("sshPort").or_else(|| payload.get("port")).and_then(Value::as_u64);
-    let key_path = payload.get("sshKeyPath").or_else(|| payload.get("keyPath")).and_then(Value::as_str).unwrap_or("");
+    let host = payload
+        .get("sshHost")
+        .or_else(|| payload.get("host"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let user = payload
+        .get("sshUser")
+        .or_else(|| payload.get("user"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let port = payload
+        .get("sshPort")
+        .or_else(|| payload.get("port"))
+        .and_then(Value::as_u64);
+    let key_path = payload
+        .get("sshKeyPath")
+        .or_else(|| payload.get("keyPath"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let flavor = payload
         .get("sshRemoteFlavor")
         .or_else(|| payload.get("remoteFlavor"))
@@ -210,7 +240,14 @@ pub fn probe(payload: &Value) -> Value {
         .or_else(|| payload.get("remoteHermesPath"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    probe_impl(host, user, port, key_path, flavor.trim().to_ascii_lowercase().as_str(), explicit_path)
+    probe_impl(
+        host,
+        user,
+        port,
+        key_path,
+        flavor.trim().to_ascii_lowercase().as_str(),
+        explicit_path,
+    )
 }
 
 #[cfg(test)]

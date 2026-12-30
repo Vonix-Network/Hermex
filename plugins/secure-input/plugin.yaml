@@ -1,7 +1,7 @@
 name: secure-input
 version: "1.0.0"
 manifest_version: 2
-description: "Ask the user for a password, API key or token through a secure form: a masked secret prompt in Hermex Desktop or a private modal on Discord. The agent receives only a {{secret:NAME}} reference; values are substituted into terminal and execute_code just before they run and scrubbed from tool output."
+description: "Ask the user for a password, API key or token through a secure form: a masked secret prompt in Hermex Desktop or a private modal on Discord. The agent receives only a {{secret:NAME}} reference; values are substituted into terminal and execute_code just before they run and scrubbed from tool output. Native Rust port in src/secure_input.rs; original: Hermes secure-input plugin (__init__.py, store.py, discord_form.py) and gateway secret control; see plugins/secure-input/README.md for the full provenance map."
 kind: standalone
 transport: in_process
 entrypoint: __init__.py

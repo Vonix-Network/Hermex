@@ -1,0 +1,283 @@
+{
+  "held_out": {
+    "requested": 50,
+    "seed": 213003943,
+    "fresh": 23,
+    "explored": 0,
+    "perturbed": 0,
+    "accepted": 0,
+    "failed": 0,
+    "ill_typed": 0,
+    "boundary": 26,
+    "nondeterministic": 0,
+    "unanswered": 0,
+    "asked_again": 299,
+    "changed": 0
+  },
+  "original": {
+    "recorded": 299,
+    "asked": 299,
+    "changed": 0,
+    "unstable": 0
+  },
+  "replay_id": "368e6563f1102e79792f9c359e93a7fe215380ce32957a45ab22c5c9a5991033",
+  "schema": "rust-anything/gate@1",
+  "at": "2026-12-30T07:44:43Z",
+  "port": "cab3b7c1659f5c8c",
+  "verifier_id": "9355cb87972789505e9166678af44ebfc3cfd449be1d11d791744cb26bfcb145",
+  "passed": false,
+  "failed": [
+    "clippy",
+    "size"
+  ],
+  "answer": "not_ready",
+  "say": "Not ready. No difference was found, but a check failed. Tested: 299 recorded calls, the replay with 8 changed answers, 49 new inputs. Not known: the conditions of hermes_yaml.py: they could not be watched. Rests on: 133 error messages not compared, 3 functions kept in the original. Failed checks: clippy, size.",
+  "claims_schema": "rust-anything/claims@1",
+  "claims": [
+    {
+      "id": "conditions-unread",
+      "against": "original",
+      "outcome": "not_run",
+      "level": "unknown",
+      "scope": "the conditions of hermes_yaml.py",
+      "inputs": null,
+      "bound": null,
+      "tool": null,
+      "reason": "they could not be watched",
+      "rests_on": [],
+      "next": {
+        "argv": null,
+        "why": "read that part of the original: the tool could not settle it"
+      }
+    },
+    {
+      "id": "behavior",
+      "against": "original",
+      "outcome": "passed",
+      "level": "tested",
+      "scope": "all exports",
+      "inputs": {
+        "count": 299,
+        "source": "recorded",
+        "seed": null
+      },
+      "bound": null,
+      "tool": null,
+      "reason": null,
+      "rests_on": [
+        "error-messages-not-compared:133",
+        "functions-kept-in-the-original:3"
+      ]
+    },
+    {
+      "id": "canary",
+      "against": "original",
+      "outcome": "passed",
+      "level": "tested",
+      "scope": "the replay with 8 changed answers",
+      "inputs": {
+        "count": 8,
+        "source": "recorded, answer changed",
+        "seed": null
+      },
+      "bound": null,
+      "tool": null,
+      "reason": null,
+      "rests_on": [
+        "error-messages-not-compared:133",
+        "functions-kept-in-the-original:3"
+      ]
+    },
+    {
+      "id": "held-out",
+      "against": "original",
+      "outcome": "passed",
+      "level": "tested",
+      "scope": "all exports",
+      "inputs": {
+        "count": 49,
+        "source": "fresh+boundary",
+        "seed": 213003943
+      },
+      "bound": null,
+      "tool": null,
+      "reason": null,
+      "rests_on": [
+        "error-messages-not-compared:133",
+        "functions-kept-in-the-original:3"
+      ]
+    }
+  ],
+  "behavior": {
+    "matched": 299,
+    "total": 299
+  },
+  "progress": {
+    "passing": 299,
+    "known_failing": 0,
+    "failing": 0,
+    "total": 299,
+    "listed": 0
+  },
+  "checks": [
+    {
+      "name": "fmt",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "formatted",
+      "duration_ms": 566
+    },
+    {
+      "name": "clippy",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "error: expression can be simplified using `Option::unwrap_or()`\n   --> src\\port.rs:625:17\n    |\n625 |     let start = loc.get(*at).copied().map_or((0, 0), |p| p);\n    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#map_or_identity\n    = note: `-D clippy::map-or-identity` implied by `-D warnings`\n    = help: to override `-D warnings` add `#[allow(clippy::map_or_identity)]`\nhelp: consider using `unwrap_or`\n    |\n625 -     let start = loc.get(*at).copied().map_or((0, 0), |p| p);\n625 +     let start = loc.get(*at).copied().unwrap_or((0, 0));\n    |\nerror: expression can be simplified using `Option::unwrap_or()`",
+      "fix": "cargo clippy --all-targets --manifest-path \"rust\\safe-load-rs/Cargo.toml\" -- -D warnings, then fix each warning",
+      "duration_ms": 3076
+    },
+    {
+      "name": "cargo test",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "passed",
+      "duration_ms": 6713
+    },
+    {
+      "name": "unsafe",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no unsafe code",
+      "duration_ms": 7
+    },
+    {
+      "name": "lockfile",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "Cargo.lock matches Cargo.toml",
+      "duration_ms": 269
+    },
+    {
+      "name": "ported",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "nothing in port.rs is `unimplemented!`, `todo!` or only a `panic!`",
+      "duration_ms": 2
+    },
+    {
+      "name": "size",
+      "passed": false,
+      "outcome": "failed",
+      "detail": "1632 lines of Rust in 1 file for 162 lines of Python in 1 file (the unit) (10.1x); over 3x usually means code a crate already provides, or a case handled one by one",
+      "fix": "use the crates `rust-anything analyze` lists and fold repeated code",
+      "duration_ms": 3
+    },
+    {
+      "name": "literals",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no recorded values written into the port",
+      "duration_ms": 17
+    },
+    {
+      "name": "runtime",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no program started, no library loaded, no file included from outside the crate or from the recording",
+      "duration_ms": 39
+    },
+    {
+      "name": "spawns",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the port starts no other program",
+      "duration_ms": 8
+    },
+    {
+      "name": "tests",
+      "passed": true,
+      "outcome": "not_run",
+      "detail": "0 tests, 0 assertions; saved as the baseline once gate passes",
+      "reason": "no baseline to compare with",
+      "duration_ms": 27
+    },
+    {
+      "name": "error cases",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the original fails on purpose nowhere",
+      "duration_ms": 22
+    },
+    {
+      "name": "side effects",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "found no direct call that changes a file, uses the network or starts a program (direct calls only: what a method of another object, another file or a package does is not read)"
+    },
+    {
+      "name": "panics",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "no unwrap, expect or panic where the original returns an error",
+      "duration_ms": 7
+    },
+    {
+      "name": "build",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "built rust\\safe-load-rs\\python\\safe_load_rs",
+      "duration_ms": 404
+    },
+    {
+      "name": "recording",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "299 cases recorded, unchanged since `record` wrote it, from an original that has not changed; record generated 299 and dropped 0",
+      "duration_ms": 64
+    },
+    {
+      "name": "coverage",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "the recorded cases ran 55 of the original's 117 lines (47%); never ran: hermes_yaml.py: 22, 74-77, 79, 99, 106, 120-133, 152-155, 164-166, 168-187, 189-190, 195-196, 201-209 (add inputs that reach them, e.g. `record --from-tests`); unknown which outcomes of the conditions of hermes_yaml.py were reached (they could not be watched)",
+      "duration_ms": 5
+    },
+    {
+      "name": "api",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "exports safe_load"
+    },
+    {
+      "name": "behavior",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "299/299 recorded cases match",
+      "duration_ms": 714
+    },
+    {
+      "name": "canary",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "8 recorded calls of 1 function replayed with a changed expected answer, and every one was reported as different",
+      "duration_ms": 220
+    },
+    {
+      "name": "held-out",
+      "passed": true,
+      "outcome": "passed",
+      "detail": "23 fresh, 26 boundary and 0 perturbed inputs match the original (seed 213003943, 4.2s); boundary: 44 inputs around 14 constants; 193 constants unused; 3 literals not read; asked again, the original gives the recorded answer to all 299 recorded inputs",
+      "duration_ms": 4154
+    }
+  ],
+  "comparison": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "unchecked_messages": 133,
+    "known_diffs": 0,
+    "dropped": 0
+  },
+  "notes": [
+    "the recording was made under `python3` (Python 3.15.2) and this run uses `python` (Python 3.15.2): a mismatch may come from the runtime rather than the port. Record again under the runtime the app runs on (`rust-anything record \"C:\\Users\\Richard\\Desktop\\Hermex-OMP\\target\\rust-anything\\upstream-src\\rust\\safe-load-rs\"`) to compare like with like"
+  ]
+}

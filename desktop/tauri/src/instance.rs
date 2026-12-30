@@ -143,15 +143,9 @@ fn parse_payload(rest: &str) -> Option<Value> {
     let (before_query, query) = without_fragment
         .split_once('?')
         .unwrap_or((without_fragment, ""));
-    let (authority, path) = before_query
-        .split_once('/')
-        .unwrap_or((before_query, ""));
+    let (authority, path) = before_query.split_once('/').unwrap_or((before_query, ""));
     let host = authority.rsplit('@').next().unwrap_or(authority);
-    let kind = host
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let kind = host.split(':').next().unwrap_or("").to_ascii_lowercase();
     if kind.is_empty() {
         return None;
     }
@@ -314,15 +308,7 @@ fn register_protocol_windows(protocol: &str) {
         &format!("URL:{protocol} protocol"),
         "/f",
     ]);
-    run(&[
-        "add",
-        &root,
-        "/v",
-        "URL Protocol",
-        "/d",
-        "",
-        "/f",
-    ]);
+    run(&["add", &root, "/v", "URL Protocol", "/d", "", "/f"]);
     let command = format!("\"{exe}\" \"%1\"");
     run(&[
         "add",
@@ -354,7 +340,11 @@ fn register_protocol_linux(protocol: &str) {
         return;
     }
     let _ = crate::util::hidden_command("xdg-mime")
-        .args(["default", &file_name, &format!("x-scheme-handler/{protocol}")])
+        .args([
+            "default",
+            &file_name,
+            &format!("x-scheme-handler/{protocol}"),
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

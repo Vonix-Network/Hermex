@@ -264,7 +264,9 @@ pub fn write(id: &str, data: &str) -> Result<bool, String> {
             return Ok(false);
         };
         if let Some(stdin) = session.writer.as_mut() {
-            stdin.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+            stdin
+                .write_all(line.as_bytes())
+                .map_err(|e| e.to_string())?;
             stdin.flush().ok();
         }
         Ok(true)
@@ -831,12 +833,7 @@ fn spawn_windows_conpty(
 }
 
 #[cfg(windows)]
-fn spawn_windows_pumps(
-    id: String,
-    mut child: Child,
-    stdout: std::process::ChildStdout,
-    _pid: u32,
-) {
+fn spawn_windows_pumps(id: String, mut child: Child, stdout: std::process::ChildStdout, _pid: u32) {
     use std::io::{BufRead, BufReader};
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
@@ -860,10 +857,7 @@ fn spawn_windows_pumps(
                     }
                 }
                 Some("exit") => {
-                    let code = value
-                        .get("code")
-                        .and_then(|v| v.as_i64())
-                        .map(|c| c as i32);
+                    let code = value.get("code").and_then(|v| v.as_i64()).map(|c| c as i32);
                     saw_exit_reader.store(true, Ordering::SeqCst);
                     emit_exit(&read_id, code, None);
                 }

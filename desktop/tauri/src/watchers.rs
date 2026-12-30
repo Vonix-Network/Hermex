@@ -25,7 +25,11 @@ fn decode_file_url(url: &str) -> Option<PathBuf> {
     let path_part = rest.split(['?', '#']).next().unwrap_or(rest);
     let decoded = percent_decode(path_part);
     // Strip Windows drive slash: file:///C:/...
-    let trimmed = if cfg!(windows) && decoded.len() >= 3 && decoded.starts_with('/') && decoded.as_bytes()[2] == b':' {
+    let trimmed = if cfg!(windows)
+        && decoded.len() >= 3
+        && decoded.starts_with('/')
+        && decoded.as_bytes()[2] == b':'
+    {
         &decoded[1..]
     } else {
         &decoded[..]
@@ -108,7 +112,9 @@ fn resolve_watch_target(payload: &Value, is_dir: bool) -> Result<PathBuf, Value>
             .or_else(|| payload.get("path").and_then(|v| v.as_str()))
             .unwrap_or("");
         if dir.is_empty() {
-            return Err(json!({ "ok": false, "error": "invalid-path", "message": "No folder to watch." }));
+            return Err(
+                json!({ "ok": false, "error": "invalid-path", "message": "No folder to watch." }),
+            );
         }
         let path = PathBuf::from(dir);
         if !path.is_dir() {
@@ -127,12 +133,14 @@ fn resolve_watch_target(payload: &Value, is_dir: bool) -> Result<PathBuf, Value>
         .or_else(|| payload.get("path").and_then(|v| v.as_str()))
         .unwrap_or("");
     if raw.is_empty() {
-        return Err(json!({ "ok": false, "error": "invalid-path", "message": "No preview file to watch." }));
+        return Err(
+            json!({ "ok": false, "error": "invalid-path", "message": "No preview file to watch." }),
+        );
     }
     let path = if raw.starts_with("file://") {
-        decode_file_url(raw).ok_or_else(|| {
-            json!({ "ok": false, "error": "invalid-path", "message": "Invalid file URL." })
-        })?
+        decode_file_url(raw).ok_or_else(
+            || json!({ "ok": false, "error": "invalid-path", "message": "Invalid file URL." }),
+        )?
     } else if raw.starts_with("http://") || raw.starts_with("https://") {
         return Err(json!({
             "ok": false,

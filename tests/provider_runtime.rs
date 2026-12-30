@@ -240,13 +240,19 @@ fn resumed_chat_replays_durable_history_to_provider_wire() {
     assert_eq!(response, "second answer");
 
     let request = request_body(&server.finish());
+    let messages = request["messages"].as_array().expect("request messages");
+    assert_eq!(messages[0]["role"], "system");
+    assert!(messages[0]["content"]
+        .as_str()
+        .expect("system content")
+        .contains("Hermex"));
     assert_eq!(
-        request["messages"],
-        json!([
-            {"role": "user", "content": "first question"},
-            {"role": "assistant", "content": "first answer"},
-            {"role": "user", "content": "second question"}
-        ])
+        messages[1..],
+        [
+            json!({"role": "user", "content": "first question"}),
+            json!({"role": "assistant", "content": "first answer"}),
+            json!({"role": "user", "content": "second question"})
+        ]
     );
     drop(agent);
     fs::remove_dir_all(root).expect("remove resumed history fixture home");
@@ -651,6 +657,92 @@ fn tool_calling_request_carries_the_assembled_system_prompt() {
     drop(agent);
 
     fs::remove_dir_all(root).expect("remove tool system prompt test home");
+}
+
+#[test]
+fn text_chat_request_carries_soul_memory_and_skills_system_prompt() {
+    let body = r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#;
+    let server = fixture_server(http_response(200, "application/json", body));
+    let (root, home) = temp_home("text-system-prompt");
+    fs::write(home.soul_file(), "SOUL-MARKER: You are Hermex.\n").expect("write SOUL.md");
+    fs::create_dir_all(home.home.join("memories")).expect("create memories directory");
+    fs::write(
+        home.home.join("memories").join("MEMORY.md"),
+        "memory fact: prefers short answers",
+    )
+    .expect("write memory store");
+    fs::create_dir_all(home.skills_dir().join("demo-skill")).expect("create skill directory");
+    fs::write(
+        home.skills_dir().join("demo-skill").join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: Demo skill.\n---\nDemo body.\n",
+    )
+    .expect("write skill");
+    let agent = custom_agent(home, &server.base_url);
+
+    let response = agent
+        .chat_with_mode("hello", None, None, CompletionMode::NonStreaming)
+        .expect("text chat with profile system prompt");
+    assert_eq!(response.1, "ok");
+
+    let request = request_body(&server.finish());
+    let messages = request["messages"].as_array().expect("messages array");
+    assert_eq!(messages[0]["role"], "system");
+    let system = messages[0]["content"].as_str().expect("system content");
+    assert!(system.contains("SOUL-MARKER: You are Hermex."));
+    assert!(system.contains("memory fact: prefers short answers"));
+    assert!(system.contains("demo-skill"));
+    assert_eq!(messages[1]["role"], "user");
+    assert_eq!(messages[1]["content"], "hello");
+    drop(agent);
+    fs::remove_dir_all(root).expect("remove text system prompt test home");
+}
+
+#[test]
+fn named_custom_provider_in_profile_routes_tool_turn_with_stored_url_model_and_key() {
+    let body = r#"{"choices":[{"message":{"content":"named ok"},"finish_reason":"stop"}]}"#;
+    let server = fixture_server(http_response(200, "application/json", body));
+    let (root, home) = temp_home("named-custom-provider");
+    fs::write(
+        home.config_path(),
+        format!(
+            "model:\n  provider: labmock\n  default: lab-model\n  base_url: {url}\n  api_mode: chat_completions\n  key_env: CUSTOM_ENDPOINT_LABMOCK_API_KEY\nproviders:\n  labmock:\n    name: Lab Mock\n    base_url: {url}\n    model: lab-model\n    models:\n      lab-model: {{}}\n    api_mode: chat_completions\n    key_env: CUSTOM_ENDPOINT_LABMOCK_API_KEY\n",
+            url = server.base_url
+        ),
+    )
+    .expect("write named custom provider config");
+    fs::write(
+        home.home.join(".env"),
+        "CUSTOM_ENDPOINT_LABMOCK_API_KEY=sk-lab-named\n",
+    )
+    .expect("write named custom provider env");
+
+    let config = hermes_agent_rs::config::load(&home, false).expect("profile config loads");
+    let route = hermes_agent_rs::provider::route_with_base_url(&config, None, None, None)
+        .expect("named custom provider route resolves");
+    assert_eq!(route.provider, "labmock");
+    assert_eq!(route.model, "lab-model");
+    assert_eq!(route.base_url.as_deref(), Some(server.base_url.as_str()));
+
+    let agent = Agent::open(home, route).expect("open named custom provider agent");
+    let (_session, content) = agent
+        .chat_with_tools_options("hello named", None, None, &AgentToolOptions::default())
+        .expect("named custom provider tool turn");
+    assert_eq!(content, "named ok");
+    let raw = server.finish();
+    let request = request_body(&raw);
+    assert_eq!(request["model"], "lab-model");
+    let header_end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("captured request headers");
+    let head = std::str::from_utf8(&raw[..header_end]).expect("UTF-8 request head");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("authorization: bearer sk-lab-named"),
+        "{head}"
+    );
+    drop(agent);
+    fs::remove_dir_all(root).expect("remove named custom provider test home");
 }
 
 fn write_http_chunk(stream: &mut TcpStream, body: &str) {

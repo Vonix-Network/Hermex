@@ -274,6 +274,60 @@ pub fn normalize_entry(id: &str, raw: &Value, source: &str) -> Option<Value> {
     Some(Value::Object(normalized))
 }
 
+fn custom_provider_matches(id: &str, raw: &Value, requested: &str) -> bool {
+    let requested_slug = slugify(requested);
+    let mut candidates = vec![id.trim().to_owned()];
+    for field in ["name", "provider_key", "id"] {
+        if let Some(value) = raw.get(field).and_then(Value::as_str) {
+            candidates.push(value.trim().to_owned());
+        }
+    }
+    candidates.iter().any(|candidate| {
+        !candidate.is_empty()
+            && (candidate.eq_ignore_ascii_case(requested) || slugify(candidate) == requested_slug)
+    })
+}
+
+/// Legacy `custom_providers` entries (list or dict form) with a stable provider id.
+fn custom_providers_entries(config: &Value) -> Vec<(String, Value)> {
+    let mut entries = Vec::new();
+    match config.get("custom_providers") {
+        Some(Value::Array(items)) => {
+            for (index, raw) in items.iter().enumerate() {
+                if !raw.is_object() {
+                    continue;
+                }
+                let id = raw
+                    .get("provider_key")
+                    .or_else(|| raw.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        let slug =
+                            slugify(raw.get("name").and_then(Value::as_str).unwrap_or_default());
+                        if slug.is_empty() {
+                            format!("custom-{index}")
+                        } else {
+                            slug
+                        }
+                    });
+                entries.push((id, raw.clone()));
+            }
+        }
+        Some(Value::Object(map)) => {
+            for (id, raw) in map {
+                if raw.is_object() {
+                    entries.push((id.clone(), raw.clone()));
+                }
+            }
+        }
+        _ => {}
+    }
+    entries
+}
+
 fn provider_entry_from_config_json(config: &Value, provider: &str) -> Option<Value> {
     let requested = provider
         .trim()
@@ -283,18 +337,16 @@ fn provider_entry_from_config_json(config: &Value, provider: &str) -> Option<Val
     if requested.is_empty() || requested == "custom" {
         return None;
     }
-    let providers = config.get("providers")?.as_object()?;
-    for (id, raw) in providers {
-        if id.eq_ignore_ascii_case(&requested) || slugify(id) == requested {
-            return normalize_entry(id, raw, "providers");
+    if let Some(providers) = config.get("providers").and_then(Value::as_object) {
+        for (id, raw) in providers {
+            if custom_provider_matches(id, raw, &requested) {
+                return normalize_entry(id, raw, "providers");
+            }
         }
     }
-    for (id, raw) in providers {
-        let Some(name) = raw.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        if slugify(name) == requested {
-            return normalize_entry(id, raw, "providers");
+    for (id, raw) in custom_providers_entries(config) {
+        if custom_provider_matches(&id, &raw, &requested) {
+            return normalize_entry(&id, &raw, "custom_providers");
         }
     }
     None
@@ -384,6 +436,18 @@ pub fn provider_entry_by_base_url(home: &ProfileHome, base_url: &str) -> Option<
                 {
                     return Some(entry);
                 }
+            }
+        }
+    }
+    for (id, raw) in custom_providers_entries(&raw_config) {
+        if let Some(entry) = normalize_entry(&id, &raw, "custom_providers") {
+            if entry
+                .get("base_url")
+                .and_then(Value::as_str)
+                .map(|url| url.eq_ignore_ascii_case(&wanted))
+                .unwrap_or(false)
+            {
+                return Some(entry);
             }
         }
     }
@@ -535,6 +599,19 @@ pub fn list_endpoints(home: &ProfileHome) -> Vec<Value> {
             seen.push(id.to_ascii_lowercase());
             endpoints.push(api_shape(home, &entry, &model_provider, &current_base_url));
         }
+    }
+    for (id, raw) in custom_providers_entries(&raw_config) {
+        if seen
+            .iter()
+            .any(|existing| existing == &id.to_ascii_lowercase())
+        {
+            continue;
+        }
+        let Some(entry) = normalize_entry(&id, &raw, "custom_providers") else {
+            continue;
+        };
+        seen.push(id.to_ascii_lowercase());
+        endpoints.push(api_shape(home, &entry, &model_provider, &current_base_url));
     }
     for raw in load_legacy(home) {
         let id = raw

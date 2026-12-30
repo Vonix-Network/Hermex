@@ -1157,7 +1157,7 @@ pub fn acp_command(
     if args.version {
         return Ok(format!(
             "Hermes ACP adapter v{}\n",
-            env!("CARGO_PKG_VERSION")
+            crate::operations::build_version()
         ));
     }
     if args.check {
@@ -3515,20 +3515,374 @@ pub enum DebugCommand {
         #[arg(long, default_value_t = 200)]
         lines: usize,
         /// Keep dpaste.com fallback pastes for N days
-        #[arg(long, default_value_t = 7)]
+        #[arg(long, default_value_t = 1)]
         expire: u32,
         /// Print report locally (no upload)
         #[arg(long)]
         local: bool,
-        /// Send full redacted logs to Nous storage
+        /// Send full redacted logs to Nous storage (disabled in Hermex)
         #[arg(long)]
         nous: bool,
-        /// Do not redact logs (only with --nous)
+        /// Do not redact logs (only with --nous / --local)
         #[arg(long = "no-redact")]
         no_redact: bool,
     },
     /// Delete a paste uploaded by 'hermex debug share'
-    Delete { url: Option<String> },
+    Delete { urls: Vec<String> },
+}
+
+const DEBUG_PUBLIC_BANNER: &str = "[hermex debug share: PUBLIC SUMMARY. Allowlisted fields only (versions, config key shape, error counts); no log lines or message text.]\n";
+const DEBUG_PRIVACY_NOTICE: &str = "This uploads a debug SUMMARY to a PUBLIC paste service (anyone with the link can read it). The summary contains only allowlisted fields: versions, OS, top-level config key names, and error counts. It contains NO log lines, message text, paths, or config values.\n";
+const DEBUG_PASTE_RS_URL: &str = "https://paste.rs/";
+const DEBUG_DPASTE_URL: &str = "https://dpaste.com/api/";
+const DEBUG_AUTO_DELETE_SECONDS: i64 = 21_600;
+
+fn debug_env_url(name: &str, default: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+
+fn debug_scan_logs(
+    home: &ProfileHome,
+    log_lines: usize,
+    include_lines: bool,
+    redact: bool,
+) -> (usize, usize, Vec<String>) {
+    let mut error_lines = Vec::new();
+    let mut scanned = 0usize;
+    let mut error_count = 0usize;
+    let log_dir = home.home.join("logs");
+    let Ok(entries) = std::fs::read_dir(&log_dir) else {
+        return (0, 0, error_lines);
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            scanned += 1;
+            let lower = line.to_ascii_lowercase();
+            if lower.contains("error") || lower.contains("traceback") || lower.contains("panic") {
+                error_count += 1;
+                if include_lines && error_lines.len() < log_lines {
+                    let rendered = if redact {
+                        redact_debug_line(line)
+                    } else {
+                        line.to_owned()
+                    };
+                    error_lines.push(rendered.chars().take(400).collect::<String>());
+                }
+            }
+        }
+    }
+    (scanned, error_count, error_lines)
+}
+
+fn debug_public_summary(
+    home: &ProfileHome,
+    config_value: &serde_yaml::Value,
+    log_lines: usize,
+) -> String {
+    let mut output = String::from(DEBUG_PUBLIC_BANNER);
+    output.push_str("Hermex debug summary\n");
+    output.push_str(&format!(
+        "  version: {}\n",
+        crate::operations::build_version()
+    ));
+    output.push_str(&format!(
+        "  os: {} {} ({})\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::consts::FAMILY
+    ));
+    let defaults = config::default_config();
+    if let Some(mapping) = config_value.as_mapping() {
+        let keys: Vec<&str> = mapping
+            .keys()
+            .filter_map(serde_yaml::Value::as_str)
+            .filter(|key| defaults.get(*key).is_some())
+            .collect();
+        output.push_str(&format!("  config_keys: {}\n", keys.join(", ")));
+    }
+    let (scanned, error_count, _) = debug_scan_logs(home, 0, false, true);
+    output.push_str(&format!("  log_lines_scanned: {scanned}\n"));
+    output.push_str(&format!("  error_lines_found: {error_count}\n"));
+    output.push_str("  log_lines: (not uploaded; use --local to inspect locally)\n");
+    let _ = log_lines;
+    output
+}
+
+fn debug_report(
+    home: &ProfileHome,
+    config_value: &serde_yaml::Value,
+    log_lines: usize,
+    include_logs: bool,
+    redact: bool,
+) -> String {
+    let mut output = String::new();
+    output.push_str("Hermex debug report\n");
+    output.push_str(&format!(
+        "  version: {}\n",
+        crate::operations::build_version()
+    ));
+    output.push_str(&format!(
+        "  os: {} {} ({})\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::consts::FAMILY
+    ));
+    output.push_str(&format!("  profile_home: {}\n", home.home.display()));
+    if let Some(mapping) = config_value.as_mapping() {
+        let keys: Vec<String> = mapping
+            .keys()
+            .filter_map(serde_yaml::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        output.push_str(&format!("  config_keys: {}\n", keys.join(", ")));
+    }
+    let (scanned, error_count, error_lines) =
+        debug_scan_logs(home, log_lines, include_logs, redact);
+    output.push_str(&format!("  log_lines_scanned: {scanned}\n"));
+    output.push_str(&format!("  error_lines_found: {error_count}\n"));
+    if include_logs && !error_lines.is_empty() {
+        output.push_str("  recent_errors:\n");
+        for line in error_lines {
+            output.push_str(&format!("    {line}\n"));
+        }
+    }
+    output
+}
+
+fn debug_post_paste(endpoint: &str, content_type: &str, body: &[u8]) -> Result<String, String> {
+    let response = crate::web_http::request(
+        "POST",
+        endpoint,
+        &[("Content-Type", content_type)],
+        body,
+        std::time::Duration::from_secs(30),
+        16 * 1024,
+    )?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!("HTTP {}", response.status));
+    }
+    let url = response.text().trim().to_owned();
+    if !url.starts_with("http") {
+        let safe: String = url.replace(['\r', '\n'], " ").chars().take(160).collect();
+        return Err(format!("unexpected response: {safe}"));
+    }
+    Ok(url)
+}
+
+fn debug_upload_public(content: &str, expire_days: u32) -> Result<(String, bool), AppError> {
+    let paste_url = debug_env_url("HERMEX_DEBUG_PASTE_URL", DEBUG_PASTE_RS_URL);
+    let error = match debug_post_paste(&paste_url, "text/plain; charset=utf-8", content.as_bytes())
+    {
+        Ok(url) => return Ok((url, false)),
+        Err(error) => format!("paste.rs: {error}"),
+    };
+    let dpaste_url = debug_env_url("HERMEX_DEBUG_DPASTE_URL", DEBUG_DPASTE_URL);
+    let boundary = "----HermexDebugBoundary9f3c";
+    let mut body = String::new();
+    for (name, value) in [
+        ("content", content.to_owned()),
+        ("syntax", "text".to_owned()),
+        ("expiry_days", expire_days.max(1).to_string()),
+    ] {
+        body.push_str(&format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+    body.push_str(&format!("--{boundary}--\r\n"));
+    match debug_post_paste(
+        &dpaste_url,
+        &format!("multipart/form-data; boundary={boundary}"),
+        body.as_bytes(),
+    ) {
+        Ok(url) => Ok((url, true)),
+        Err(dp_error) => Err(AppError::InvalidInput(format!(
+            "Failed to upload to any paste service:\n  {error}\n  dpaste.com: {dp_error}"
+        ))),
+    }
+}
+
+fn debug_pending_path(home: &ProfileHome) -> PathBuf {
+    home.home.join("pastes").join("pending.json")
+}
+
+fn debug_load_pending(home: &ProfileHome) -> Vec<(String, i64)> {
+    let Ok(text) = std::fs::read_to_string(debug_pending_path(home)) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    value
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let url = row.get("url").and_then(Value::as_str)?.to_owned();
+                    let expire_at = row.get("expire_at").and_then(Value::as_i64)?;
+                    Some((url, expire_at))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn debug_save_pending(home: &ProfileHome, entries: &[(String, i64)]) {
+    let path = debug_pending_path(home);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let rows: Vec<Value> = entries
+        .iter()
+        .map(|(url, expire_at)| json!({"url": url, "expire_at": expire_at}))
+        .collect();
+    if let Ok(bytes) = serde_json::to_vec_pretty(&rows) {
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
+fn debug_is_paste_rs_url(url: &str) -> bool {
+    let trimmed = url.trim().trim_end_matches('/');
+    trimmed.starts_with("https://paste.rs/") || trimmed.starts_with("http://paste.rs/")
+}
+
+fn debug_is_dpaste_url(url: &str) -> bool {
+    let url = url.trim().trim_end_matches('/');
+    if url.starts_with("https://dpaste.com/") || url.starts_with("http://dpaste.com/") {
+        return true;
+    }
+    let base = debug_env_url("HERMEX_DEBUG_DPASTE_URL", DEBUG_DPASTE_URL);
+    let base = base.trim_end_matches('/');
+    !base.is_empty() && url.starts_with(base)
+}
+
+fn debug_delete_paste(url: &str) -> Result<(), String> {
+    let url = url.trim().trim_end_matches('/');
+    if debug_is_dpaste_url(url) {
+        return Err("Cannot delete: dpaste.com pastes cannot be deleted (anonymous uploads have no owner token); they expire on their own.".to_owned());
+    }
+    let base = debug_env_url("HERMEX_DEBUG_PASTE_URL", DEBUG_PASTE_RS_URL);
+    let base_trimmed = base.trim_end_matches('/');
+    let id = if let Some(rest) = url.strip_prefix("https://paste.rs/") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("http://paste.rs/") {
+        rest
+    } else if let Some(rest) = url
+        .strip_prefix(base_trimmed)
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        rest
+    } else {
+        return Err(format!(
+            "Cannot delete: only paste.rs URLs are supported.  Got: {url}"
+        ));
+    };
+    if id.is_empty()
+        || id.contains('/')
+        || id.contains('?')
+        || id.contains('#')
+        || id.contains(char::is_whitespace)
+    {
+        return Err("Cannot delete: invalid paste.rs URL.".to_owned());
+    }
+    let endpoint = format!("{base_trimmed}/{id}");
+    let response = crate::web_http::request(
+        "DELETE",
+        &endpoint,
+        &[],
+        &[],
+        std::time::Duration::from_secs(30),
+        4096,
+    )?;
+    if (200..300).contains(&response.status) {
+        Ok(())
+    } else {
+        Err(format!("HTTP {}", response.status))
+    }
+}
+
+fn debug_sweep_expired_pastes(home: &ProfileHome) {
+    let entries = debug_load_pending(home);
+    if entries.is_empty() {
+        return;
+    }
+    let now = chrono::Utc::now().timestamp();
+    let mut remaining = Vec::new();
+    let mut changed = false;
+    for (url, expire_at) in entries {
+        if expire_at > now {
+            remaining.push((url, expire_at));
+            continue;
+        }
+        changed = true;
+        if debug_delete_paste(&url).is_err() && expire_at + 86_400 > now {
+            remaining.push((url, expire_at));
+        }
+    }
+    if changed {
+        debug_save_pending(home, &remaining);
+    }
+}
+
+fn debug_record_pending(home: &ProfileHome, url: &str) {
+    if !debug_is_paste_rs_url(url)
+        && !url.starts_with(
+            debug_env_url("HERMEX_DEBUG_PASTE_URL", DEBUG_PASTE_RS_URL).trim_end_matches('/'),
+        )
+    {
+        return;
+    }
+    let mut entries = debug_load_pending(home);
+    let expire_at = chrono::Utc::now().timestamp() + DEBUG_AUTO_DELETE_SECONDS;
+    if let Some(existing) = entries.iter_mut().find(|(known, _)| known == url) {
+        existing.1 = existing.1.max(expire_at);
+    } else {
+        entries.push((url.to_owned(), expire_at));
+    }
+    debug_save_pending(home, &entries);
+}
+
+pub fn debug_slash(home: &ProfileHome, ignore_user_config: bool, argument: &str) -> String {
+    let words: Vec<String> = argument
+        .split_whitespace()
+        .map(|word| word.to_ascii_lowercase())
+        .collect();
+    let local = words.iter().any(|word| word == "local");
+    let nous = words.iter().any(|word| word == "nous") && !local;
+    if !local && !words.iter().any(|word| word == "upload") {
+        return format!(
+            "{DEBUG_PRIVACY_NOTICE}Nothing was uploaded. Run `/debug upload` to upload, or `/debug local` to view the report without uploading.\n"
+        );
+    }
+    match debug_command(
+        home,
+        ignore_user_config,
+        DebugArgs {
+            command: DebugCommand::Share {
+                yes: true,
+                lines: 200,
+                expire: 1,
+                local,
+                nous,
+                no_redact: false,
+            },
+        },
+    ) {
+        Ok(output) => output,
+        Err(error) => format!("{error}\n"),
+    }
 }
 
 fn redact_debug_line(line: &str) -> String {
@@ -3552,78 +3906,12 @@ fn redact_debug_line(line: &str) -> String {
         .join(" ")
 }
 
-fn debug_report(
-    home: &ProfileHome,
-    config_value: &serde_yaml::Value,
-    log_lines: usize,
-    include_logs: bool,
-) -> String {
-    let mut output = String::new();
-    output.push_str("Hermex debug report\n");
-    output.push_str(&format!("  version: {}\n", env!("CARGO_PKG_VERSION")));
-    output.push_str(&format!(
-        "  os: {} {} ({})\n",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        std::env::consts::FAMILY
-    ));
-    output.push_str(&format!("  profile_home: {}\n", home.home.display()));
-    if let Some(mapping) = config_value.as_mapping() {
-        let keys: Vec<String> = mapping
-            .keys()
-            .filter_map(serde_yaml::Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        output.push_str(&format!("  config_keys: {}\n", keys.join(", ")));
-    }
-    let mut error_lines = Vec::new();
-    let mut scanned = 0usize;
-    let log_dir = home.home.join("logs");
-    if let Ok(entries) = fs::read_dir(&log_dir) {
-        let mut files: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file())
-            .collect();
-        files.sort();
-        for path in files {
-            let Ok(text) = fs::read_to_string(&path) else {
-                continue;
-            };
-            for line in text.lines() {
-                scanned += 1;
-                let lower = line.to_ascii_lowercase();
-                if (lower.contains("error")
-                    || lower.contains("traceback")
-                    || lower.contains("panic"))
-                    && error_lines.len() < log_lines
-                {
-                    if include_logs {
-                        let redacted = redact_debug_line(line);
-                        error_lines.push(redacted.chars().take(400).collect::<String>());
-                    } else {
-                        error_lines.push(String::new());
-                    }
-                }
-            }
-        }
-    }
-    output.push_str(&format!("  log_lines_scanned: {scanned}\n"));
-    output.push_str(&format!("  error_lines_found: {}\n", error_lines.len()));
-    if include_logs && !error_lines.is_empty() {
-        output.push_str("  recent_errors:\n");
-        for line in error_lines {
-            output.push_str(&format!("    {line}\n"));
-        }
-    }
-    output
-}
-
 pub fn debug_command(
     home: &ProfileHome,
     ignore_user_config: bool,
     args: DebugArgs,
 ) -> Result<String, AppError> {
+    debug_sweep_expired_pastes(home);
     match args.command {
         DebugCommand::Share {
             yes,
@@ -3633,34 +3921,59 @@ pub fn debug_command(
             nous,
             no_redact,
         } => {
-            let _ = (yes, expire);
-            if no_redact && !nous {
-                return Err(AppError::InvalidInput("--no-redact requires --nous".into()));
-            }
             let config_value =
                 config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
-            let report = debug_report(home, &config_value, lines, nous);
             if local {
-                return Ok(report);
+                return Ok(debug_report(home, &config_value, lines, true, !no_redact));
             }
-            // Remote paste upload is not implemented in this port; the local report is always
-            // available and contains the same allowlisted summary.
-            Err(AppError::InvalidInput(format!(
-                "remote debug paste upload is not available in this build; use --local to print the report:\n{report}"
-            )))
-        }
-        DebugCommand::Delete { url } => {
-            let target = url.unwrap_or_default();
-            if target.trim().is_empty() {
+            if nous {
                 return Err(AppError::InvalidInput(
-                    "hermex debug delete requires the paste URL returned by `hermex debug share`"
-                        .into(),
+                    "--nous uploads to Nous storage, which is disabled in Hermex because local Nous Portal support was removed. Use `hermex debug share` for a public allowlisted summary, `hermex debug share --local` to print locally, or connect to a remote Hermes instance for Nous support.".into(),
                 ));
             }
-            Err(AppError::InvalidInput(format!(
-                "deleting paste {} is not available in this build (no upload backend configured).",
-                target.trim()
-            )))
+            print!("{DEBUG_PRIVACY_NOTICE}");
+            if !yes {
+                if !std::io::stdin().is_terminal() {
+                    return Err(AppError::InvalidInput(
+                        "Non-interactive mode requires --yes to confirm upload. This prevents accidental exposure of personal data. Use --local to view the report without uploading.".into(),
+                    ));
+                }
+                print!("Upload debug report? [y/N] ");
+                let _ = std::io::stdout().flush();
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    return Ok("Aborted.\n".to_owned());
+                }
+            }
+            let summary = debug_public_summary(home, &config_value, lines);
+            let (url, used_dpaste_fallback) = debug_upload_public(&summary, expire)?;
+            debug_record_pending(home, &url);
+            let mut output = format!("\nDebug summary uploaded:\n  Report  {url}\n");
+            if used_dpaste_fallback {
+                output.push_str(&format!(
+                    "\nWarning: dpaste.com fallback pastes stay public for {} day(s) and cannot be deleted with `hermex debug delete`.\n",
+                    expire.max(1)
+                ));
+            } else {
+                output.push_str(&format!(
+                    "\nPastes auto-delete after 6 hours. To delete now: hermex debug delete {url}\n"
+                ));
+            }
+            Ok(output)
+        }
+        DebugCommand::Delete { urls } => {
+            if urls.is_empty() {
+                return Ok("Usage: hermex debug delete <url> [<url> ...]\n  Deletes paste.rs pastes uploaded by 'hermex debug share'.\n".to_owned());
+            }
+            let mut output = String::new();
+            for url in urls {
+                match debug_delete_paste(&url) {
+                    Ok(()) => output.push_str(&format!("  ✓ Deleted: {url}\n")),
+                    Err(error) => output.push_str(&format!("  ✗ {error}\n")),
+                }
+            }
+            Ok(output)
         }
     }
 }

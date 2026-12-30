@@ -10,12 +10,13 @@ import { $gatewayState } from '@/store/session'
  * Keep recent chats and profile avatars current without requiring the user to open
  * a chat: refresh on returning to a chat route, on window focus / visibility, and
  * with a gentle visible poll. Cached rows stay on screen (the session refresh is
- * stale-while-revalidate). One refresh at a time so a slow or hung remote can
- * never accumulate overlapping requests, and callbacks are read through a ref so
- * listener effects do not rebind on every render.
+ * stale-while-revalidate). One refresh at a time per (connection, profile) scope so
+ * a slow or hung remote can never accumulate overlapping requests, while switching
+ * back to another machine still revalidates its list immediately. Callbacks are
+ * read through a ref so listener effects do not rebind on every render.
  *
  * Shared by the classic ChatSidebar and the portal PortalSidebar so both desktop
- * shells get the same route-enter/focus behavior.
+ * shells get the same route-enter/focus/connection-switch behavior.
  */
 export function useSidebarBackgroundRefresh(
   onRetrySessions: () => Promise<void> | void,
@@ -25,30 +26,48 @@ export function useSidebarBackgroundRefresh(
   const { pathname } = useLocation()
   const gatewayState = useStore($gatewayState)
   const lastPathRef = useRef(pathname)
+  const scopeKey = `${connectionId ?? ''}\u0000${profile}`
+  const scopeRef = useRef(scopeKey)
+  const lastScopeRef = useRef(scopeKey)
+  scopeRef.current = scopeKey
   const retryRef = useRef(onRetrySessions)
   retryRef.current = onRetrySessions
-  const inFlightRef = useRef(false)
+  const inFlightScopeRef = useRef<string | null>(null)
 
   const refreshInBackground = () => {
-    if (inFlightRef.current) {
+    const scope = scopeRef.current
+
+    if (inFlightScopeRef.current === scope) {
       return
     }
 
-    inFlightRef.current = true
+    inFlightScopeRef.current = scope
     void Promise.resolve()
       .then(() => retryRef.current?.())
       .catch(() => undefined)
       .finally(() => {
-        inFlightRef.current = false
+        if (inFlightScopeRef.current === scope) {
+          inFlightScopeRef.current = null
+        }
       })
     void syncAllProfileAvatarsFromGateway({ connectionId: connectionId ?? null, profile }).catch(() => undefined)
   }
 
   useEffect(() => {
     const previousPath = lastPathRef.current
+    const previousScope = lastScopeRef.current
+    const nextScope = scopeRef.current
     lastPathRef.current = pathname
+    lastScopeRef.current = nextScope
 
-    if (previousPath === pathname || appViewForPath(pathname) !== 'chat') {
+    if (appViewForPath(pathname) !== 'chat') {
+      return
+    }
+
+    // A machine or profile selection can move while the chat route stays put.
+    // Path-only gating left the newly selected source painting its cached
+    // snapshot (or an empty list) until the user opened or created a chat.
+    if (previousPath === pathname && previousScope === nextScope) {
       return
     }
 
@@ -60,6 +79,9 @@ export function useSidebarBackgroundRefresh(
     if (gatewayState !== 'open') {
       return
     }
+
+    // A reconnect can land on the same route/scope; revalidate once it opens.
+    refreshInBackground()
 
     let lastRefreshAt = 0
 

@@ -2825,6 +2825,9 @@ struct SessionRecord {
     /// automatically. `None` means the title is explicit (user-set) or empty; automatic model
     /// upgrades only replace a title whose value still matches this marker.
     auto_title_derived: Option<String>,
+    /// Model title upgrade waiting for the session's turn to settle, so the auxiliary call never
+    /// races the turn's own provider request on single-slot/loopback routes.
+    pending_title_upgrade: Option<AutoTitleUpgradeJob>,
     hidden: bool,
     archived: bool,
     owner_subject: String,
@@ -2926,7 +2929,6 @@ fn load_title_generation_settings(
 
 #[derive(Debug)]
 struct AutoTitleUpgradeJob {
-    state: Arc<Mutex<GatewayState>>,
     provider: GatewayProviderConfig,
     session_id: String,
     durable_session_id: String,
@@ -7550,6 +7552,7 @@ impl GatewayState {
                 workspace: params.project_id.clone(),
                 title,
                 auto_title_derived: None,
+                pending_title_upgrade: None,
                 hidden: params.hidden,
                 archived: false,
                 owner_subject: owner_subject.to_owned(),
@@ -7737,6 +7740,7 @@ impl GatewayState {
             workspace: None,
             title: resume.session.title.clone().unwrap_or_default(),
             auto_title_derived: None,
+            pending_title_upgrade: None,
             hidden: resume.session.hidden,
             archived: resume.session.archived,
             owner_subject: subject.to_owned(),
@@ -10356,15 +10360,17 @@ impl GatewayState {
             }
         };
         self.total_text_bytes += text_bytes;
-        let auto_title =
-            self.maybe_auto_title_for_turn(&params.session_id, &params.text, state_arc);
+        let AutoTitleTurnUpdate {
+            event_title,
+            upgrade,
+        } = self.maybe_auto_title_for_turn(&params.session_id, &params.text);
         let mut events = vec![self.add_event(
             &params.session_id,
             "message.start",
             json!({"turn_id": admission_id}),
             Some(admission_id.clone()),
         )];
-        if let Some(event_title) = &auto_title.event_title {
+        if let Some(event_title) = &event_title {
             events.push(self.add_event(
                 &params.session_id,
                 "session.title",
@@ -10396,8 +10402,8 @@ impl GatewayState {
             }),
             Some(admission_id),
         ));
-        if let Some(upgrade) = auto_title.upgrade {
-            spawn_auto_title_upgrade(upgrade);
+        if let Some(upgrade) = upgrade {
+            spawn_auto_title_upgrade(state_arc, upgrade);
         }
         self.store_submission_receipts(
             &params.session_id,
@@ -10454,7 +10460,10 @@ impl GatewayState {
                 session.toolsets.clone(),
             )
         };
-        let auto_title = self.maybe_auto_title_for_turn(&params.session_id, &params.text, &state);
+        let AutoTitleTurnUpdate {
+            event_title,
+            upgrade,
+        } = self.maybe_auto_title_for_turn(&params.session_id, &params.text);
         let title = self
             .sessions
             .get(&params.session_id)
@@ -10500,6 +10509,9 @@ impl GatewayState {
             let session = self.sessions.get_mut(&params.session_id).ok_or_else(|| {
                 error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
             })?;
+            if let Some(upgrade) = upgrade {
+                session.pending_title_upgrade = Some(upgrade);
+            }
             session.messages.push(TranscriptMessage {
                 role: "user".to_owned(),
                 text: Some(params.text.clone()),
@@ -10548,11 +10560,8 @@ impl GatewayState {
             Some(admission_id.clone()),
         );
         let started = start_tx.send(());
-        if let Some(event_title) = auto_title.event_title {
+        if let Some(event_title) = event_title {
             self.emit_session_title_update(&params.session_id, &event_title);
-        }
-        if let Some(upgrade) = auto_title.upgrade {
-            spawn_auto_title_upgrade(upgrade);
         }
         if started.is_err() {
             let _ = self.finish_gateway_turn(
@@ -11340,6 +11349,13 @@ impl GatewayState {
         // turn. Starting it here (after the terminal completion was emitted) keeps the event
         // order one complete turn at a time.
         let followup = self.take_correction_job(state, session_id);
+        let title_upgrade = if followup.is_none() {
+            self.sessions
+                .get_mut(session_id)
+                .and_then(|session| session.pending_title_upgrade.take())
+        } else {
+            None
+        };
         if followup.is_none()
             && !claimed_terminal
             && suggestion_text.is_some()
@@ -11369,6 +11385,9 @@ impl GatewayState {
                     }
                 }
             }
+        }
+        if let Some(upgrade) = title_upgrade {
+            spawn_auto_title_upgrade(state, upgrade);
         }
         followup
     }
@@ -11560,7 +11579,6 @@ impl GatewayState {
         &mut self,
         session_id: &str,
         user_text: &str,
-        state: &Arc<Mutex<GatewayState>>,
     ) -> AutoTitleTurnUpdate {
         let mut update = AutoTitleTurnUpdate::default();
         let Some((
@@ -11635,7 +11653,6 @@ impl GatewayState {
         }
         if let Some(provider) = self.config.provider.clone() {
             update.upgrade = Some(AutoTitleUpgradeJob {
-                state: Arc::clone(state),
                 provider,
                 session_id: session_id.to_owned(),
                 durable_session_id,
@@ -11703,8 +11720,8 @@ impl GatewayState {
 /// Run one best-effort title upgrade off the turn worker: a single bounded auxiliary-style
 /// provider call (thinking/temperature/response-format knobs are not exposed by the shared
 /// provider seam; the prompt asks for JSON only). Any failure keeps the instant derived title.
-fn spawn_auto_title_upgrade(job: AutoTitleUpgradeJob) {
-    let state = Arc::clone(&job.state);
+fn spawn_auto_title_upgrade(state: &Arc<Mutex<GatewayState>>, job: AutoTitleUpgradeJob) {
+    let state = Arc::clone(state);
     let _ = std::thread::Builder::new()
         .name("hermes-gw-title".to_owned())
         .spawn(move || {
@@ -14462,7 +14479,11 @@ mod tests {
         let created = dispatch_request(
             &state,
             &mut connection,
-            request("session.create", 1, json!({"source": "tui"})),
+            request(
+                "session.create",
+                1,
+                json!({"source": "tui", "title": "fixture"}),
+            ),
         );
         assert!(created.response.unwrap().error.is_none());
         let submitted = dispatch_request(
@@ -14595,7 +14616,11 @@ mod tests {
         let created = dispatch_request(
             &state,
             &mut connection,
-            request("session.create", 1, json!({"source": "tui"})),
+            request(
+                "session.create",
+                1,
+                json!({"source": "tui", "title": "fixture"}),
+            ),
         );
         assert!(created.response.unwrap().error.is_none());
         let base = json!({

@@ -94,8 +94,8 @@
     failure never fails the turn; derived placeholders are retried on user turns 2–3.
   - Deliberate limitations (recorded as fixed-not-ported-bug notes; not a full-parity claim):
     no auxiliary provider/model pinning or `response_format`/`max_tokens` knobs; the upgrade uses
-    the configured gateway route and may run concurrently on self-hosted single-slot providers;
-    no auxiliary call is made in the provider-unavailable path.
+    the configured gateway route, serialized after gateway turn settlement (post-CI follow-up
+    below); no auxiliary call is made in the provider-unavailable path.
   - Tests: `tests/gateway_core.rs` 19 passed and `tests/gateway_desktop.rs` 10 passed; harness
     adds `desktop.session.auto-name`.
 
@@ -191,7 +191,8 @@
     `59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`. Harness-only
     reliability fixes (`navigateSettingsRow` retry + model picker polling in
     `desktop_e2e.mjs`) were applied; binaries were unchanged and all checks remained strict.
-    Commit/push/tag/release remain pending until release publication.
+    CI on tag `f656f44` (`v1.1.2-p2-rs`) failed on the follow-ups below (desktop E2E jobs
+    passed); fix commit + tag move + CI rerun are in progress and no release is published yet.
 
 - **CLI/agent named custom provider resolution fix**:
   - `Agent::chat_with_tools_options_inner` bypassed profile-aware `resolve_provider` and called
@@ -217,8 +218,28 @@
     `plugins/README.md` now explicitly references `plugins/secure-input/README.md` so
     `plugin.provenance.descriptions-and-references` sees every required literal.
   - Status: fixed locally; final rebuilt-binary harness passed (13/13 surfaces, 303 checks, 0
-    failed, 3 external; JSON/log above). Commit/push/tag/release pending until release
-    publication.
+    failed, 3 external; JSON/log above). Fix commit pending CI rerun; release not yet published.
+
+- **Gateway auto-title race follow-up**:
+  - The best-effort model title upgrade is now deferred until the gateway turn settles (and only
+    when no `session.steer`/redirect follow-up is queued) instead of running concurrently with
+    the turn's provider call, fixing single-slot/ScriptedProvider contention. The instant
+    derived title and `session.title`/`session.info` events still fire at turn start; the
+    provider-unavailable path still starts the upgrade immediately. Legacy fixtures were given
+    explicit titles or updated message counts.
+  - Tests passing: lib `prompt_admission` (1), lib `submission_and_input` (1), `gateway` (1),
+    `gateway_methods` (6), `usage_accounting` (7), `gateway_core` (19), `gateway_desktop` (10).
+    Files: `src/gateway.rs`, `tests/gateway.rs`, `tests/gateway_methods.rs`,
+    `tests/usage_accounting.rs`, `tests/gateway_core.rs`.
+
+- **CI tag follow-ups — Linux fixture permissions, clippy, brand baseline**:
+  - `tests/market.rs` and `tests/mcp_runtime.rs` temp roots are chmod `0700` on Unix before
+    `ProfileHome::ensure` so Linux CI passes; `src/web_market.rs` `unused_mut` fixed; brand
+    baseline regenerated with `scripts/parity/brand-audit.py --write` (`hermes_capital`
+    222→233, `hermes_lower` 404→233; intentional Hermes catalog/product wording; check OK).
+  - Release status: commit `f656f44` + tag `v1.1.2-p2-rs` were pushed; CI `52713510107` /
+    build-release `52713520049` failed on the items above (desktop E2E jobs passed); no release
+    is published yet; fix commit + tag move + CI rerun are in progress.
 
 ## v1.1.2-p1-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 

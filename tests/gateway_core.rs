@@ -473,7 +473,10 @@ async fn auto_title_derives_then_upgrades_from_provider_and_emits_events() {
     let mut title_events = Vec::new();
     let mut info_titles = Vec::new();
     let mut completed = false;
-    while !(completed && title_events.iter().any(|title| title == model_title)) {
+    while !(completed
+        && title_events.iter().any(|title| title == model_title)
+        && info_titles.iter().any(|title| title == model_title))
+    {
         let event = next_event(&mut socket).await;
         let kind = event["params"]["type"].as_str().unwrap_or("");
         match kind {

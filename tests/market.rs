@@ -63,6 +63,11 @@ fn temp_home(label: &str) -> (ProfileHome, PathBuf) {
     ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).expect("temp home");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private temp home");
+    }
     let home = ProfileHome {
         root: root.clone(),
         home: root.clone(),

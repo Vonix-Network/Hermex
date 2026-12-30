@@ -161,7 +161,15 @@ by the `agent-e2e` job; it is never shipped in the release archive.
   fixes (`navigateSettingsRow` retry + model picker polling in `desktop_e2e.mjs`) applied;
   binaries unchanged, all checks strict. Follow-up fixes included named custom provider
   resolution, plugin provenance README literal, and the corrected Deploy exact-path assertion.
-  Commit/push/tag/release remain pending until release publication reports.
+  Commit `f656f44` + tag `v1.1.2-p2-rs` were pushed; CI `52713510107` / build-release
+  `52713520049` failed on gateway auto-title race (upgrade now deferred until turn settlement,
+  only when no steer/redirect queued; provider-unavailable immediate; legacy fixtures
+  explicit/updated), Linux temp-root permissions (`tests/market.rs`/`tests/mcp_runtime.rs`
+  chmod 0700 on Unix), `unused_mut` in `src/web_market.rs`, and regenerated brand baseline
+  (`hermes_capital` 222→233, `hermes_lower` 404→233; check OK), while desktop E2E jobs passed.
+  Post-CI tests passing: lib `prompt_admission` 1, lib `submission_and_input` 1, `gateway` 1,
+  `gateway_methods` 6, `usage_accounting` 7, `gateway_core` 19, `gateway_desktop` 10. Fix commit
+  + tag move + CI rerun are in progress; **no release is published yet**.
 - **isolation**: decoy untouched, pre-existing operator PIDs preserved, harness home separate.
 - **external**: only owner-account/decision items (third-party OAuth accounts, Azure signing
   secrets, live WhatsApp/Slack accounts).
@@ -170,8 +178,9 @@ The CI gate is the `agent-e2e` job in `.github/workflows/desktop.yml`; tag `atta
 on it before attaching the unified Windows archive. The **full harness must pass (0 failed) on
 the rebuilt final tree before any release** — the final rebuilt-binary hidden desktop
 `agent_e2e.py --cdp-port 9223` run has **PASSED** (13/13 surfaces, 303 checks, 0 failed, 3
-external); commit/push/tag/release, CI/release workflows, and release assets remain pending until
-release publication reports.
+external). Commit `f656f44` + tag `v1.1.2-p2-rs` were pushed but CI `52713510107` /
+build-release `52713520049` failed on the follow-up items above (desktop E2E jobs passed); fix
+commit + tag move + CI rerun are in progress and **no release is published yet**.
 
 ## Rust Anything parity lane
 
@@ -203,9 +212,11 @@ approval — do not claim gate passed. Artifacts: `parity/rust-anything/{19..24.
   ledger/report (e.g., `docs/PARITY-MATRIX.md`, `PORT-CHECKLIST.md`, `PORT-DECISIONS.md`) with
   its reason and evidence, never silently accepted as a known difference.
 - **Release gate:** full `agent_e2e.py --cdp-port 9223` (0 failed) and the final rebuilt-binary
-  harness have passed; repository fmt/check/all-targets gate, commit/push/tag/release, and CI/
-  release workflows remain pending. Rust Anything `gate --json` is **not passed**: it is
-  `passed: false` solely on `failed: ["size"]`, with the `[[size]]` waiver pending user approval.
+  harness have passed; CI on tag `f656f44` failed on post-CI follow-up items (now fixed, fix
+  commit + tag move + CI rerun in progress), repository fmt/check/all-targets gate and
+  CI/release workflows remain pending, and **release is not yet published**. Rust Anything
+  `gate --json` is **not passed**: it is `passed: false` solely on `failed: ["size"]`, with the
+  `[[size]]` waiver pending user approval.
 
 ## GPUI parity harness (branch-only, blocked)
 

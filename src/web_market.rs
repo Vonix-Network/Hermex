@@ -58,7 +58,7 @@ fn err(status: u16, message: impl Into<String>) -> (u16, String) {
     (status, message.into())
 }
 
-pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
+pub(crate) fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     let path = request.path.as_str();
     if path != "/api/market" && !path.starts_with("/api/market/") {
         return None;
@@ -2174,14 +2174,14 @@ fn spawn_agent_command(args: &[String]) -> (OsString, Vec<OsString>) {
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
-    let mut full_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let full_args: Vec<OsString> = args.iter().map(OsString::from).collect();
     if let Some(binary) = override_bin {
         #[cfg(windows)]
         {
             let lower = binary.to_ascii_lowercase();
             if lower.ends_with(".cmd") || lower.ends_with(".bat") {
                 let mut wrapped = vec![OsString::from("/C"), OsString::from(&binary)];
-                wrapped.append(&mut full_args);
+                wrapped.extend(full_args.iter().cloned());
                 return (OsString::from("cmd.exe"), wrapped);
             }
         }

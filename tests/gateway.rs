@@ -140,7 +140,11 @@ async fn loopback_handshake_ready_and_admission_contract() {
     );
 
     socket
-        .send(request(3, "session.create", json!({"source": "tui"})))
+        .send(request(
+            3,
+            "session.create",
+            json!({"source": "tui", "title": "loopback fixture"}),
+        ))
         .await
         .unwrap();
     let created = next_json(&mut socket).await;

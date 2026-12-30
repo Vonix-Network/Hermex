@@ -2,7 +2,7 @@
 
 This is the working checklist for the **full 1:1 port** of Hermes Agent v1.1.0 (upstream Python)
 to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta; L20 carries the v1.0.7 delta; L21 carries the v1.0.8 delta; L22 carries the v1.1.0 delta; L23 carries the v1.1.2 patch catch-up
-(upstream v1.1.1, local patch `v1.1.2-p2-rs`): final rebuilt-binary full harness passed; commit/push/tag/release pending until publication. It is the plan of record: work is claimed here, crossed off
+(upstream v1.1.1, local patch `v1.1.2-p2-rs`): final rebuilt-binary full harness passed; commit `f656f44` + tag `v1.1.2-p2-rs` pushed but CI failed on follow-up items (fix commit + tag move + CI rerun in progress; release not yet published). It is the plan of record: work is claimed here, crossed off
 here, and each line names the evidence that closes it. `PORT_STATUS.md` stays the candidate
 ledger; this file is the ordered work.
 
@@ -109,9 +109,9 @@ Local patch candidate on top of the published `v1.1.2-p1-rs` tag (`c05d474`). Th
 uncommitted working-tree state: feature workers report **fixed locally, focused tests pass** for
 each lane where noted below (earlier docs-parity-worker facts for MCP/toolsets/provenance, session
 prompt/tools, `/update`/`/debug`, MiniMax/Qwen OAuth, memory OAuth 404 and live update check are
-retained in lanes L23-01…L23-04). Every item remains open until commit/push/tag/release publish;
-the rebuilt-binary full harness has now passed (below), while "How a line is closed" still
-requires the closing commit hash in **ev:** and release verification.
+retained in lanes L23-01…L23-04). Every item remains open until the fix commit + tag move + CI
+rerun publish a release; the rebuilt-binary full harness has now passed (below), while "How a
+line is closed" still requires the closing commit hash in **ev:** and release verification.
 
 **Final rebuilt-binary full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed,
 0 failed, 3 external** (`external.owner-accounts`, `external.azure-signing`,
@@ -128,9 +128,11 @@ fixes (`navigateSettingsRow` retry + model picker polling in `desktop_e2e.mjs`) 
 binaries unchanged and all checks strict. Follow-up fixes included named custom provider
 resolution (`provider_runtime` 19, `provider_custom_route` 3, `config_semantics` 12 passed),
 plugin provenance README literal, and the corrected Deploy exact-path assertion.
-**Commit/push/tag/release remain pending until release publication reports.**
+**CI/release status:** commit `f656f44` + tag `v1.1.2-p2-rs` were pushed. CI `52713510107` and
+build-release `52713520049` failed on follow-up items below while the desktop E2E jobs passed;
+**no release is published yet** — fix commit + tag move + CI rerun are in progress.
 
-### Lanes (fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release)
+### Lanes (fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published)
 
 - [ ] **L23-01 Session system prompt, memory, skills, and default tools** — every chat/tool
   provider request (CLI, dashboard `/api/chat`, existing-session turns, gateway/desktop turns,
@@ -145,7 +147,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   (`desktop_default_session_carries_profile_system_prompt_and_production_tools`); harness
   `tool.prompt.soul-memory-skills`, `tool.prompt.default-tools`,
   `desktop.chat.system-prompt-soul-memory-skills`, `desktop.chat.production-tools-advertised`.
-  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published.
 
 - [ ] **L23-02 `/update` REPL relaunch, `/debug` share/delete, own-client MiniMax OAuth/Qwen
   import, memory OAuth 404, live `update --check`** — `/update` confirms on TTY or accepts
@@ -166,7 +168,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   `debug.share.public-summary`, `debug.share.dpaste-fallback`, `debug.delete.paste`,
   `debug.delete.dpaste-refused`, `debug.slash.no-upload`, `upgrade.check.uses-live-release-feed`,
   `upgrade.slash-command.relaunch`.
-  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published.
 
 - [ ] **L23-03 MCP default enablement, configurable toolsets, and real runtime** —
   `GET /api/tools/toolsets` returns upstream-shaped configurator rows (builtin toolsets with
@@ -184,7 +186,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   `api.mcp.delete`, `api.toolsets.mcp-default-enabled`, `api.toolsets.mcp-toggle-off`,
   `api.toolsets.mcp-toggle-on`, `api.toolsets.mcp-toggle-persists`,
   `api.toolsets.builtin-toggle-roundtrip`, `tool.mcp.default-enabled-stdio`.
-  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published.
 
 - [ ] **L23-04 Plugin descriptions/provenance docs + secure-input toggle** — `plugins/README.md`
   catalog, `plugins/secure-input/README.md` oracle-file-to-Rust-owner map and provenance table,
@@ -199,7 +201,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   (`plugin_disabled`), `src/tools.rs`; harness
   `plugin.provenance.descriptions-and-references` (literal fixed; passed in final harness).
   **status:** fixed locally, focused tests/checks reported green; full rebuilt-binary harness
-  passed — pending commit/push/tag/release.
+  passed — fix commit pending CI rerun; release not yet published.
 
 - [ ] **L23-05 Base upstream skills sync + Hermex skill pack expansion** — base skills synced to
   the pinned v1.1.1 oracle (`computer-use` with `references/`, `hermes-agent`,
@@ -213,7 +215,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   skill-index rendering is exercised by `tool.prompt.soul-memory-skills` and
   `desktop.chat.system-prompt-soul-memory-skills`.
   **status:** fixed locally (skills content sync; no dedicated focused test count reported);
-  full rebuilt-binary harness passed — pending commit/push/tag/release.
+  full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published.
 
 - [ ] **L23-06 Reasoning pill / gateway policy fields** — gateway session create/info/snapshot and
   `session.mutate` always report `reasoning_effort`, `reasoning_effort_wire`, `service_tier`, and
@@ -226,7 +228,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   (`canonical_session_mutate_model_and_reasoning_support_custom_provider`); harness
   `desktop.reasoning-pill.resolved-after-create`.
   **status:** fixed locally, focused gateway tests pass; full rebuilt-binary harness passed —
-  pending commit/push/tag/release.
+  fix commit pending CI rerun; release not yet published.
 
 - [ ] **L23-07 Session list refresh on connection/profile switch + remote stale-session
   timeout/cache revalidation** — sidebar background refresh is scoped per `(connectionId, profile)`
@@ -241,7 +243,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   (timeout clamp 60s); harness `desktop.sidebar.cached-rows-visible-on-return`,
   `desktop.sidebar.route-return-refreshes-without-chat-click`, `desktop.remote-hung.*`.
   **status:** fixed locally, focused tests pass (renderer 2 passed); full rebuilt-binary harness
-  passed — pending commit/push/tag/release.
+  passed — fix commit pending CI rerun; release not yet published.
 
 - [ ] **L23-08 Version consistency (client/backend/remote `build_version`) + desktop and remote
   update apply + mismatch handling** — single `operations::build_version()` identity is used by
@@ -281,7 +283,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   `operations` 2 + `update` 3 unit tests; `version_v110` 3; `update_windows` 4;
   `web_api_routes` 7; Tauri lib 19; `cargo check --all-targets --locked` and
   `cargo fmt -- --check` clean.
-  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release. Known gap:
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published. Known gap:
   POSIX remote self-update is not implemented (managed remote update returns honest
   `update-failed` with manual guidance when the binary version is unchanged; Windows has the
   atomic update path).
@@ -301,13 +303,16 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   `auto_title_derives_then_upgrades_from_provider_and_emits_events`,
   `explicit_session_title_is_preserved_and_skips_auto_title_calls`,
   `rejected_model_title_keeps_the_derived_fallback`), `tests/gateway_desktop.rs` 10 passed;
-  harness `desktop.session.auto-name`.
-  **status:** fixed locally, focused tests pass (gateway_core 19, gateway_desktop 10); full
-  rebuilt-binary harness passed — pending commit/push/tag/release. Deliberate limitations
-  (fixed-not-ported-bug notes, not a full-parity claim): no auxiliary provider/model pinning or
-  `response_format`/`max_tokens` knobs; upgrade uses the configured gateway route and may run
-  concurrently on self-hosted single-slot providers; no auxiliary call in the
-  provider-unavailable path.
+  post-CI follow-up deferred the model upgrade until gateway turn settlement (only when no
+  `session.steer`/redirect follow-up is queued) giving lib `prompt_admission` 1, lib
+  `submission_and_input` 1, `gateway` 1, `gateway_methods` 6, `usage_accounting` 7; harness
+  `desktop.session.auto-name`.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit
+  pending CI rerun; release not yet published. Deliberate limitations (fixed-not-ported-bug
+  notes, not a full-parity claim): no auxiliary provider/model pinning or
+  `response_format`/`max_tokens` knobs; upgrade uses the configured gateway route and is now
+  serialized after turn settlement (no single-slot contention); no auxiliary call in the
+  provider-unavailable path (direct start preserved).
 
 - [ ] **L23-10 Hermex Market sections, direct Hermes plugin download, deployed-agent
   workflow/install/share, and UI** — `/api/market/overview` exposes the coming-soon Hermex section,
@@ -330,7 +335,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   `desktop.market.hermes-catalog`, `desktop.market.no-disabled-catalog-error`. Unknown-profile
   deploy returns the expected transport 404.
   **status:** fixed locally, focused tests pass (tests/market.rs 5; vitest 11/64/108; Vite build +
-  brand patch + bridge embed); full rebuilt-binary harness passed — pending commit/push/tag/release.
+  brand patch + bridge embed); full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published.
   CHANGELOG bullet appended in the p2 section.
 
 - [ ] **L23-11 CLI/agent named custom provider resolution** — `Agent::chat_with_tools_options_inner`
@@ -349,7 +354,7 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   `named_custom_provider_in_profile_routes_tool_turn_with_stored_url_model_and_key`),
   `tests/provider_custom_route.rs` 3 passed,
   `tests/config_semantics.rs` 12 passed.
-  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release.
+  **status:** fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published.
 
 - [ ] **L23-12 Partial-harness follow-up fixes (Deploy exact-path assertion + plugin provenance
   literal)** — harness Deploy exact-path check now rejects explicit empty `"tools":[]`/malformed
@@ -362,9 +367,26 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   `tests/provider_deploy_shape.rs`, `plugins/README.md`, `plugins/secure-input/README.md`,
   `plugins/secure-input/plugin.yaml`.
   **status:** fixed locally; final rebuilt-binary harness passed (13/13 surfaces, 303 checks, 0
-  failed, 3 external) — pending commit/push/tag/release.
+  failed, 3 external) — fix commit pending CI rerun; release not yet published.
 
-### Final verification checklist (final rebuilt-binary harness passed; release steps pending)
+- [ ] **L23-13 CI tag follow-up fixes (gateway auto-title race, Linux fixture perms, clippy,
+  brand baseline)** — model title upgrade deferred until gateway turn settles (and only when no
+  steer/redirect follow-up queued), avoiding single-slot/ScriptedProvider contention; instant
+  derived title + `session.title`/`session.info` still fire at turn start; provider-unavailable
+  path still starts upgrade immediately; legacy fixtures explicitly titled or counts updated.
+  `tests/market.rs` + `tests/mcp_runtime.rs` temp roots chmod 0700 on Unix before
+  `ProfileHome::ensure`; `src/web_market.rs` `unused_mut` fixed; brand baseline regenerated
+  with `scripts/parity/brand-audit.py --write` (`hermes_capital` 222→233, `hermes_lower`
+  404→233; intentional Hermes catalog/product wording; check OK).
+  **evidence:** `src/gateway.rs`, `tests/gateway.rs`, `tests/gateway_methods.rs`,
+  `tests/usage_accounting.rs`, `tests/gateway_core.rs`, `tests/market.rs`,
+  `tests/mcp_runtime.rs`, `src/web_market.rs`, `parity/brand-baseline.json`; tests passing: lib
+  `prompt_admission` 1, lib `submission_and_input` 1, `gateway` 1, `gateway_methods` 6,
+  `usage_accounting` 7, `gateway_core` 19, `gateway_desktop` 10.
+  **status:** fixed locally, focused tests pass; fix commit pending CI rerun; release not yet
+  published.
+
+### Final verification checklist (final rebuilt-binary harness passed; CI tag fixes landed; fix commit + tag move + CI rerun in progress)
 
 - [x] Focused Rust tests for changed/new targets: `mcp_runtime`, `market`, `provider_minimax`,
   `provider_runtime`, `provider_custom_route`, `config_semantics`, `gateway_core`,
@@ -373,8 +395,10 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   `desktop/tauri/src/shell.rs`/`lib.rs`/`remote.rs`. (Workers report focused targets green:
   `gateway_core` 19, `gateway_desktop` 10, `market` 5, `provider_runtime` 19,
   `provider_custom_route` 3, `config_semantics` 12, bridge test, `version_v110` 3,
-  `update_windows` 4, `web_api_routes` 7, Tauri lib 19, `cargo check --all-targets --locked`,
-  `cargo fmt -- --check`; final-tree all-target offline locked rerun remains pending release gate.)
+  `update_windows` 4, `web_api_routes` 7, Tauri lib 19; post-CI fixes: lib `prompt_admission` 1,
+  lib `submission_and_input` 1, `gateway` 1, `gateway_methods` 6, `usage_accounting` 7,
+  `gateway_core` 19, `gateway_desktop` 10; `cargo check --all-targets --locked`, `cargo fmt --
+  --check`; final-tree all-target offline locked rerun remains pending release gate.)
 - [x] Desktop renderer tests: `hermex-market.test.tsx` (vitest 11 focused / 64 plugins-tab / 108
   capabilities passed), `use-sidebar-background-refresh.test.tsx` (2 passed), Vite build + brand
   patch (5,578 labels / 45 files) + bridge embed performed by worker.
@@ -401,8 +425,11 @@ plugin provenance README literal, and the corrected Deploy exact-path assertion.
   skills sync, sidebar refresh, reasoning pill, harness coverage, named custom provider fix, and
   Deploy/plugin follow-ups (existing MCP/toolsets, session prompt/tools, and
   `/update`/`/debug`/MiniMax/OAuth bullets kept intact).
-- [ ] Commit, push, tag `v1.1.2-p2-rs`, CI/release workflows green, release assets verified; record
-  closing commit hashes in the lane **ev:** fields. **Pending until release-publish reports.**
+- [ ] Commit `f656f44` + tag `v1.1.2-p2-rs` were pushed, but CI `52713510107` / build-release
+  `52713520049` failed on the follow-up items (desktop E2E jobs passed); fix commit + tag move +
+  CI rerun are in progress, release not yet published. CI/release workflows green, release assets
+  verified, and closing commit hashes in the lane **ev:** fields remain pending release
+  publication.
 
 ## Rust Anything parity lane
 
@@ -454,7 +481,7 @@ Artifacts: `parity/rust-anything/{19..24...json}`, `parity/rust-anything/safe-lo
   (provider turns, session/title helpers, MCP/toolset config, updater metadata) become Rust
   Anything units only when the worker's `go`/gate run names the unit, crate path, and gate output;
   until then the lane evidence is the repository test/harness named in the row, and status stays
-  `fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release`.
+  `fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published`.
 - **Recorded evidence:** safe-load lane `parity/rust-anything/{19..24...json}` and
   `parity/rust-anything/safe-load-rs/src/port.rs`; final gate
   `parity/rust-anything/24-gate-final.json` (`passed:false`, `failed:["size"]`, waiver pending).
@@ -462,24 +489,26 @@ Artifacts: `parity/rust-anything/{19..24...json}`, `parity/rust-anything/safe-lo
 ### Bug lanes
 
 All rows are fixed locally in the working tree and passed the final rebuilt-binary full harness;
-**none is closed until commit/push/tag/release publish.** Status values: `fixed locally, focused
-tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release`,
-`fixed locally; full rebuilt-binary harness passed — pending commit/push/tag/release`.
+**none is closed until the fix commit + tag move + CI rerun publish a release.** Status values: `fixed locally, focused
+tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published`,
+`fixed locally; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published`.
 
 | BUG | Symptom | Root cause | Owner files | Regression test / check | Status |
 |---|---|---|---|---|---|
-| BUG-01 | Model cannot see `SOUL.md` identity, memory, skills, or default tools in chat/desktop/gateway turns | Non-tool chat path, existing-session turns, dashboard `/api/chat`, and gateway desktop turns passed no system prompt; gateway capability sessions used an empty registry | `src/agent.rs`, `src/gateway.rs`, `src/cli.rs`, `src/cli/repl.rs`, `src/tools.rs` | `tests/provider_runtime.rs::text_chat_request_carries_soul_memory_and_skills_system_prompt`; `tests/gateway_provider_turn.rs::desktop_default_session_carries_profile_system_prompt_and_production_tools`; harness `tool.prompt.*`, `desktop.chat.system-prompt-soul-memory-skills`, `desktop.chat.production-tools-advertised` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-02 | Desktop reasoning pill stays loading after creating/resuming a chat | Session create/info payload omitted `reasoning_effort`/`reasoning_effort_wire` and `session.mutate` did not update them | `src/gateway.rs` (`session_reasoning_fields`, session info/snapshot), `src/gateway/compat.rs::session_mutate` | gateway tests in `tests/gateway_core.rs`/`tests/gateway_desktop.rs`; harness `desktop.reasoning-pill.resolved-after-create` | fixed locally, focused gateway tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-03 | Local session list is lost or stale after remote→local (or profile) switch on the same chat route | Sidebar background refresh guard only compared pathname, so a scope change with the same path never refreshed | `desktop/renderer-patches/.../use-sidebar-background-refresh.ts` | `use-sidebar-background-refresh.test.tsx` 2 passed (connection/profile switch on same route); harness `desktop.sidebar.*` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-04 | Remote sessions look stale/old or a cold remote paints a stale snapshot | Cached snapshot left painted while SSH request was cut at 20s; no scope-aware revalidation | `desktop/bridge/desktop-bridge.js` (60s SSH timeout), `desktop/tauri/src/remote.rs` (60s clamp), sidebar refresh hook | harness `desktop.remote-hung.*`, `desktop.sidebar.cached-rows-visible-on-return`; sidebar renderer test 2 passed | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-05 | Desktop/backend and remote/local report mismatched versions (`1.1.2-rs` vs `1.1.2-p1-rs`); release check compares base vs tag endpoints and can offer wrong updates | `/api/status` reported base `RELEASE_VERSION` while `/api/health`/`system.stats` reported `CARGO_PKG_VERSION` instead of `build_version()`; release-tag matching rejected `v1.1.2-pN-rs` patch tags and the desktop check only queried `/releases/latest`; remote version/update state was not surfaced or scoped | `src/operations.rs`, `src/web_server.rs`, `src/web_system.rs`, `src/cli/serve.rs`, `desktop/tauri/src/lib.rs`, `desktop/tauri/src/shell.rs`, `desktop/tauri/src/remote.rs`, `desktop/bridge/desktop-bridge.js`, `src/cli/update.rs` | bridge test passed; `operations` 2 + `update` 3 unit tests; `version_v110` 3; `update_windows` 4; `web_api_routes` 7; Tauri lib 19; harness `version.*`, `desktop.version.*`; POSIX remote self-update gap noted | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-06 | Desktop bridge fallback reports `1.1.1` when `hermes:app:version` fails | Hardcoded version strings in `desktop-bridge.js` `getVersion` catch fallback | `desktop/bridge/desktop-bridge.js` (`getVersion` catch → `unavailableVersionInfo`) | `desktop/bridge/desktop-bridge.test.mjs` passed (empty version fields and no `1.1.1` in failed-invoke fallback) | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-07 | Toolsets/MCP configurator empty; MCP servers never exposed as tools | `/api/tools/toolsets` returned `[]`; no MCP runtime; stdio probe refused | `src/mcp_runtime.rs`, `src/toolset_catalog.rs`, `src/web_tools.rs`, `src/web_mcp.rs`, `src/tools.rs` | `tests/mcp_runtime.rs`, `tests/web_api_routes.rs`; harness `api.toolsets.*`, `api.mcp.*`, `tool.mcp.default-enabled-stdio` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-08 | Plugins show no descriptions/original-source provenance | Manifest/README catalog lacked descriptions and oracle-to-Rust references; catalog lacked the literal `plugins/secure-input/README.md` harness path | `plugins/README.md`, `plugins/secure-input/README.md`, `plugins/secure-input/plugin.yaml`, `skills/hermex/**` | harness `plugin.provenance.descriptions-and-references` (literal fixed 2026-12-30; passed in final harness); docs/manifests updated | fixed locally; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-09 | New sessions stay titled "Untitled" | No turn-start auto-title derivation/upgrade wired to durable sessions | `src/agent.rs`, `src/gateway.rs`, `src/persistence.rs` | `tests/gateway_core.rs` 19 passed, `tests/gateway_desktop.rs` 10 passed; harness `desktop.session.auto-name` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-10 | Hermex Market page/catalog shows disabled-catalog error; no direct Hermes plugin download or deployed-agent workflow | Public catalog disabled with no Hermex backend; no `/api/market/*` routes/UI | `src/web_market.rs`, `capabilities/market/hermex-market.tsx`, `catalog-data.ts`, `capabilities/index.tsx` | `tests/market.rs` 5 passed; vitest 11 focused / 64 plugins-tab / 108 capabilities passed; harness `api.market.*`, `desktop.market.*`; renderer `hermex-market.test.tsx` | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-11 | Default tool-enabled CLI chat rejects configured named custom providers with `unsupported provider "persistmock"` despite status/config/API showing them | `Agent::chat_with_tools_options_inner` called the deterministic registry directly instead of profile-aware `resolve_provider`; custom endpoint lookup did not cover legacy `custom_providers`; explicit named-provider model selection and route validation were not profile-aware | `src/agent.rs`, `src/custom_endpoints.rs`, `src/provider.rs`, `src/config.rs`, `src/acp.rs`, `src/delegate.rs`, `src/web_profiles.rs`, `src/cli/serve.rs`, `src/web_server.rs` | `tests/provider_runtime.rs` 19 passed (named custom provider tool-turn regression); `tests/provider_custom_route.rs` 3 passed; `tests/config_semantics.rs` 12 passed | fixed locally, focused tests pass; full rebuilt-binary harness passed — pending commit/push/tag/release |
-| BUG-12 | Deploy exact-path harness check falsely failed on intentional production tools (and assumed empty tools) / plugin provenance check missed catalog literal | Harness assertion assumed gateway turns had no tools and did not validate malformed/empty tools; `plugins/README.md` used a relative link label instead of the literal `plugins/secure-input/README.md` | `scripts/harness/agent_e2e.py`, `plugins/README.md` | Harness now rejects explicit empty `"tools":[]`/malformed tools and requires valid non-empty OpenAI function-tool objects while keeping auth/model/stream/`DEPLOY_TLS_OK`; `tests/provider_deploy_shape.rs` pins no empty tools; `plugins/README.md` literal verified against check | harness fixed locally; full rebuilt-binary harness passed — pending commit/push/tag/release |
+| BUG-01 | Model cannot see `SOUL.md` identity, memory, skills, or default tools in chat/desktop/gateway turns | Non-tool chat path, existing-session turns, dashboard `/api/chat`, and gateway desktop turns passed no system prompt; gateway capability sessions used an empty registry | `src/agent.rs`, `src/gateway.rs`, `src/cli.rs`, `src/cli/repl.rs`, `src/tools.rs` | `tests/provider_runtime.rs::text_chat_request_carries_soul_memory_and_skills_system_prompt`; `tests/gateway_provider_turn.rs::desktop_default_session_carries_profile_system_prompt_and_production_tools`; harness `tool.prompt.*`, `desktop.chat.system-prompt-soul-memory-skills`, `desktop.chat.production-tools-advertised` | fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-02 | Desktop reasoning pill stays loading after creating/resuming a chat | Session create/info payload omitted `reasoning_effort`/`reasoning_effort_wire` and `session.mutate` did not update them | `src/gateway.rs` (`session_reasoning_fields`, session info/snapshot), `src/gateway/compat.rs::session_mutate` | gateway tests in `tests/gateway_core.rs`/`tests/gateway_desktop.rs`; harness `desktop.reasoning-pill.resolved-after-create` | fixed locally, focused gateway tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-03 | Local session list is lost or stale after remote→local (or profile) switch on the same chat route | Sidebar background refresh guard only compared pathname, so a scope change with the same path never refreshed | `desktop/renderer-patches/.../use-sidebar-background-refresh.ts` | `use-sidebar-background-refresh.test.tsx` 2 passed (connection/profile switch on same route); harness `desktop.sidebar.*` | fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-04 | Remote sessions look stale/old or a cold remote paints a stale snapshot | Cached snapshot left painted while SSH request was cut at 20s; no scope-aware revalidation | `desktop/bridge/desktop-bridge.js` (60s SSH timeout), `desktop/tauri/src/remote.rs` (60s clamp), sidebar refresh hook | harness `desktop.remote-hung.*`, `desktop.sidebar.cached-rows-visible-on-return`; sidebar renderer test 2 passed | fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-05 | Desktop/backend and remote/local report mismatched versions (`1.1.2-rs` vs `1.1.2-p1-rs`); release check compares base vs tag endpoints and can offer wrong updates | `/api/status` reported base `RELEASE_VERSION` while `/api/health`/`system.stats` reported `CARGO_PKG_VERSION` instead of `build_version()`; release-tag matching rejected `v1.1.2-pN-rs` patch tags and the desktop check only queried `/releases/latest`; remote version/update state was not surfaced or scoped | `src/operations.rs`, `src/web_server.rs`, `src/web_system.rs`, `src/cli/serve.rs`, `desktop/tauri/src/lib.rs`, `desktop/tauri/src/shell.rs`, `desktop/tauri/src/remote.rs`, `desktop/bridge/desktop-bridge.js`, `src/cli/update.rs` | bridge test passed; `operations` 2 + `update` 3 unit tests; `version_v110` 3; `update_windows` 4; `web_api_routes` 7; Tauri lib 19; harness `version.*`, `desktop.version.*`; POSIX remote self-update gap noted | fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-06 | Desktop bridge fallback reports `1.1.1` when `hermes:app:version` fails | Hardcoded version strings in `desktop-bridge.js` `getVersion` catch fallback | `desktop/bridge/desktop-bridge.js` (`getVersion` catch → `unavailableVersionInfo`) | `desktop/bridge/desktop-bridge.test.mjs` passed (empty version fields and no `1.1.1` in failed-invoke fallback) | fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-07 | Toolsets/MCP configurator empty; MCP servers never exposed as tools | `/api/tools/toolsets` returned `[]`; no MCP runtime; stdio probe refused | `src/mcp_runtime.rs`, `src/toolset_catalog.rs`, `src/web_tools.rs`, `src/web_mcp.rs`, `src/tools.rs` | `tests/mcp_runtime.rs`, `tests/web_api_routes.rs`; harness `api.toolsets.*`, `api.mcp.*`, `tool.mcp.default-enabled-stdio` | fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-08 | Plugins show no descriptions/original-source provenance | Manifest/README catalog lacked descriptions and oracle-to-Rust references; catalog lacked the literal `plugins/secure-input/README.md` harness path | `plugins/README.md`, `plugins/secure-input/README.md`, `plugins/secure-input/plugin.yaml`, `skills/hermex/**` | harness `plugin.provenance.descriptions-and-references` (literal fixed 2026-12-30; passed in final harness); docs/manifests updated | fixed locally; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-09 | New sessions stay titled "Untitled" | No turn-start auto-title derivation/upgrade wired to durable sessions | `src/agent.rs`, `src/gateway.rs`, `src/persistence.rs` | `tests/gateway_core.rs` 19 passed, `tests/gateway_desktop.rs` 10 passed; harness `desktop.session.auto-name` | fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-10 | Hermex Market page/catalog shows disabled-catalog error; no direct Hermes plugin download or deployed-agent workflow | Public catalog disabled with no Hermex backend; no `/api/market/*` routes/UI | `src/web_market.rs`, `capabilities/market/hermex-market.tsx`, `catalog-data.ts`, `capabilities/index.tsx` | `tests/market.rs` 5 passed; vitest 11 focused / 64 plugins-tab / 108 capabilities passed; harness `api.market.*`, `desktop.market.*`; renderer `hermex-market.test.tsx` | fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-11 | Default tool-enabled CLI chat rejects configured named custom providers with `unsupported provider "persistmock"` despite status/config/API showing them | `Agent::chat_with_tools_options_inner` called the deterministic registry directly instead of profile-aware `resolve_provider`; custom endpoint lookup did not cover legacy `custom_providers`; explicit named-provider model selection and route validation were not profile-aware | `src/agent.rs`, `src/custom_endpoints.rs`, `src/provider.rs`, `src/config.rs`, `src/acp.rs`, `src/delegate.rs`, `src/web_profiles.rs`, `src/cli/serve.rs`, `src/web_server.rs` | `tests/provider_runtime.rs` 19 passed (named custom provider tool-turn regression); `tests/provider_custom_route.rs` 3 passed; `tests/config_semantics.rs` 12 passed | fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-12 | Deploy exact-path harness check falsely failed on intentional production tools (and assumed empty tools) / plugin provenance check missed catalog literal | Harness assertion assumed gateway turns had no tools and did not validate malformed/empty tools; `plugins/README.md` used a relative link label instead of the literal `plugins/secure-input/README.md` | `scripts/harness/agent_e2e.py`, `plugins/README.md` | Harness now rejects explicit empty `"tools":[]`/malformed tools and requires valid non-empty OpenAI function-tool objects while keeping auth/model/stream/`DEPLOY_TLS_OK`; `tests/provider_deploy_shape.rs` pins no empty tools; `plugins/README.md` literal verified against check | harness fixed locally; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published |
+| BUG-13 | Gateway auto-title model upgrade raced the turn provider call (single-slot/ScriptedProvider contention) | Model title upgrade spawned concurrently with the gateway turn instead of after turn settlement | `src/gateway.rs`, `tests/gateway.rs`, `tests/gateway_methods.rs`, `tests/usage_accounting.rs`, `tests/gateway_core.rs` | Upgrade deferred until gateway turn settles (only when no steer/redirect follow-up queued), instant derived title + `session.title`/`session.info` still at turn start, provider-unavailable immediate; tests: lib `prompt_admission` 1, lib `submission_and_input` 1, `gateway` 1, `gateway_methods` 6, `usage_accounting` 7, `gateway_core` 19, `gateway_desktop` 10 | fixed locally, focused tests pass; fix commit pending CI rerun; release not yet published |
+| BUG-14 | CI tag run failed on Linux temp-root permissions, clippy `unused_mut`, and brand-baseline drift | `tests/market.rs`/`tests/mcp_runtime.rs` temp roots lacked Unix 0700 perms before `ProfileHome::ensure`; unused mut in `src/web_market.rs`; brand baseline count drift from intentional Hermes catalog wording | `tests/market.rs`, `tests/mcp_runtime.rs`, `src/web_market.rs`, `parity/brand-baseline.json` | Temp roots chmod 0700 on Unix; unused_mut removed; brand baseline regenerated via `scripts/parity/brand-audit.py --write` (`hermes_capital` 222→233, `hermes_lower` 404→233; check OK) | fixed locally; fix commit pending CI rerun; release not yet published |
 
 ---
 

@@ -175,6 +175,11 @@ fn temp_home(label: &str, port: u16) -> (ProfileHome, std::path::PathBuf) {
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let home = ProfileHome {
         root: root.clone(),
         home: root.clone(),

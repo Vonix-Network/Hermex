@@ -220,6 +220,18 @@ async fn connect_ready(harness: &Harness) -> TestSocket {
 }
 
 async fn create_session(socket: &mut TestSocket, id: i64, params: Value) -> String {
+    // Legacy fixtures opt out of automatic session naming with a unique explicit title; the
+    // dedicated auto-title tests live in gateway_core.
+    static NEXT_FIXTURE_TITLE: AtomicU64 = AtomicU64::new(1);
+    let mut params = params;
+    if let Some(object) = params.as_object_mut() {
+        object.entry("title".to_owned()).or_insert_with(|| {
+            json!(format!(
+                "fixture {}",
+                NEXT_FIXTURE_TITLE.fetch_add(1, Ordering::Relaxed)
+            ))
+        });
+    }
     let created = call_ok(socket, id, "session.create", params).await;
     created["session_id"]
         .as_str()
@@ -352,7 +364,7 @@ async fn session_info_active_list_and_usage_report_live_state() {
 async fn session_title_reads_sets_and_persists_a_row() {
     let harness = Harness::start(None).await;
     let mut socket = connect_ready(&harness).await;
-    let session_id = create_session(&mut socket, 1, json!({"source": "tui"})).await;
+    let session_id = create_session(&mut socket, 1, json!({"source": "tui", "title": ""})).await;
 
     let read = call_ok(
         &mut socket,

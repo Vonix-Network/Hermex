@@ -652,7 +652,7 @@ async fn gateway_session_usage_matches_the_durable_ledger() {
         &mut socket,
         1,
         "session.create",
-        json!({"source": "tui", "toolsets": ["code_execution"]}),
+        json!({"source": "tui", "title": "usage fixture", "toolsets": ["code_execution"]}),
     )
     .await;
     let session_id = created["session_id"].clone();

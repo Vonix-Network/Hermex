@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+  authorize `https://auth.openai.com/api/accounts/authorize`; scopes `openid profile email
+  offline_access resource.invoke chatgpt.tokens.use.direct`; resource
+  `https://api.openai.com/v1`; PKCE `S256` with fresh `state`/`nonce`; loopback
+  `http://127.0.0.1:<ephemeral-port>/auth/callback` reused verbatim in authorize and exchange;
+  the callback's ISSUED client id (`oaiapp_...`) saved per ChatGPT account and reused on reauth
+  (a registration callback without it is incomplete and is rejected before the exchange; a
+  mismatching one is rejected); `error=access_denied` handled before any exchange;
+  `invalid_grant` on exchange → fresh authorization keeping the issued client id, and on refresh
+  → clear the unusable tokens and reauthorize with the saved client id; granted scopes must
+  contain `chatgpt.tokens.use.direct`; plan model list `GET https://api.openai.com/v1/models`
+  filtered to `visibility == "list"` preserving server order; inference `POST
+  https://api.openai.com/v1/responses` with `store:false` + `stream:true` (public Responses
+  endpoint, not `chatgpt.com/backend-api/...`); sign-out revocation via the OIDC
+  `revocation_endpoint`. Also records the ordered resume plan, the blockers (Windows test-binary
+  execution may be blocked by Smart App Control / `os error 4551`; owner-account live sign-in is
+  owner-only; the shared `openai-codex` provider id needs an owner decision on SIWC-first vs a new
+  id; `src/agent.rs` `responses_api_mode_for_route`, `src/allowance.rs` `codex_backend_url` and
+  `src/credential_pool.rs` `runtime_base_url` still assume the legacy codex base URL), and the
+  backend contract for the UI lane (`POST /api/providers/oauth/{provider}/start` returning the
+  existing `"pkce"` flow shape with `auth_url`; `GET .../poll/{session_id}` returning the existing
+  poll shape; renderer needs no new types). Why: the owner paused the lane mid-design, so the
+  protocol research and the resume plan are captured where the next worker will read them. Files:
+  `MINIMAX-TASKLIST.md`, `CHANGELOG.md`. Tests: none (no code change).
+
+- **Paused checkpoint — P0 core worker A (docs only; no new code since `6a257c7`)**
+  (`MINIMAX-TASKLIST.md` → "Paused checkpoint — P0 core (worker A)"): records the main-tree
+  checkpoint commit `6a257c7` (Bug A/B, renderer saturation, Windows block fix, plus this lane's
+  `Request::for_test` / `Debug` derive compile fix for the `web_profiles` cache unit tests),
+  the exact verification run on this host — `cargo check --lib` PASS, `cargo check --tests` PASS,
+  `cargo test --lib` 192 passed / 0 failed, `cargo test --test web_api_routes` 8 passed / 0 failed,
+  `cargo test --test cli_families2` 13 passed / 1 failed — where the single failure is
+  `update_check_reports_newer_and_older_on_disk_skew_for_fixture_binary` because the
+  `hermex_plugin_fixture` binary is currently blocked by Smart App Control (exit 126), and the
+  remaining unverified items (new regression tests for git status cache invalidation, persistence
+  validation cache/corruption refusal, cron ledger/owner liveness; Tauri crate SAC-blocked on
+  `phf_macros-*.dll`; bridge `.mjs` tests need Node; live isolated-profile verification pending).
+  No new implementation work was started after the pause order.
+
 - **P0 Bug B fix (v1.1.2-p4-rs candidate): running-vs-on-disk version skew detection and
   restart/repair guidance** (`src/operations.rs`, `src/cli/update.rs`, `desktop/tauri/src/lib.rs`,
   `desktop/tauri/src/native.rs`, `desktop/tauri/src/shell.rs`, `desktop/bridge/desktop-bridge.js`):

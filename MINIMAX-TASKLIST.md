@@ -94,6 +94,133 @@ Exact next step: read Hermes update screen source in the checkout
 state machine, port via `desktop/renderer-patches/`, wire to the real updater (progress events from
 `hermex update`), add regression tests.
 
+### (3a) PAUSED CHECKPOINT — animated update screen (owner-ordered pause 2026-12-31)
+
+**Branch / worktree:** `worker/animated-update` in `C:\Users\Pargon\Desktop\Hermex-wt-update`
+(off main `7de7b7c`). **No code written yet — this section is the mapping/design state only.**
+Tracked tree clean at pause time; nothing to commit from this lane (see "Uncommitted work").
+
+**Upstream oracle located (the path in item (3) above is stale).** The Hermes v1.1.1 checkout is
+at `C:\Users\Pargon\Desktop\hermes-v111-ref` (HEAD `4f198968` = tag `v1.1.1`, clean tree) — NOT
+`C:\Users\Richard\AppData\Local\hermes\...` (that user/path does not exist on this host). This is
+the only Hermes reference on the box and it is read-only for this lane.
+
+**Upstream update screen anatomy (mapped, read-only):**
+- Stage vocabulary lives in `apps/desktop/src/global.d.ts:1217` — `DesktopUpdateStage` =
+  `idle | prepare | fetch | pull | pydeps | update | rebuild | restart | done | manual | guiSkew |
+  error`; `DesktopUpdateProgress` = `{ stage, message, percent, error, at }`. Copy for those stages
+  is `apps/desktop/src/i18n/en.ts:4114` (`stages: { idle:'Getting ready…', prepare:'Getting ready…',
+  fetch:'Downloading…', pull:'Almost there…', pydeps:'Finishing up…', update:'Updating Hermes…',
+  rebuild:'Rebuilding the desktop app…', restart:'Restarting Hermes…', done:'Update complete',
+  manual:'Update from your terminal', guiSkew:'Update the desktop app', error:'Update paused' }`).
+- The animated screen is `apps/desktop/src/app/updates-overlay.tsx` — `ApplyingView` renders
+  `<Loader className="size-16" type="lemniscate-bloom" />` (the animated particle loader from
+  `apps/desktop/src/components/ui/loader.tsx`, 22 curve types) + `<Progress indeterminate>` +
+  a recent-log box; `ErrorView` renders the real error + "Try again"/"Not now";
+  `ManualView`/`GuiSkewView` are the other terminal states. The redesign variant is
+  `apps/desktop/src/app/updates-portal-views.tsx` (`PortalUpdateApplying`: one row per reached
+  stage with a `Codicon` check/loading marker + `Progress`), CSS in
+  `apps/desktop/src/app/discovery/discovery.css:1965-2032` (`.updates-portal*`).
+- Progress plumbing: `apps/desktop/src/store/updates.ts:1809` `ingestProgress(payload)` folds
+  `window.hermesDesktop.updates.onProgress` events into `UpdateApplyState` (`$updateApply`:
+  `applying/stage/message/percent/error/command/log[]`); `applyUpdates()` (`:902`) drives the
+  terminal states; `checkUpdates()` (`:791`) drives the check.
+- Upstream is Electron (`electron/app-updater.ts`), so its progress comes from the Electron
+  main process — that channel does not exist in the Tauri shell.
+
+**Hermex side (mapped, read-only) — what must change:**
+- Renderer overlay today: `desktop/renderer-patches/apps/desktop/src/components/update-status.tsx`
+  (561 lines, CRLF) — `VersionHero`, `VersionBundleNotice`, `UpdateStatusCard`,
+  `useUpdateStatusView`, `deriveUpdateStatus`; status text only, no animation. Upstream counterpart
+  is byte-identical except the release URLs (Hermex uses the Vonix-Network/Hermex releases URL).
+  No `app/updates-overlay.tsx` overlay exists in the overlay dir today (the upstream file is
+  inherited from the checkout at build time, so the overlay is upstream's, not Hermex-owned).
+- Bridge (`desktop/bridge/desktop-bridge.js`): `updates: { apply: () => call('hermes:updates:apply'),
+  check: () => call('hermes:updates:check'), onProgress: unsubscribe, onStatus: unsubscribe }` —
+  **`onProgress` is a no-op unsubscribe stub today**; there is no progress event channel at all.
+  Tauri events do exist (`desktop/tauri/src/events.rs` `push(channel, payload)` → `hermex-event`,
+  drained by the bridge at `desktop-bridge.js:133` and dispatched to `on(channel)` listeners).
+- Tauri (`desktop/tauri/src/shell.rs:489` `updates_apply`) runs `hermex update --yes
+  --no-gateway-restart` **synchronously** and classifies the combined stdout/stderr text
+  (`classify_updater_run`): "hermex upgraded:" → ok+manualRestart; "already up to date" → ok, not
+  available; "hermes is up to date"/"Update receipt:" → manual/source-build; else
+  `updater-did-not-replace-binary`. **No streaming, no percent, no stage events.** `updates_check`
+  (`shell.rs:641`) compares the GitHub release tag against `operations::build_version()` only.
+- Rust updater (`src/cli/update.rs`): the Windows self-update already has real staged progress —
+  `UpgradeUi` (`src/cli/update.rs:230`) with 5 steps ("Check latest release" / "Download and verify
+  archive" / "Stage and verify new binary" / "Atomic swap with rollback guard" / "Self-verify
+  version and health"), `step_progress(index, fraction, detail)` emits real fractions (0.1 → 1.0),
+  SHA-256 sidecar check before staging, staged-binary `--version` check against the release tag
+  before the swap, rollback-on-failure. **This is the real progress source to stream.**
+
+**Version-skew bug (Bug B) — root cause identified, not yet fixed:**
+`hermes:app:version` (`desktop/tauri/src/lib.rs:400`) returns ONE `build_version()` for
+`version`/`appVersion`/`clientVersion`/`backendVersion`, and `updates_check` compares only that
+single value against the release tag. On Windows the installed binary IS the client+backend (one
+EXE), so the "backend p2 / frontend p3" skew is really **running-process version vs on-disk
+binary version**: the running process reports the compiled-in `build_version()` while the file on
+disk may have been replaced by a newer release. `src/cli/update.rs` already has the primitives:
+`binary_version(exe)` (runs `--version` on the on-disk exe) and `release_is_current(installed, tag)`.
+So the skew fix = compare on-disk `--version` (not just `build_version()`) and report
+`bundleSwapPending` when the on-disk binary is newer than the running process.
+
+**Tests/checks actually run in this lane (results):**
+- `cargo check --offline --lib --target-dir C:/Users/Pargon/Desktop/hx-build-target` → **PASS**
+  ("Finished dev profile"). NOTE: the worktree's own `target/` is unusable on this host — Windows
+  Smart App Control (CodeIntegrity policy `0283ac0f-…`, event 3077/3033) blocks execution of
+  freshly built `build-script-build.exe` files ("An Application Control policy has blocked this
+  file", os error 4551). Workaround: copy `C:\Users\Pargon\Desktop\Hermex-OMP\target` to a scratch
+  dir and use `--target-dir` (the cached build scripts there are already trusted). No
+  `cargo test` run yet; no renderer test run yet.
+- Node/pnpm are **not installed** on this host (no `node.exe`, no `pnpm`), so no `vitest` run and
+  no renderer build is possible locally; renderer overlay tests can only run in CI
+  (`.github/workflows/desktop.yml` runs the renderer job on upstream v1.1.1 + overlay) — the
+  overlay's own vitest files are NOT run by any workflow today (only
+  `scripts/harness/*.test.mjs`, `patch-renderer-brand.test.mjs`, `desktop-bridge.test.mjs` via
+  `node --test`).
+
+**Next step (resume order):**
+1. Rust side: make the updater stream real progress — add a `--progress-json` (or env
+   `HERMEX_UPDATE_PROGRESS=1`) mode to `src/cli/update.rs` that prints one JSON line per real
+   milestone (check / download+SHA / stage+verify / swap / self-verify / done / error) with the
+   real `percent` from the existing `step_progress` fractions, and have
+   `desktop/tauri/src/shell.rs::updates_apply` read the child's stdout **line by line** and
+   `events::push("update-progress", …)` each milestone (the bridge already dispatches
+   `hermex-event` → `on(channel)`).
+2. Bridge: implement `updates.onProgress` to subscribe to that channel (currently
+   `unsubscribe` stub) and forward `{ stage, message, percent, error, at }` shaped like upstream's
+   `DesktopUpdateProgress`.
+3. Renderer: add a Hermex overlay file (e.g.
+   `desktop/renderer-patches/apps/desktop/src/app/updates-overlay-animated.tsx`) that renders the
+   Hermes-parity animated screen — `Loader type="lemniscate-bloom"` + `Progress` + per-stage rows —
+   over the six states the brief names (checking / downloading / installing-applying / restarting /
+   done / failed), with the real error and a retry/close path on failure; brand text "Hermex" 1:1.
+4. Version-skew fix in `src/operations.rs`/`desktop/tauri/src/{shell.rs,lib.rs}`: compare the
+   on-disk `--version` against the running `build_version()` and the release tag; expose
+   `bundleSwapPending`/`bundleOutOfSync`; add a regression test for the p2/p3 skew case.
+5. Tests: Rust regression test for the skew + a `desktop-bridge.test.mjs` assertion for the
+   progress channel; renderer vitest for the animated states (CI-only locally).
+
+**Blockers / risks:**
+- **Local Rust builds need the `--target-dir` workaround** (Smart App Control blocks
+  `build-script-build.exe` in a fresh target dir). Report to the integrator.
+- **No node/pnpm locally** → no renderer build or vitest locally; renderer verification is CI-only.
+- The version-skew "backend/frontend" wording maps to running-vs-on-disk skew in the single-EXE
+  Windows build; the *shared* backend version-skew logic is another lane's main-tree work — this
+  lane should consume the updater state interface and report needed changes rather than duplicate.
+- Upstream's `app/updates-overlay.tsx` is inherited from the checkout at build time, so a
+  Hermex-owned animated overlay must either override that upstream file via the overlay dir (the
+  overlay copies files over the checkout — see `desktop/scripts/apply-renderer-patches.mjs`) or hook
+  into the existing `UpdateStatusCard`; the upstream file also depends on upstream-only modules
+  (`@/store/updates-backend-check`, `@/store/backend-update-wait`, `@/lib/update-notes`) that do
+  NOT exist in Hermex — so a full upstream-file override is NOT viable; the animated screen must be
+  self-contained in the overlay.
+- The real updater's progress is only available on Windows (`#[cfg(windows)]` in
+  `src/cli/update.rs`); on other platforms the updater is the parity preflight path.
+
+**Uncommitted work:** none — the tracked tree is clean at `7de7b7c`; this lane has produced no
+file changes yet (investigation only).
+
 ## (4) Claude parity: local import of user's own Claude Code token/setup-token — NOT started
 
 Owner requirement: reuse what Hermes had — local import of the user's own Claude Code token/setup
@@ -459,3 +586,51 @@ Target remains `v1.1.2-p4-rs`. No feature code was edited by this lane.
 - Changelog note needed for director/worker A: new test file `tests/p4_integration.rs` (P4
   isolated integration harness for Bug A/B, saturation, cron, SIWC/UI seams) — not yet added to
   `CHANGELOG.md` by this lane.
+
+## Paused checkpoint — P0 core (worker A, 2026-12-31 — OWNER PAUSE ORDER)
+
+- **Branch / worktree:** `main` in `C:\Users\Pargon\Desktop\Hermex-OMP` (no separate worktree).
+  Checkpoint commit `6a257c7` (checkpoint of prior lane + this lane's test-compile fix) plus the
+  docs commit that adds this section.
+- **Files changed / committed (6a257c7):** `CHANGELOG.md`, `MINIMAX-TASKLIST.md`,
+  `desktop/bridge/desktop-bridge.js`, `desktop/bridge/desktop-bridge.test.mjs`,
+  `desktop/tauri/src/{health,lib,native,shell}.rs`, `scripts/fix-windows-blocks.ps1`,
+  `src/bin/hermex_plugin_fixture.rs`, `src/bundled_skills.rs`, `src/cli/update.rs`,
+  `src/cron/store.rs`, `src/operations.rs`, `src/persistence.rs`, `src/web_common.rs`,
+  `src/web_cron.rs`, `src/web_git.rs`, `src/web_profiles.rs`, `src/web_server.rs`,
+  `src/web_sessions.rs`, `tests/cli_families2.rs`, `tests/web_api_routes.rs`,
+  `WINDOWS-BLOCK-FIX.md`. Left untracked: `HANDOFF-MOVE.md`, `desktop/tauri/Cargo.lock`.
+  This lane's compile fix in `6a257c7`: `Debug` derives on `web_profiles::FileStamp` /
+  `ProfileFingerprint` and `Request::for_test` in `src/web_server.rs` so the newly appended
+  `src/web_profiles.rs` unit tests compile.
+- **Verified on this host after the last edit:**
+  - `unset TMP TMPDIR && cargo check --lib` — PASS.
+  - `cargo check --tests` — PASS (all test targets compile).
+  - `cargo test --lib` — **192 passed, 0 failed, 0 ignored** (includes `web_profiles`,
+    `web_common`, `web_server`, `operations`, `cron::store` units).
+  - `cargo test --test web_api_routes` — **8 passed, 0 failed**.
+  - `cargo test --test cli_families2` — **13 passed, 1 failed**; the one failure is
+    `update_check_reports_newer_and_older_on_disk_skew_for_fixture_binary`, because the fixture
+    binary `target/debug/hermex_plugin_fixture.exe` (and its `deps` copy) is currently blocked by
+    Smart App Control (`An Application Control policy has blocked this file`, exit 126) even after
+    `Unblock-File`; the test logic and skew guidance are covered by the passing `operations`,
+    `cli::update` and `web_api_routes` assertions.
+- **Unverified / not done:**
+  - No new P0 implementation work was started after the checkpoint (pause order): profile cache
+    fingerprint/singleflight, git status cache invalidation, persistence validation cache, cron
+    ledger/owner liveness and bundled-skills once-per-process changes are in the tree and compile,
+    but only the profile fingerprint/cache unit tests cover them; git status cache invalidation,
+    persistence validation cache/corruption refusal, and cron ledger/owner liveness regression
+    tests were NOT added yet.
+  - Tauri crate `cargo check` still blocked by SAC on `desktop\tauri\target\debug\deps\phf_macros-*.dll`.
+  - No Node/npm on PATH, so `desktop-bridge.test.mjs` not run locally.
+  - Live isolated-profile verification of Bug A/B and saturation not done in this lane.
+- **Next step (resume here):**
+  1. Add regression tests for `web_git` status cache invalidation (stage/unstage flips status),
+     `persistence` validation cache + corruption refusal (fresh DB, then corrupt/FK break),
+     and `cron::store` ledger parsing + owner liveness (live current-process execution id vs dead
+     PID/start-time mismatch).
+  2. Re-run `cargo test --test cli_families2` once SAC accepts the rebuilt fixture binary.
+  3. Verify Tauri crate compile once `phf_macros` DLL is unblocked; run `desktop-bridge.test.mjs` where Node exists.
+- **Blockers:** Smart App Control blocking freshly built unsigned test/fixture binaries
+  (`os error 4551` / policy block) and the Tauri proc-macro DLL; no Node/Python on PATH.

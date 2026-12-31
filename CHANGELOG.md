@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Docs: Hermex website / backend handoff to Murphy** (`docs/HANDOFF-HERMEX-WEBSITE-BACKEND-MURPHY.md`,
+  `MINIMAX-TASKLIST.md`): records the read-only state of the pop-os site host (`~/DEV/hermex-site`,
+  `hermex-site.service` on 127.0.0.1:9170, `cloudflared-hermex.service` tunnel
+  `1fd6d686-2d5d-4433-b9a2-ca857fbee13f`, `hermex-site-updater.timer`, `release.json` at
+  `v1.1.2-p3-rs` with an `upstream_version` mismatch vs the v1.1.1 pin, stale fallback copy in
+  `index.html`, the installer route/UA dispatch), the open `hermexagent.online` DNS/tunnel state
+  (ingress configured, no A/CNAME record, cert scoped to `vonix.network`), and the contents of the
+  standalone `Desktop/Hermex-Backend` Rust service (git `main` `1bac88a`, 6 commits, no remote,
+  never deployed, OpenAPI contract, Hermex Auth / six-model Router with pricing / diagnostics /
+  notices / portal API / Cloud skeleton, ~46 tests). No website, installer, tunnel, DNS, or backend
+  files were changed — the builder lane stops duplicating website work and stays on the desktop
+  bugs (stale sidebar/session-list scopes, backend p2/frontend p3 update blindness, renderer
+  saturation).
+
 ## v1.1.2-p3-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 
 - **ChatGPT/OpenAI API-key path made actionable**: a remote named custom provider

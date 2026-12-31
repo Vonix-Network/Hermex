@@ -28,6 +28,18 @@
 - **Documented the Rust Anything `size` waiver request** (`docs/RUST-ANYTHING-SIZE-WAIVER-REQUEST.md`):
   the gate remains `passed: false` solely on `size` (~2,433 vs 536 lines; behavior, held-out, and
   canary criteria all pass); owner decision pending — not self-waived.
+- **Published and verified (2026-12-31)**: tag `v1.1.2-p3-rs` (object `54b9ff34` → commit `a737639`),
+  release published `2026-12-31T06:27:56Z` with 7 assets; CI build-release `52913701629` + desktop
+  `52913701560` success (gate, Windows/Linux builds, release, renderer, Tauri v2 Windows,
+  agent-e2e, attach-release); main CI `52915707818` (brand-audit wording fix `3549f4f`) +
+  windows-install-e2e `52915707750` success. Full harness on the rebuilt tree: `HARNESS_EXIT=0`,
+  13/13 surfaces, 303 checks passed, 0 failed, 3 external (`target/agent-e2e-p3-final.json`, log
+  `target/agent-e2e-p3-final.log`); Tauri CDP SHA-256 `cf4dc5b3…`; release `hermex-windows-x64.zip`
+  SHA-256 `4d12842bd9aa369a11ef543ec787344cc075c47408bf91c666e324c86021151d` (sidecar + SHA256SUMS
+  agree); `hermex.exe` in zip and installed SHA-256
+  `747ed3abc331368f2691dff30eaba434ae402837421d05377d69e55e2a6f3215` (62,434,304 bytes, reports
+  `Hermex v1.1.2-p3-rs`). Installed copy restored from the verified published asset after the
+  interrupted `hermex update` (os error 32) and Bitdefender false-positive incident.
 
 ## v1.1.2-p2-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 

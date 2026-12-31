@@ -9,7 +9,28 @@ parity lane; closed in the published release `v1.1.2-p2-rs`, tag commit `2434d0d
 gate plus recorded evidence.
 That file is the plan of record; this ledger states where the candidate stands.
 
-## v1.1.2-p2-rs — published and verified (tag commit `2434d0d`); current candidate is v1.1.2-p3-rs
+## v1.1.2-p3-rs — published and verified (tag commit `a737639`); latest release
+
+Published release `v1.1.2-p3-rs` at tag object `54b9ff34` → commit `a73763993612e3db709e9c320ad361ed95934d5c` —
+verified end-to-end on 2026-12-31: GitHub release published (draft → public at `2026-12-31T06:27:56Z`)
+with 7 assets; CI build-release `52913701629` + desktop `52913701560` on `a737639` all success
+(gate, Windows/Linux builds, release, renderer, Tauri v2 Windows, agent-e2e, attach-release);
+main CI `52915707818` (commit `3549f4f`, brand-audit ratchet wording fix) + windows-install-e2e
+`52915707750` all success. **Full harness on the rebuilt tree: PASSED — `HARNESS_EXIT=0`, 13/13
+surfaces, 303 checks passed, 0 failed, 3 external**, per-surface identical to p2; JSON
+`target/agent-e2e-p3-final.json`, log `target/agent-e2e-p3-final.log`; Tauri CDP binary
+`dist/hermex-desktop-cdp-test/hermex-desktop.exe` SHA-256
+`cf4dc5b369019edaae62e5c831fcd0eaa8245194bae3d18d8e60590440bd2c04`. Release zip
+`hermex-windows-x64.zip` SHA-256 `4d12842bd9aa369a11ef543ec787344cc075c47408bf91c666e324c86021151d`
+(sidecar + SHA256SUMS agree), `hermex.exe` inside SHA-256
+`747ed3abc331368f2691dff30eaba434ae402837421d05377d69e55e2a6f3215` (62,434,304 bytes, reports
+`Hermex v1.1.2-p3-rs`). Discriminating proof (`target/p3-proof/result.json`): installed p2 binary
+refuses keyless `chatgpt-responses` with the context-free message; p3 binary names the entry, mode,
+and env var; installed p3 binary re-verified in `target/p3-proof-installed/result.json`.
+Installed `%LOCALAPPDATA%\Programs\Hermex\hermex.exe` restored from the verified published asset
+after the interrupted update/Bitdefender incident and is byte-identical to the release asset.
+
+## v1.1.2-p2-rs — published and verified (tag commit `2434d0d`)
 
 Published release `v1.1.2-p2-rs` at tag commit `2434d0d0e30aaeb14fd5dd2ef532f0c1c33d6acd` —
 verified end-to-end on 2026-12-30: GitHub release published with 7 assets; CI build-release
@@ -19,10 +40,10 @@ verified end-to-end on 2026-12-30: GitHub release published with 7 assets; CI bu
 `PORT-CHECKLIST.md` → "v1.1.2 patch catch-up — L23"; earlier
 docs-parity-worker evidence for MCP/toolsets/provenance, session prompt/tools,
 `/update`/`/debug`, MiniMax/Qwen OAuth, memory OAuth 404 and live update check is retained in
-`CHANGELOG.md` and lanes L23-01…L23-04. Current working candidate: `v1.1.2-p3-rs` — keyless
-remote custom endpoints now refuse at provider-build time with an actionable env-var hint
-(`src/provider/runtime.rs`; regression test in `tests/provider_runtime.rs`, provider_runtime
-suite 20/20 on the fresh MSVC 14.44 toolchain; changelog drafted; full harness re-run pending).
+`CHANGELOG.md` and lanes L23-01…L23-04. `v1.1.2-p3-rs` — keyless remote custom endpoints now
+refuse at provider-build time with an actionable env-var hint (`src/provider/runtime.rs`;
+regression test in `tests/provider_runtime.rs`, provider_runtime suite 20/20 on the fresh MSVC
+14.44 toolchain).
 
 **Final rebuilt-binary full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed,
 0 failed, 3 external** (`external.owner-accounts`, `external.azure-signing`,
@@ -190,14 +211,13 @@ claimed.** Read-only audit and implementation-ready design: [`docs/FRONTEND-RUNT
 ## Pinned identity
 
 - Candidate root: this repository (`Vonix-Network/Hermex`, branch `main` after PR merges)
-- Latest release tag: `v1.1.2-p2-rs` (`2434d0d`, published 2026-12-30 and verified end-to-end:
-  assets, 4 CI runs, harness JSON, installed-binary byte-identity — see the
-  "v1.1.2-p2-rs — published and verified" section above). Current working candidate:
-  `v1.1.2-p3-rs` (keyless-remote-custom-endpoint early refusal + regression test; changelog
-  drafted; full harness re-run pending). Installed binary on this host is `v1.1.2-p2-rs`
-  (byte-identical to the published `hermex-windows-x64.zip` contents); historical release
-  evidence (through `v1.1.1-p7-rs`, published `2026-12-28T05:58:39Z`) remains in `CHANGELOG.md`
-  and `docs/APP-FUNCTIONAL-SWEEP.md`.
+- Latest release tag: `v1.1.2-p3-rs` (`a737639`, published 2026-12-31 and verified end-to-end:
+  assets, CI build-release `52913701629` + desktop `52913701560`, main CI `52915707818`, harness
+  JSON, installed-binary byte-identity — see the "v1.1.2-p3-rs — published and verified" section
+  above). Previous release `v1.1.2-p2-rs` (`2434d0d`) remains verified end-to-end. Installed
+  binary on this host is `v1.1.2-p3-rs` (byte-identical to the published `hermex-windows-x64.zip`
+  contents); historical release evidence (through `v1.1.1-p7-rs`, published `2026-12-28T05:58:39Z`)
+  remains in `CHANGELOG.md` and `docs/APP-FUNCTIONAL-SWEEP.md`.
 - Upstream tag: `v1.1.1`
 - Upstream commit: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (`parity/UPSTREAM-PIN.json`)
 - Upstream tree: `7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3`
@@ -268,7 +288,7 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 | Parity audit | PASS (`parity/AUDIT.md`, `parity/NON-FUNCTIONAL.json`) |
 | Generated docs | historical `DOCS_OK` against v1.1.0 snapshot; v1.1.1 upstream inventory/contract evidence in `docs/PARITY-MATRIX.md` and `docs/APP-FUNCTIONAL-SWEEP.md` |
 | Release workflow | PASS — `v1.1.1-p7-rs`: build-release run `52233690742`, desktop run `52233690739` (renderer v1.1.1, Tauri Windows, full `agent-e2e` 13/13 incl. alias, release attachment), CI-main `52227860755`/`52229336773` and windows-install-e2e `52227861058` green; p6 runs `52227882309`/`52227882323` also green |
-| Published release `v1.1.2-p2-rs` | **published and verified** — tag commit `2434d0d0e30aaeb14fd5dd2ef532f0c1c33d6acd`; CI build-release `52717803709` + desktop `52717803719` (tag), main CI `52721122283` + windows-install-e2e `52721122578` (harness-fix commit `cf8b153`) all success. **Final full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed, 0 failed, 3 external; JSON `target/agent-e2e-p2-final.json`, log `target/agent-e2e-p2-final.log`; CLI SHA-256 `3b5b263d694df463a2636c63c5c3922657da37c0274a14ceb0e0c03cea9cbacf` (Hermex v1.1.2-p2-rs), Tauri CDP SHA-256 `59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`; installed `hermex.exe` byte-identical to the published `hermex-windows-x64.zip` contents.** Current candidate `v1.1.2-p3-rs`: keyless-remote-custom-endpoint early refusal + regression test (provider_runtime suite 20/20 on fresh MSVC 14.44), changelog drafted; full harness re-run pending. POSIX remote self-update gap and Rust Anything `size` waiver pending recorded |
+| Published release `v1.1.2-p2-rs` | **published and verified** — tag commit `2434d0d0e30aaeb14fd5dd2ef532f0c1c33d6acd`; CI build-release `52717803709` + desktop `52717803719` (tag), main CI `52721122283` + windows-install-e2e `52721122578` (harness-fix commit `cf8b153`) all success. **Final full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed, 0 failed, 3 external; JSON `target/agent-e2e-p2-final.json`, log `target/agent-e2e-p2-final.log`; CLI SHA-256 `3b5b263d694df463a2636c63c5c3922657da37c0274a14ceb0e0c03cea9cbacf` (Hermex v1.1.2-p2-rs), Tauri CDP SHA-256 `59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`; installed `hermex.exe` byte-identical to the published `hermex-windows-x64.zip` contents.** Latest release `v1.1.2-p3-rs`: keyless-remote-custom-endpoint early refusal + regression test (provider_runtime suite 20/20 on fresh MSVC 14.44), tag commit `a737639`; CI build-release `52913701629` + desktop `52913701560` success; main CI `52915707818` + windows-install-e2e `52915707750` success; harness `target/agent-e2e-p3-final.json` 13/13 surfaces, 303 passed, 0 failed, 3 external; zip SHA-256 `4d12842b…`; installed `hermex.exe` SHA-256 `747ed3ab…` byte-identical to asset. POSIX remote self-update gap and Rust Anything `size` waiver pending recorded |
 | GPUI lane (experimental) | **blocked** — branch-only on `origin/feat/gpui-native-gui` @ `3c9c941`; not in `main`/candidate (`desktop/gpui`, gpui deps, `gpui.yml` absent); branch CI run `51580822989` passed ubuntu/macos/windows compile/test (2026-12-24); local validation blocked by no nightly toolchain + missing Linux Xvfb/lavapipe/xdotool/ImageMagick; v1.1.0-only oracle, no Windows GUI smoke, no owner signoff; Tauri remains shipping desktop |
 | Shared frontend/runtime + optional headless backend lane | **design only / pending implementation** — audit and implementation-ready design in [`docs/FRONTEND-RUNTIME.md`](docs/FRONTEND-RUNTIME.md); separate GPUI/Tauri launchers, per-profile single-instance attach/arbitration, opt-in per-user backend service, and RAM/process acceptance criteria are **not implemented and not measured**; no performance claim; `RT-01…RT-07` in `PORT-CHECKLIST.md` |
 | Release assets | `hermex-linux-x64.tar.gz` + compatibility alias `hermes-agent-rs-linux-x64.tar.gz`, unified `hermex-windows-x64.zip` (34,450,967 bytes, SHA-256 `cba6380e84042df98e63d7ddd88465708fb1e2a6b44a099d7e3962013b0efa45`), per-asset `.sha256` + `SHA256SUMS`; SHA-256 verified for p7 |

@@ -85,6 +85,7 @@ Successful runs: build-release `52717803709`, desktop tag `52717803719`, main CI
   Rust code lines vs 536; frozen `Cargo.toml` has no YAML crate). `[[size]]` waiver is pending
   user approval — **do not claim `rust-anything gate` passed.** Artifacts:
   `parity/rust-anything/{19..24...json}`, `parity/rust-anything/safe-load-rs/src/port.rs`.
+  Waiver request: `docs/RUST-ANYTHING-SIZE-WAIVER-REQUEST.md` (owner decision pending).
 - **Oracle pin:** Hermes Agent v1.1.1 `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`
   (`parity/UPSTREAM-PIN.json`; snapshot `C:/Users/Richard/tools/hermes-v111`). Workspace tool
   reports `rust-anything 6.0.0` (historical L0 verification 5.3.0).

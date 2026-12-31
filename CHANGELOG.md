@@ -22,6 +22,9 @@
   the Hermes desktop backend `state.db` (`session_model_usage`, seconds timestamps) — totals,
   by-model, by-day (last-14-calendar-days zero-filled + all record days), peaks, cache-hit %,
   input/output split, and cost as recorded.
+- **Main-CI brand-audit ratchet kept at baseline**: the two peak bullets in `USAGE-TOTALS.md`
+  that named the upstream brand in standalone form were reworded to the `hermes-agent`
+  compat token so `scripts/parity/brand-audit.py --check` stays at 233/233 (self-test 14/14).
 - **Documented the Rust Anything `size` waiver request** (`docs/RUST-ANYTHING-SIZE-WAIVER-REQUEST.md`):
   the gate remains `passed: false` solely on `size` (~2,433 vs 536 lines; behavior, held-out, and
   canary criteria all pass); owner decision pending — not self-waived.

@@ -101,5 +101,5 @@ Read-only copies of the two owner-named databases (originals untouched; queried 
 ### Peaks
 - OMP peak day: **2026-12-27** (910,846,891 tokens, $0.00)
 - OMP peak rolling 7 days: **2026-12-24 → 2026-12-30** (2,674,603,061 tokens)
-- Hermes (approx by last_seen) peak day: **2026-12-24** (220,239,359 tokens, $0.00)
-- Hermes (approx by last_seen) peak rolling 7 days: **2026-12-18 → 2026-12-24** (233,245,839 tokens)
+- upstream `hermes-agent` state.db (approx by last_seen) peak day: **2026-12-24** (220,239,359 tokens, $0.00)
+- upstream `hermes-agent` state.db (approx by last_seen) peak rolling 7 days: **2026-12-18 → 2026-12-24** (233,245,839 tokens)

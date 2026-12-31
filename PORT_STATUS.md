@@ -26,11 +26,22 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
   skills seed, 60s persistence validation cache, Tauri `blocking_bridge` offload + 15s skew cache,
   bounded watchdog reload), Windows block fix script + `WINDOWS-BLOCK-FIX.md`. 24 files,
   +3381/−907; CHANGELOG.md Unreleased has the entries.
-- **Worker branches (off `7de7b7c`, not yet merged; at review time had no commits):**
-  - `worker/siwc-oauth` (`Hermex-wt-siwc`) — SIWC ChatGPT plan OAuth (dynamic registration, PKCE
-    loopback, token store, plan models, gateway routing).
-  - `worker/ui-first-providers` (`Hermex-wt-ui`) — providers UI-first, remove terminal references.
-  - `worker/animated-update` (`Hermex-wt-update`) — animated update screen wired to real updater.
+- **Main pause state:** owner paused. `main` chain: `6a257c7` (P0 Bug A/B, renderer saturation,
+  Windows block fix) → `1be65fd` (worker B review/integration checkpoint + `tests/p4_integration.rs`)
+  → `d200da7` (P0 core worker A paused checkpoint) → `24f4b2c` (keep `HANDOFF-MOVE.md` and
+  `desktop/tauri/Cargo.lock` untracked). No feature code after `6a257c7`; no new verification
+  claimed by the final pause cleanup.
+- **Worker branches (off `7de7b7c`, not yet merged; docs-only or uncommitted checkpoints):**
+  - `worker/siwc-oauth` (`Hermex-wt-siwc`) @ **`a636f52`** — docs-only SIWC OAuth plan/protocol
+    research; no code yet. Open owner decision: reuse shared `openai-codex` provider id vs a new
+    provider id for SIWC.
+  - `worker/animated-update` (`Hermex-wt-update`) @ **`ec0307d`** — docs-only animated update
+    screen mapping; no code yet.
+  - `worker/ui-first-providers` (`Hermex-wt-ui`) — still `7de7b7c`; checkpoint docs uncommitted in
+    the worktree (audit done: 54 terminal references found, 0 removed).
+  - (Briefs: SIWC dynamic registration/PKCE loopback/token store/plan models/gateway routing;
+    UI-first providers with terminal references removed; animated update screen wired to the real
+    updater.)
   - Recommended integration order: SIWC → UI-first → animated-update → director reconciles
     `CHANGELOG.md` (guaranteed conflict at top of Unreleased), then p4 bump/publish.
   - Expected conflict points on rebase: `desktop/bridge/desktop-bridge.js` (`updates`/bridge
@@ -46,12 +57,12 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     Smart App Control (`os error 4551`) on the fresh `p4_integration-*.exe` — no assertion
     executed yet, do not claim pass.
   - Blocked/untested: Tauri crate `cargo check` (SAC `phf_macros-*.dll`); Node absent so
-    `desktop-bridge.test.mjs` not run; worker branches have no commits yet so merge map is
-    ownership-based/predictive; live isolated multi-profile desktop UI E2E not run in this lane.
-  - No feature files, worktrees, or `CHANGELOG.md` edited by worker B; only `MINIMAX-TASKLIST.md`,
-    `PORT_STATUS.md`, `tests/p4_integration.rs`.
-  - Changelog note for director/worker A: add `tests/p4_integration.rs` P4 isolated integration
-    harness entry to `CHANGELOG.md`.
+    `desktop-bridge.test.mjs` not run; worker branches have docs-only/uncommitted checkpoints so
+    merge map is ownership-based/predictive; live isolated multi-profile desktop UI E2E not run in
+    this lane.
+  - Final pause cleanup (worker B): `CHANGELOG.md` orphan SIWC fragment removed, P4 harness +
+    parallel-lanes bullets added; `MINIMAX-TASKLIST.md` and `PORT_STATUS.md` updated with the exact
+    worker commit hashes. No feature files, worktrees, or `tests/` changed by this cleanup.
 
 ## v1.1.2-p3-rs — published and verified (tag commit `a737639`); latest release
 

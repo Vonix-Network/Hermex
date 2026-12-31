@@ -467,16 +467,23 @@ Target remains `v1.1.2-p4-rs`. No feature code was edited by this lane.
 
 ### Branch / commit state
 
-- `main` now at `6a257c7` ("fix(desktop): checkpoint P0 Bug A/B, renderer saturation, and Windows
-  block fix") — worker A committed the P0/saturation/Windows-block checkpoint (24 files, +3381/−907)
-  on top of `7de7b7c`. Earlier this lane observed the same work uncommitted; the diff reviewed is
-  that commit's content.
-- Worker branches still at `7de7b7c` with **no commits and clean worktrees** at review time (re-check
-  before merge):
-  - `worker/siwc-oauth` (`Hermex-wt-siwc`) — Sign in with ChatGPT OAuth.
-  - `worker/ui-first-providers` (`Hermex-wt-ui`) — UI-first providers / terminal-reference removal.
-  - `worker/animated-update` (`Hermex-wt-update`) — animated update screen.
-- No worktree or `src/`, `desktop/`, `CHANGELOG.md` was edited by this lane.
+- **Final pause state on `main`** (after worker A's pause commits and worker B's final docs
+  cleanup): `main` is at `24f4b2c` (parent chain: `6a257c7` P0 Bug A/B + renderer saturation +
+  Windows block fix → `1be65fd` worker B review/integration checkpoint + `tests/p4_integration.rs`
+  → `d200da7` P0 core worker A paused checkpoint → `24f4b2c` keep `HANDOFF-MOVE.md` and
+  `desktop/tauri/Cargo.lock` untracked). Owner paused; no feature code written after `6a257c7`.
+- **Worker branch commits at pause** (each cut from `7de7b7c`, none merged):
+  - `worker/siwc-oauth` (`Hermex-wt-siwc`) @ **`a636f52`** — docs-only ("docs: checkpoint SIWC
+    OAuth plan and protocol research (paused)"); no SIWC code yet. Open owner decision: reuse the
+    shared `openai-codex` provider id for SIWC vs a new provider id.
+  - `worker/animated-update` (`Hermex-wt-update`) @ **`ec0307d`** — docs-only ("docs: paused
+    checkpoint — animated update screen (Hermes parity) mapping"); no update-screen code yet.
+  - `worker/ui-first-providers` (`Hermex-wt-ui`) — still at `7de7b7c`; checkpoint docs
+    **uncommitted** in the worktree (`CHANGELOG.md`, `MINIMAX-TASKLIST.md` modified). Audit done:
+    54 terminal/CLI references found in UI, 0 removed yet.
+- No worktree or `src/`, `desktop/` was edited by this lane; `CHANGELOG.md` was edited by worker B
+  only for the final pause cleanup (orphan SIWC fragment removed; P4 harness + parallel-lanes
+  bullets added) per owner order.
 
 ### Merge / conflict map (worker branches off `7de7b7c` vs `main` @ `6a257c7`)
 
@@ -581,11 +588,12 @@ Target remains `v1.1.2-p4-rs`. No feature code was edited by this lane.
 - **Tauri crate** still SAC-blocked (`phf_macros-*.dll`) — `desktop/tauri` compile not verified on
   this host.
 - **No Node/npm/pnpm/Python** on PATH — bridge `.mjs` tests not run locally.
-- Worker branches have **no commits yet**; merge map is predictive until they land.
+- Worker branches have docs-only or uncommitted checkpoints (`a636f52` SIWC, `ec0307d`
+  animated-update, UI-first docs uncommitted); merge map is predictive until feature code lands.
 - `HANDOFF-MOVE.md`, `desktop/tauri/Cargo.lock` remain untracked (not this lane's to commit).
-- Changelog note needed for director/worker A: new test file `tests/p4_integration.rs` (P4
-  isolated integration harness for Bug A/B, saturation, cron, SIWC/UI seams) — not yet added to
-  `CHANGELOG.md` by this lane.
+- Changelog: final pause cleanup (worker B) added the `tests/p4_integration.rs` P4 harness bullet
+  and the parallel-lanes summary to `CHANGELOG.md` Unreleased and removed the orphan SIWC
+  fragment (proper SIWC entry is on `worker/siwc-oauth` @ `a636f52`).
 
 ## Paused checkpoint — P0 core (worker A, 2026-12-31 — OWNER PAUSE ORDER)
 

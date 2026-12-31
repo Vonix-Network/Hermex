@@ -2,29 +2,30 @@
 
 ## Unreleased
 
-  authorize `https://auth.openai.com/api/accounts/authorize`; scopes `openid profile email
-  offline_access resource.invoke chatgpt.tokens.use.direct`; resource
-  `https://api.openai.com/v1`; PKCE `S256` with fresh `state`/`nonce`; loopback
-  `http://127.0.0.1:<ephemeral-port>/auth/callback` reused verbatim in authorize and exchange;
-  the callback's ISSUED client id (`oaiapp_...`) saved per ChatGPT account and reused on reauth
-  (a registration callback without it is incomplete and is rejected before the exchange; a
-  mismatching one is rejected); `error=access_denied` handled before any exchange;
-  `invalid_grant` on exchange → fresh authorization keeping the issued client id, and on refresh
-  → clear the unusable tokens and reauthorize with the saved client id; granted scopes must
-  contain `chatgpt.tokens.use.direct`; plan model list `GET https://api.openai.com/v1/models`
-  filtered to `visibility == "list"` preserving server order; inference `POST
-  https://api.openai.com/v1/responses` with `store:false` + `stream:true` (public Responses
-  endpoint, not `chatgpt.com/backend-api/...`); sign-out revocation via the OIDC
-  `revocation_endpoint`. Also records the ordered resume plan, the blockers (Windows test-binary
-  execution may be blocked by Smart App Control / `os error 4551`; owner-account live sign-in is
-  owner-only; the shared `openai-codex` provider id needs an owner decision on SIWC-first vs a new
-  id; `src/agent.rs` `responses_api_mode_for_route`, `src/allowance.rs` `codex_backend_url` and
-  `src/credential_pool.rs` `runtime_base_url` still assume the legacy codex base URL), and the
-  backend contract for the UI lane (`POST /api/providers/oauth/{provider}/start` returning the
-  existing `"pkce"` flow shape with `auth_url`; `GET .../poll/{session_id}` returning the existing
-  poll shape; renderer needs no new types). Why: the owner paused the lane mid-design, so the
-  protocol research and the resume plan are captured where the next worker will read them. Files:
-  `MINIMAX-TASKLIST.md`, `CHANGELOG.md`. Tests: none (no code change).
+- **P4 isolated integration harness** (`tests/p4_integration.rs`, worker B review/integration
+  prep): new non-overlapping integration test file exercising the `v1.1.2-p4-rs` main-tree P0
+  behavior against an isolated temp profile root and ephemeral loopback ports (never the owner's
+  profile): Bug A profile-scoped sessions/detail/search/sidebar/status/config plus the
+  active-profile marker and `path_with_profile_scope` rules; Bug B version-skew
+  swap-pending/out-of-sync/unknown classification, `--version` parsing, offline update preflight
+  and `/api/hermes/update/check`; renderer-saturation concurrent health/sidebar/profiles
+  responsiveness, sidebar cache freshness and git status cache invalidation; cron ledger orphan
+  reconciliation and job CRUD/pause/resume; SIWC `OAuthTokenStore` isolation from `~/.hermes`;
+  UI-first `/api/providers/oauth` stored-login state; listener Bearer auth and non-default port.
+  `cargo test --test p4_integration --no-run` **PASS** (compiled); execution **BLOCKED** by Smart
+  App Control (`os error 4551`) on the fresh test binary — no assertion has executed yet, so the
+  suite is not claimed passing. No feature code changed. Docs: `MINIMAX-TASKLIST.md`,
+  `PORT_STATUS.md`.
+
+- **Paused checkpoint — parallel lanes (docs only; no new feature code)**: records the paused
+  state across main and the three worker branches. Main: `6a257c7` (P0 Bug A/B, renderer
+  saturation, Windows block fix), `1be65fd` (worker B review/integration checkpoint + P4 harness),
+  `d200da7` (P0 core worker A paused checkpoint), `24f4b2c` (keep `HANDOFF-MOVE.md` and
+  `desktop/tauri/Cargo.lock` untracked). `worker/siwc-oauth` @ `a636f52` (docs-only, no code yet;
+  open owner decision: shared `openai-codex` provider id vs a new provider id for SIWC).
+  `worker/animated-update` @ `ec0307d` (docs-only, no code yet). `worker/ui-first-providers`:
+  checkpoint docs uncommitted in the `Hermex-wt-ui` worktree (audit done, 54 terminal references
+  found, 0 removed). No new verification claimed in this entry.
 
 - **Paused checkpoint — P0 core worker A (docs only; no new code since `6a257c7`)**
   (`MINIMAX-TASKLIST.md` → "Paused checkpoint — P0 core (worker A)"): records the main-tree

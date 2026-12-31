@@ -331,3 +331,131 @@ Tauri crate build was blocked earlier by Application Control on a dependency bui
 - Main lane current verified state: renderer saturation source + Windows block fix + proof docs
   (`WINDOWS-BLOCK-FIX.md`, `scripts/fix-windows-blocks.ps1`) complete; tests listed in CHANGELOG
   pass; Tauri crate check still blocked on SAC `phf_macros-*.dll`; root `cargo check` PASS.
+
+## Paused checkpoint — review/integration prep (Dec 31, 2026 — worker B, DESKTOP-LC1H94G)
+
+Owner-ordered pause. Lane: review/integration prep (read-mostly) on `Hermex-OMP` branch `main`;
+owns `MINIMAX-TASKLIST.md`, `PORT_STATUS.md`, `docs/`, new non-overlapping tests under `tests/`.
+Target remains `v1.1.2-p4-rs`. No feature code was edited by this lane.
+
+### Branch / commit state
+
+- `main` now at `6a257c7` ("fix(desktop): checkpoint P0 Bug A/B, renderer saturation, and Windows
+  block fix") — worker A committed the P0/saturation/Windows-block checkpoint (24 files, +3381/−907)
+  on top of `7de7b7c`. Earlier this lane observed the same work uncommitted; the diff reviewed is
+  that commit's content.
+- Worker branches still at `7de7b7c` with **no commits and clean worktrees** at review time (re-check
+  before merge):
+  - `worker/siwc-oauth` (`Hermex-wt-siwc`) — Sign in with ChatGPT OAuth.
+  - `worker/ui-first-providers` (`Hermex-wt-ui`) — UI-first providers / terminal-reference removal.
+  - `worker/animated-update` (`Hermex-wt-update`) — animated update screen.
+- No worktree or `src/`, `desktop/`, `CHANGELOG.md` was edited by this lane.
+
+### Merge / conflict map (worker branches off `7de7b7c` vs `main` @ `6a257c7`)
+
+- **Common risk:** every worker branch was cut from `7de7b7c`; `main` advanced one commit (`6a257c7`)
+  touching shared files. Each branch will need a rebase/merge onto `6a257c7` (or later) before
+  landing. No branch has committed diffs yet, so the map below is by *file ownership/brief*, not by
+  observed branch diff.
+- Files `main` (`6a257c7`) changed that overlap likely worker lanes:
+  - `src/provider/runtime.rs`, `src/provider/auth.rs`, `src/provider/api_mode.rs`,
+    `tests/provider_runtime.rs` — SIWC lane. `main` did **not** touch these in `6a257c7`
+    (no overlap with P0 commit), but the SIWC brief says `provider_api_mode.rs` SIWC parts and
+    `src/provider/runtime.rs` client-ID gate (`runtime.rs:926-938`, `codex_available_models:1251`,
+    `codex_refresh_stored_tokens:1396`). Conflict risk is low on `6a257c7` unless `main` later edits
+    provider files.
+  - `desktop/renderer-patches/**`, `desktop/renderer-patches/apps/desktop/src/components/
+    update-status.tsx` — UI-first + animated-update lanes. `main` `6a257c7` did not touch renderer
+    patches; animated-update will also want `desktop/bridge/desktop-bridge.js` `updates` section
+    (`status/apply/check/relaunch`) which `main` DID change (added `status`/`relaunch` + skew
+    fields). **Likely conflict** in `desktop/bridge/desktop-bridge.js` around `updates` and in
+    `desktop/tauri/src/shell.rs` `updates_apply`/`updates_check` (skew attachment) and
+    `desktop/tauri/src/native.rs` `updates_status` (skew fields) — animated-update consumes these
+    and may edit the same blocks. Resolve by keeping `main`'s skew fields and layering the
+    animation/progress wiring on top.
+  - `CHANGELOG.md` — every lane edits it; `main` has the P0/saturation/Windows-block Unreleased
+    entries. Director reconciles; worker branches each add their own section. **Guaranteed textual
+    conflict** at the top of `Unreleased`; merge order: SIWC, UI-first, animated-update, then
+    director dedupes.
+  - `desktop/tauri/src/lib.rs` — `main` changed `hermes:api`, `hermes:connection`,
+    `hermes:app:version`, `hermes:app:relaunch`, `hermes:profile:*`, `hermes:updates:*`. UI-first
+    may touch bridge channels/copy; animated-update consumes `updates:*`. **Possible conflict** in
+    `hermes_bridge` match arms; keep `main`'s profile-scope + skew behavior.
+  - `src/web_server.rs` — `main` added `profile_for` to many routes, `dispatch_blocking`, and
+    `oauth_catalog_route` profile scope. UI-first lane touches `oauth_catalog_route` strings
+    (`cli_command`/`flow` copy, provider catalog) — **likely conflict** in
+    `oauth_catalog_route`/provider card strings. Keep profile-scope call and update copy only.
+  - `src/operations.rs`, `src/cli/update.rs`, `desktop/tauri/src/shell.rs` — Bug B skew (worker A
+    owned, landed). Animated-update's "up to date while versions differ" fix must consume
+    `operations::version_skew`/`current_version_skew`/`bundleSwapPending`/`bundleOutOfSync` and
+    `hermes:updates:status`/`check`; avoid a second version-comparison primitive.
+  - `desktop/bridge/desktop-bridge.test.mjs` — `main` added profile-scope + skew assertions;
+    UI-first may add copy assertions. Low conflict (append-only).
+- **Integration order (recommended):**
+  1. `worker/siwc-oauth` (backend-only provider/auth; least overlap with `6a257c7`; also defines the
+     SIWC status/token interface UI-first consumes).
+  2. `worker/ui-first-providers` (renderer + bridge copy; wire to SIWC interface from step 1).
+  3. `worker/animated-update` (renderer update screen + bridge/tauri updater wiring; rebase onto
+     step 1+2 and keep Bug B skew fields).
+  4. Director: reconcile `CHANGELOG.md`, run root `cargo check` + touched test suites, Tauri check
+     when SAC allows, bump version p4/publish.
+- **No conflict observed between `main` `6a257c7` and the three branches yet** (branches have no
+  commits); the above are the overlap points to expect on rebase.
+
+### Tests added / run (this lane)
+
+- Added `tests/p4_integration.rs` (new, non-overlapping with worker A's `tests/cli_families2.rs`
+  and `tests/web_api_routes.rs`). Isolated temp profile root under OS temp dir + ephemeral
+  `127.0.0.1:0` ports; never reads/writes owner `~/.hermex` / `~/.hermes`; no owner processes
+  touched. Cases:
+  - Bug A: profile-scoped `/api/sessions`, `/api/sessions/{id}`, `/api/sessions/search`,
+    `/api/profiles/sessions/sidebar` (single profile + `all`), `/api/status`, `/api/config`,
+    `/api/profiles/active` round trip, raw-listener `/api/health` with real Bearer auth;
+    `path_with_profile_scope` collection/explicit-profile rules.
+  - Bug B: `version_skew` swap-pending vs out-of-sync vs same vs unknown, `parse_version_output`,
+    offline `update_preflight` skew fields, `/api/hermes/update/check` + channel refusal.
+  - Renderer saturation: concurrent health/sidebar/profiles responsiveness, sidebar cache
+    freshness after new session, git status cache invalidation through `review/stage`.
+  - Cron: orphaned `running` ledger record reconciled to `interrupted`; job create/pause/resume/runs
+    round trip.
+  - SIWC seam: `OAuthTokenStore` nested layout under isolated home, token/scope round trip,
+    isolation from `~/.hermes`.
+  - UI-first seam: `/api/providers/oauth` reflects stored `openai-codex` login state, profile-scoped
+    catalog + unknown-profile 404.
+  - Port/auth: ephemeral non-9119 loopback port, bad Bearer → 401, good Bearer → 200.
+- **Exact run results:**
+  - `cargo test --test p4_integration --no-run`: **PASS** (compiled in 7.62s; binary
+    `target/debug/deps/p4_integration-b05dcfb5eea1bc63.exe`).
+  - `cargo test --test p4_integration`: **BLOCKED** — binary execution fails with
+    `An Application Control policy has blocked this file. (os error 4551)` (Smart App Control;
+    CodeIntegrity 3077/3033/3118 for `p4_integration-b05dcfb5eea1bc63.exe` from `omp.exe`).
+    Copying/renaming/`Unblock-File`/PowerShell launch did not clear it; retry loop still pending at
+    pause. No test assertion has executed yet; do **not** claim them passed.
+  - `cargo test --test web_api_routes` (worker A's existing suite, main tree): **PASS** 8 passed,
+    0 failed, 3.14s — confirms the `6a257c7` backend compiles and its existing route tests pass
+    (and that previously-blocked binaries can run; the new binary is a fresh SAC reputation miss).
+  - Node/JS not on PATH (`node` absent), so `desktop-bridge.test.mjs` could not be run here;
+    Tauri crate `cargo check` still SAC-blocked (`phf_macros-*.dll`), per `WINDOWS-BLOCK-FIX.md`.
+
+### Next step after resume
+
+1. Re-run `cargo test --test p4_integration` once Smart App Control accepts the new binary (or
+   after a rebuild/rename); fix any assertion mismatch against the real API response shape —
+   feature code must not be changed to force pass; report failures.
+2. Re-check worker branches (`git -C ../Hermex-wt-* log/status`); when commits land, replace the
+   ownership-based conflict map above with an actual `git diff --stat 7de7b7c..<branch>` map.
+3. Update this section + `PORT_STATUS.md` with merged commit hashes and verified results; hand
+   changelog wording to director/worker A (do not edit `CHANGELOG.md` in this lane).
+
+### Blockers / risks
+
+- **SAC block** on freshly built test binaries under `target\debug\deps` (`os error 4551`) —
+  execution of `tests/p4_integration.rs` unverified until retry succeeds or SAC reputation clears.
+- **Tauri crate** still SAC-blocked (`phf_macros-*.dll`) — `desktop/tauri` compile not verified on
+  this host.
+- **No Node/npm/pnpm/Python** on PATH — bridge `.mjs` tests not run locally.
+- Worker branches have **no commits yet**; merge map is predictive until they land.
+- `HANDOFF-MOVE.md`, `desktop/tauri/Cargo.lock` remain untracked (not this lane's to commit).
+- Changelog note needed for director/worker A: new test file `tests/p4_integration.rs` (P4
+  isolated integration harness for Bug A/B, saturation, cron, SIWC/UI seams) — not yet added to
+  `CHANGELOG.md` by this lane.

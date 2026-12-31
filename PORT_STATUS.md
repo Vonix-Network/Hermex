@@ -9,6 +9,50 @@ parity lane; closed in the published release `v1.1.2-p2-rs`, tag commit `2434d0d
 gate plus recorded evidence.
 That file is the plan of record; this ledger states where the candidate stands.
 
+## v1.1.2-p4-rs — candidate (in progress; NOT published)
+
+**Status: candidate only — no release tag, no CI run, no installed-binary proof yet.**
+Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
+
+- **Main-tree P0 checkpoint (worker A, commit `6a257c7` on `main`, on top of `7de7b7c`):**
+  Bug A profile-scoped session/sidebar routing (bridge `pathWithProfileScope`, Tauri
+  `hermes:api`/`hermes:connection` `profile`+`sharedPrimary`, backend `profile_for` on
+  sessions/detail/search/config/env/status/model/custom-endpoints/toolsets/logs/oauth,
+  session-meta reuse, profile IPC), Bug B running-vs-on-disk version skew
+  (`bundleSwapPending`/`bundleOutOfSync` in `operations`, CLI `update --check`/apply, Tauri
+  version/update payloads, bridge fields, relaunch), renderer-saturation changes
+  (`spawn_blocking` offload, git pipe drain + 3s status cache, 5s singleflight profile/sidebar/
+  session/projects cache, cron ledger/owner liveness + O(jobs) latest map, once-per-process
+  skills seed, 60s persistence validation cache, Tauri `blocking_bridge` offload + 15s skew cache,
+  bounded watchdog reload), Windows block fix script + `WINDOWS-BLOCK-FIX.md`. 24 files,
+  +3381/−907; CHANGELOG.md Unreleased has the entries.
+- **Worker branches (off `7de7b7c`, not yet merged; at review time had no commits):**
+  - `worker/siwc-oauth` (`Hermex-wt-siwc`) — SIWC ChatGPT plan OAuth (dynamic registration, PKCE
+    loopback, token store, plan models, gateway routing).
+  - `worker/ui-first-providers` (`Hermex-wt-ui`) — providers UI-first, remove terminal references.
+  - `worker/animated-update` (`Hermex-wt-update`) — animated update screen wired to real updater.
+  - Recommended integration order: SIWC → UI-first → animated-update → director reconciles
+    `CHANGELOG.md` (guaranteed conflict at top of Unreleased), then p4 bump/publish.
+  - Expected conflict points on rebase: `desktop/bridge/desktop-bridge.js` (`updates`/bridge
+    channels), `desktop/tauri/src/lib.rs` (`hermes_bridge` arms), `desktop/tauri/src/shell.rs`
+    (`updates_apply`/`updates_check`), `desktop/tauri/src/native.rs` (`updates_status`),
+    `src/web_server.rs` (`oauth_catalog_route` copy vs profile scope), `CHANGELOG.md`.
+    Full map in `MINIMAX-TASKLIST.md` → "Paused checkpoint — review/integration prep".
+- **Worker B (review/integration prep) — verified vs blocked:**
+  - Verified: `cargo test --test web_api_routes` on `6a257c7` **PASS** 8/8 (3.14s).
+  - Added `tests/p4_integration.rs` (isolated temp profile root + ephemeral `127.0.0.1:0`
+    ports; Bug A/B, saturation caches/offload, cron reconciliation, SIWC/UI seams, auth/port).
+    `cargo test --test p4_integration --no-run` **PASS** (7.62s); execution **BLOCKED** by
+    Smart App Control (`os error 4551`) on the fresh `p4_integration-*.exe` — no assertion
+    executed yet, do not claim pass.
+  - Blocked/untested: Tauri crate `cargo check` (SAC `phf_macros-*.dll`); Node absent so
+    `desktop-bridge.test.mjs` not run; worker branches have no commits yet so merge map is
+    ownership-based/predictive; live isolated multi-profile desktop UI E2E not run in this lane.
+  - No feature files, worktrees, or `CHANGELOG.md` edited by worker B; only `MINIMAX-TASKLIST.md`,
+    `PORT_STATUS.md`, `tests/p4_integration.rs`.
+  - Changelog note for director/worker A: add `tests/p4_integration.rs` P4 isolated integration
+    harness entry to `CHANGELOG.md`.
+
 ## v1.1.2-p3-rs — published and verified (tag commit `a737639`); latest release
 
 Published release `v1.1.2-p3-rs` at tag object `54b9ff34` → commit `a73763993612e3db709e9c320ad361ed95934d5c` —

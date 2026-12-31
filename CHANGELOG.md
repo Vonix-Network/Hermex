@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Checkpoint for desktop handoff (docs only; no code change since `74ab01b`)**
+  (`MINIMAX-TASKLIST.md`): records exact status + next step for each open item — (1) Sign in with
+  ChatGPT OAuth mapped only: `src/provider/runtime.rs:926-938` gates device flow on
+  `HERMEX_CODEX_OAUTH_CLIENT_ID` and suggests `OPENAI_API_KEY`, `src/cli/auth.rs:407-412` rejects
+  `--browser` PKCE ("not available in this build"), `codex_available_models` still calls
+  `chatgpt.com/backend-api/codex/models`, no `/oauth/register` dynamic registration; token store
+  `~/.hermex/auth.json` `providers.openai-codex`; (2) UI-first providers audit not started (known
+  terminal strings in `shell.rs` and bridge update errors listed); (3) animated parity update
+  screen not started (`update-status.tsx` status-only today); (4) Claude Code token import not
+  started (`codex_import_cli_tokens`/`~/.qwen` import exist as references); (5) Bug A/B and
+  renderer-saturation evidence recorded (fresh-boot crossed `conn:local::murphy` route lead;
+  installed p3 vs backups p1/p2; running-vs-on-disk skew design). No code written, no proof
+  claimed.
 - **Checkpoint: desktop-bug diagnosis + SIWC plan (docs only, no code change since `5cf02d8`)**
   (`MINIMAX-TASKLIST.md`): records the read-only evidence gathered for Bug A (sidebar/session-list
   stale scopes — earlier localStorage copy was lossy/compressed; fresh 04:22 copy has the index +

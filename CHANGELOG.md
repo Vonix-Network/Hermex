@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Checkpoint: desktop-bug diagnosis + SIWC plan (docs only, no code change since `5cf02d8`)**
+  (`MINIMAX-TASKLIST.md`): records the read-only evidence gathered for Bug A (sidebar/session-list
+  stale scopes — earlier localStorage copy was lossy/compressed; fresh 04:22 copy has the index +
+  `local|all` 19 rows + conn-2 scope; `hermex.connections` present compressed; fresh boot log shows
+  local primary → `conn-2::murphy` active → crossed `conn:local::murphy` route → local republished;
+  upstream `gatewayActivationEpoch` guard and snapshot retarget already exist, so the fix must target
+  the crossed `(local, murphy)` request boundary), Bug B (running-vs-installed skew: installed p3,
+  backups p1/p2/1.1.0, update.log last apply `v1.1.2-rs`; Tauri `hermes:app:version` returns one
+  `build_version()`; remote conn-2 v1.0.8 / python 1.1.2; Tauri never sets `bundleSwapPending`;
+  plan = on-disk `--version` vs `build_version()` detection + `bundleSwapPending` + CLI message),
+  and renderer saturation (owner's PID 6332 stalls 20–21 s, conn-2 API 9.6–26.7 s with 60 s
+  timeouts; fresh 04:19 launch healthy so far). Adds P0 **Sign in with ChatGPT (SIWC)**: dynamic
+  client registration, PKCE loopback `http://127.0.0.1:<any-port>/auth/callback`, scopes `openid
+  profile email offline_access resource.invoke chatgpt.tokens.use.direct`, `store:false` +
+  streaming, no client key/secret, no API-key fallback, plan/free model list from the plan
+  endpoint, and a separate token store from Hermes API keys.
 - **Docs: Hermex website / backend handoff to Murphy** (`docs/HANDOFF-HERMEX-WEBSITE-BACKEND-MURPHY.md`,
   `MINIMAX-TASKLIST.md`): records the read-only state of the pop-os site host (`~/DEV/hermex-site`,
   `hermex-site.service` on 127.0.0.1:9170, `cloudflared-hermex.service` tunnel

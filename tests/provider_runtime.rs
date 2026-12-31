@@ -745,6 +745,41 @@ fn named_custom_provider_in_profile_routes_tool_turn_with_stored_url_model_and_k
     fs::remove_dir_all(root).expect("remove named custom provider test home");
 }
 
+#[test]
+fn keyless_remote_custom_provider_refuses_with_actionable_env_hint() {
+    let (root, home) = temp_home("keyless-custom-provider");
+    fs::write(
+        home.config_path(),
+        "model:\n  provider: chatgpt-responses\n  default: gpt-5.6-luna\n  base_url: https://api.openai.com/v1\n  api_mode: codex_responses\nproviders:\n  chatgpt-responses:\n    name: ChatGPT\n    base_url: https://api.openai.com/v1\n    model: gpt-5.6-luna\n    api_mode: codex_responses\n",
+    )
+    .expect("write keyless custom provider config");
+
+    let config = hermes_agent_rs::config::load(&home, false).expect("profile config loads");
+    let route = hermes_agent_rs::provider::route_with_base_url(&config, None, None, None)
+        .expect("named custom provider route resolves");
+    assert_eq!(route.provider, "chatgpt-responses");
+
+    let agent = Agent::open(home, route).expect("open keyless custom provider agent");
+    let error = agent
+        .chat_with_tools_options("hello", None, None, &AgentToolOptions::default())
+        .expect_err("keyless remote custom provider must refuse with guidance");
+    let message = error.to_string();
+    assert!(
+        message.contains("custom provider \"ChatGPT\" (chatgpt-responses)"),
+        "message names the entry: {message}"
+    );
+    assert!(
+        message.contains("codex_responses"),
+        "message names the API mode: {message}"
+    );
+    assert!(
+        message.contains("CUSTOM_ENDPOINT_CHATGPT_RESPONSES_API_KEY"),
+        "message names the env var to set: {message}"
+    );
+    drop(agent);
+    fs::remove_dir_all(root).expect("remove keyless custom provider test home");
+}
+
 fn write_http_chunk(stream: &mut TcpStream, body: &str) {
     write!(stream, "{:X}\r\n", body.len()).expect("write chunk size");
     stream.write_all(body.as_bytes()).expect("write chunk body");

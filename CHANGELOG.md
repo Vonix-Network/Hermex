@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.1.2-p3-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
+
+- **ChatGPT/OpenAI API-key path made actionable**: a remote named custom provider
+  (`providers.<id>`; e.g. a ChatGPT entry pointing at `https://api.openai.com/v1` with
+  `api_mode: codex_responses`) without a configured key now refuses at provider-build time with
+  the entry name, provider id, API mode, and the exact env var that must hold the key
+  (`CUSTOM_ENDPOINT_<ID>_API_KEY` or the entry's `key_env`) — instead of the context-free
+  `codex_responses requires a configured API key` that previously surfaced only mid-request,
+  with no hint about which entry or env var was missing. Loopback endpoints, Ollama, and keyless
+  auth types (`none`/`aws_sdk`/`vertex`) are unaffected and keep their existing behavior.
+  Takeover context (owner PC, not a repo change): the API key had been saved under the separate
+  `openai` entry's env var (`CUSTOM_ENDPOINT_OPENAI_API_KEY`) while the active
+  `chatgpt-responses` entry carried no `key_env`; wiring `key_env` onto that entry made the live
+  CLI round-trip authenticate against the OpenAI Responses API (the account then answers 429
+  quota/billing — an owner-account state, not a Hermex error).
+  Tests: `keyless_remote_custom_provider_refuses_with_actionable_env_hint` in
+  `tests/provider_runtime.rs`.
+- **Added `USAGE-TOTALS.md`** (repo root; read-only analysis, no runtime change): all-time token
+  usage aggregated from read-only copies of OMP `~/.omp/stats.db` (`messages`, ms timestamps) and
+  the Hermes desktop backend `state.db` (`session_model_usage`, seconds timestamps) — totals,
+  by-model, by-day (last-14-calendar-days zero-filled + all record days), peaks, cache-hit %,
+  input/output split, and cost as recorded.
+
 ## v1.1.2-p2-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 
 - **MCP default enablement, configurable toolsets, and plugin provenance**:

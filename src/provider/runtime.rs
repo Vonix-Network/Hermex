@@ -719,6 +719,42 @@ pub fn build_provider(
     if needs_key && api_key.as_deref().map(str::trim).unwrap_or("").is_empty() {
         return Err(missing_credentials_error(&canonical));
     }
+    // A remote named custom endpoint without credentials used to fail at request
+    // time with a context-free "<mode> requires a configured API key". Refuse here
+    // instead, naming the entry and the env var that must hold its key, so the
+    // provider editor and profile .env are actionable. Loopback servers and keyless
+    // auth types keep working without a key.
+    if is_custom_endpoint
+        && api_key.as_deref().map(str::trim).unwrap_or("").is_empty()
+        && !matches!(api_mode, ApiMode::Ollama)
+        && !matches!(auth_type, "none" | "aws_sdk" | "vertex")
+        && !loopback_http
+    {
+        let entry_name = named_custom
+            .as_ref()
+            .and_then(|entry| entry.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&canonical)
+            .to_owned();
+        let env_hint = named_custom
+            .as_ref()
+            .and_then(|entry| {
+                entry
+                    .get("key_env")
+                    .or_else(|| entry.get("api_key_env"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| crate::custom_endpoints::default_key_env(&canonical));
+        return Err(AppError::Provider(format!(
+            "custom provider \"{entry_name}\" ({canonical}) has no API key configured for {} requests; paste the key in the endpoint editor or set {env_hint} in the profile .env",
+            api_mode.as_str()
+        )));
+    }
 
     // OpenAI-compatible chat completions path (OpenRouter, Nous, DeepSeek, custom, ...).
     if api_mode == ApiMode::OpenAiChat && !matches!(canonical.as_str(), "azure-foundry") {

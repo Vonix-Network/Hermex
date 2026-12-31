@@ -4,23 +4,25 @@ The active target is the **entire Hermes Agent v1.1.1 release** (successor to v1
 This document is a live ledger of the candidate, not a claim of owner acceptance.
 
 **Ordered work lives in [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md)** — 23 lanes and 218 closed
-items, plus the open **L23 v1.1.2-p2-rs catch-up** section (lanes, bug lanes, and Rust Anything
-parity lane; fixed locally, focused tests pass; final rebuilt-binary full harness passed — fix
-commit pending CI rerun; release not yet published), each closed only by a passing merged-tree
+items, plus the **L23 v1.1.2-p2-rs catch-up** section (lanes, bug lanes, and Rust Anything
+parity lane; closed in the published release `v1.1.2-p2-rs`, tag commit `2434d0d`), each closed only by a passing merged-tree
 gate plus recorded evidence.
 That file is the plan of record; this ledger states where the candidate stands.
 
-## Current candidate work (v1.1.2-p2-rs) — fixed locally, focused tests pass; final rebuilt-binary full harness passed; fix commit pending CI rerun; release not yet published
+## v1.1.2-p2-rs — published and verified (tag commit `2434d0d`); current candidate is v1.1.2-p3-rs
 
-Fixes on top of the published `v1.1.2-p1-rs` tag (`c05d474`): commit `f656f44` + tag
-`v1.1.2-p2-rs` were pushed, but CI `52713510107` / build-release `52713520049` failed on
-follow-up items (desktop E2E jobs passed); no release is published yet — fix commit + tag move +
-CI rerun are in progress. Feature workers report
-focused tests green (details in `PORT-CHECKLIST.md` → "v1.1.2 patch catch-up — L23"); earlier
+Published release `v1.1.2-p2-rs` at tag commit `2434d0d0e30aaeb14fd5dd2ef532f0c1c33d6acd` —
+verified end-to-end on 2026-12-30: GitHub release published with 7 assets; CI build-release
+`52717803709` + desktop `52717803719` on `2434d0d`, main CI `52721122283` + windows-install-e2e
+`52721122578` on `cf8b153`, all success; installed `hermex.exe` byte-identical to the published
+`hermex-windows-x64.zip` contents. Focused-test evidence is retained in
+`PORT-CHECKLIST.md` → "v1.1.2 patch catch-up — L23"; earlier
 docs-parity-worker evidence for MCP/toolsets/provenance, session prompt/tools,
 `/update`/`/debug`, MiniMax/Qwen OAuth, memory OAuth 404 and live update check is retained in
-`CHANGELOG.md` and lanes L23-01…L23-04. All lanes remain open pending the fix commit/CI rerun;
-release not yet published.
+`CHANGELOG.md` and lanes L23-01…L23-04. Current working candidate: `v1.1.2-p3-rs` — keyless
+remote custom endpoints now refuse at provider-build time with an actionable env-var hint
+(`src/provider/runtime.rs`; regression test in `tests/provider_runtime.rs`, provider_runtime
+suite 20/20 on the fresh MSVC 14.44 toolchain; changelog drafted; full harness re-run pending).
 
 **Final rebuilt-binary full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed,
 0 failed, 3 external** (`external.owner-accounts`, `external.azure-signing`,
@@ -36,11 +38,12 @@ Tauri CDP `desktop/tauri/target/release/hermex-desktop.exe` SHA-256
 fixes (`navigateSettingsRow` retry + model picker polling in `desktop_e2e.mjs`) applied; binaries
 unchanged, all checks strict. Follow-up fixes included named custom provider resolution,
 plugin provenance README literal, and the corrected Deploy exact-path assertion.
-**CI/release status:** commit `f656f44` + tag `v1.1.2-p2-rs` were pushed; CI `52713510107` and
-build-release `52713520049` failed on the follow-up items below while desktop E2E jobs passed;
-**no release is published yet** — fix commit + tag move + CI rerun are in progress.
+**CI/release status:** **published and verified** at tag commit `2434d0d0e30aaeb14fd5dd2ef532f0c1c33d6acd`.
+Successful runs: build-release `52717803709`, desktop tag `52717803719`, main CI harness-fix
+`52721122283`, windows-install-e2e `52721122578`; release assets SHA-verified and the installed
+`hermex.exe` byte-checked against the published zip.
 
-- **Parity / bug lanes (fixed locally, focused tests pass; full rebuilt-binary harness passed — fix commit pending CI rerun; release not yet published):**
+- **Parity / bug lanes (closed in published release `v1.1.2-p2-rs`; ev: `2434d0d`):**
   - L23-01 / BUG-01 — session system prompt (`SOUL.md`), memory, skills index, and default
     production tools across CLI, dashboard, and gateway/desktop turns.
   - L23-02 — `/update` REPL confirm/relaunch, `/debug` share/delete, own-client MiniMax OAuth +
@@ -102,20 +105,18 @@ build-release `52713520049` failed on the follow-up items below while desktop E2
   BUG-05/BUG-06→L23-08, BUG-07→L23-03, BUG-08→L23-04, BUG-09→L23-09, BUG-10→L23-10,
   BUG-11→L23-11, BUG-12→L23-12, BUG-13/BUG-14→L23-13; full table in `PORT-CHECKLIST.md`.
 
-**Pending release steps:** the final rebuilt-binary full harness has passed (13/13 surfaces, 303
-checks, 0 failed, 3 external) and focused tests are green (`gateway_core` 19, `gateway_desktop`
-10, `market` 5, `provider_runtime` 19, `provider_custom_route` 3, `config_semantics` 12, bridge
-test, `version_v110` 3, `update_windows` 4, `web_api_routes` 7, Tauri lib 19; post-CI fixes: lib
-`prompt_admission` 1, lib `submission_and_input` 1, `gateway` 1, `gateway_methods` 6,
-`usage_accounting` 7, `gateway_core` 19, `gateway_desktop` 10; renderer vitest 11 focused / 64
-plugins-tab / 108 capabilities, sidebar test 2; `cargo check --all-targets --locked` + rustfmt
-clean; Vite build/brand patch/bridge embed done). Commit `f656f44` + tag `v1.1.2-p2-rs` were
-pushed; CI `52713510107` / build-release `52713520049` failed on the gateway auto-title race,
-Linux fixture permissions, `unused_mut`, and brand baseline (desktop E2E jobs passed). **Still
-pending:** fix commit + tag move + CI rerun, final all-target offline locked release gate,
-CI/release workflows green, release assets SHA-verified; **release not yet published**. Rust
-Anything gate remains unpassed solely on the `size` criterion with `[[size]]` waiver pending
-user approval.
+**Release steps — complete for `v1.1.2-p2-rs`.** The final rebuilt-binary full harness passed
+(13/13 surfaces, 303 checks, 0 failed, 3 external) and focused tests were green (`gateway_core`
+19, `gateway_desktop` 10, `market` 5, `provider_runtime` 19, `provider_custom_route` 3,
+`config_semantics` 12, bridge test, `version_v110` 3, `update_windows` 4, `web_api_routes` 7,
+Tauri lib 19; post-CI fixes: lib `prompt_admission` 1, lib `submission_and_input` 1, `gateway` 1,
+`gateway_methods` 6, `usage_accounting` 7, `gateway_core` 19, `gateway_desktop` 10; renderer
+vitest 11 focused / 64 plugins-tab / 108 capabilities, sidebar test 2; `cargo check --all-targets
+--locked` + rustfmt clean; Vite build/brand patch/bridge embed done). Fix commit `2434d0d` + tag
+`v1.1.2-p2-rs` pushed; build-release `52717803709`, desktop `52717803719`, main CI `52721122283`,
+and windows-install-e2e `52721122578` all succeeded; release published with SHA-verified assets
+and the installed `hermex.exe` byte-verified against the published zip. Rust Anything gate
+remains unpassed solely on the `size` criterion with `[[size]]` waiver pending user approval.
 
 ## GPUI lane (experimental, branch-only) — blocked
 
@@ -188,14 +189,14 @@ claimed.** Read-only audit and implementation-ready design: [`docs/FRONTEND-RUNT
 ## Pinned identity
 
 - Candidate root: this repository (`Vonix-Network/Hermex`, branch `main` after PR merges)
-- Latest release tag: `v1.1.2-p1-rs` (`c05d474`, newest tag by
-  `git tag --sort=-v:refname`: OAuth own-client audit/policy fix and license/notices packaging;
-  content in `CHANGELOG.md`). Current working candidate: `v1.1.2-p2-rs` — **fixed locally,
-  focused tests pass; final rebuilt-binary full harness passed; fix commit pending CI rerun; release not yet published**
-  (see "Current candidate work" above). Installed binary on this host
-  remains `v1.1.1-p4-rs` while operator PID 45048 runs; historical release evidence (through
-  `v1.1.1-p7-rs`, published `2026-12-28T05:58:39Z`) remains in `CHANGELOG.md` and
-  `docs/APP-FUNCTIONAL-SWEEP.md`.
+- Latest release tag: `v1.1.2-p2-rs` (`2434d0d`, published 2026-12-30 and verified end-to-end:
+  assets, 4 CI runs, harness JSON, installed-binary byte-identity — see the
+  "v1.1.2-p2-rs — published and verified" section above). Current working candidate:
+  `v1.1.2-p3-rs` (keyless-remote-custom-endpoint early refusal + regression test; changelog
+  drafted; full harness re-run pending). Installed binary on this host is `v1.1.2-p2-rs`
+  (byte-identical to the published `hermex-windows-x64.zip` contents); historical release
+  evidence (through `v1.1.1-p7-rs`, published `2026-12-28T05:58:39Z`) remains in `CHANGELOG.md`
+  and `docs/APP-FUNCTIONAL-SWEEP.md`.
 - Upstream tag: `v1.1.1`
 - Upstream commit: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (`parity/UPSTREAM-PIN.json`)
 - Upstream tree: `7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3`
@@ -266,14 +267,14 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 | Parity audit | PASS (`parity/AUDIT.md`, `parity/NON-FUNCTIONAL.json`) |
 | Generated docs | historical `DOCS_OK` against v1.1.0 snapshot; v1.1.1 upstream inventory/contract evidence in `docs/PARITY-MATRIX.md` and `docs/APP-FUNCTIONAL-SWEEP.md` |
 | Release workflow | PASS — `v1.1.1-p7-rs`: build-release run `52233690742`, desktop run `52233690739` (renderer v1.1.1, Tauri Windows, full `agent-e2e` 13/13 incl. alias, release attachment), CI-main `52227860755`/`52229336773` and windows-install-e2e `52227861058` green; p6 runs `52227882309`/`52227882323` also green |
-| Current candidate `v1.1.2-p2-rs` | **fixed locally, focused tests pass; final rebuilt-binary full harness passed — fix commit pending CI rerun; release not yet published** — uncommitted working tree; focused tests reported green (gateway_core 19, gateway_desktop 10, market 5, provider_runtime 19, provider_custom_route 3, config_semantics 12, desktop bridge test, version_v110 3, update_windows 4, web_api_routes 7, Tauri lib 19, renderer vitest 11/64/108, sidebar test 2; `cargo check --all-targets --locked` + rustfmt clean; Vite build/brand patch/bridge embed done). **Final full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed, 0 failed, 3 external; JSON `target/agent-e2e-p2-final.json`, log `target/agent-e2e-p2-final.log`; CLI SHA-256 `3b5b263d694df463a2636c63c5c3922657da37c0274a14ceb0e0c03cea9cbacf` (Hermex v1.1.2-p2-rs), Tauri CDP SHA-256 `59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`; harness-only reliability fixes (`navigateSettingsRow` retry + model picker polling in `desktop_e2e.mjs`) applied, binaries unchanged, checks strict.** Follow-up fixes landed: named custom provider resolution (L23-11), Deploy exact-path assertion and plugin provenance README literal (L23-12). Still pending: fix commit + tag move + CI rerun, CI/release workflows, release assets; release not yet published. POSIX remote self-update gap and Rust Anything `size` waiver pending recorded |
+| Published release `v1.1.2-p2-rs` | **published and verified** — tag commit `2434d0d0e30aaeb14fd5dd2ef532f0c1c33d6acd`; CI build-release `52717803709` + desktop `52717803719` (tag), main CI `52721122283` + windows-install-e2e `52721122578` (harness-fix commit `cf8b153`) all success. **Final full harness: PASSED — `HARNESS_EXIT=0`, 13/13 surfaces, 303 checks passed, 0 failed, 3 external; JSON `target/agent-e2e-p2-final.json`, log `target/agent-e2e-p2-final.log`; CLI SHA-256 `3b5b263d694df463a2636c63c5c3922657da37c0274a14ceb0e0c03cea9cbacf` (Hermex v1.1.2-p2-rs), Tauri CDP SHA-256 `59dae7cd92ce38b701fda7885815dddff4935aff05813b5c8e14bf6e288b227d`; installed `hermex.exe` byte-identical to the published `hermex-windows-x64.zip` contents.** Current candidate `v1.1.2-p3-rs`: keyless-remote-custom-endpoint early refusal + regression test (provider_runtime suite 20/20 on fresh MSVC 14.44), changelog drafted; full harness re-run pending. POSIX remote self-update gap and Rust Anything `size` waiver pending recorded |
 | GPUI lane (experimental) | **blocked** — branch-only on `origin/feat/gpui-native-gui` @ `3c9c941`; not in `main`/candidate (`desktop/gpui`, gpui deps, `gpui.yml` absent); branch CI run `51580822989` passed ubuntu/macos/windows compile/test (2026-12-24); local validation blocked by no nightly toolchain + missing Linux Xvfb/lavapipe/xdotool/ImageMagick; v1.1.0-only oracle, no Windows GUI smoke, no owner signoff; Tauri remains shipping desktop |
 | Shared frontend/runtime + optional headless backend lane | **design only / pending implementation** — audit and implementation-ready design in [`docs/FRONTEND-RUNTIME.md`](docs/FRONTEND-RUNTIME.md); separate GPUI/Tauri launchers, per-profile single-instance attach/arbitration, opt-in per-user backend service, and RAM/process acceptance criteria are **not implemented and not measured**; no performance claim; `RT-01…RT-07` in `PORT-CHECKLIST.md` |
 | Release assets | `hermex-linux-x64.tar.gz` + compatibility alias `hermes-agent-rs-linux-x64.tar.gz`, unified `hermex-windows-x64.zip` (34,450,967 bytes, SHA-256 `cba6380e84042df98e63d7ddd88465708fb1e2a6b44a099d7e3962013b0efa45`), per-asset `.sha256` + `SHA256SUMS`; SHA-256 verified for p7 |
 | Release envelope | release binary measured in `parity/NON-FUNCTIONAL.json` (cap 24 MiB) |
 | Windows-host proof 2026-12-28 | `v1.1.1-p7-rs` published (assets SHA-verified); CI full desktop harness passed **13/13 surfaces / 229 checks** (`desktop.ui 51/0`, `config.migration 13/0` incl. alias), contract inventory against pinned v1.1.1 **0 known gaps**, live Codex `CODEX_LIVE_OK` and profile CLI lifecycle+alias live-verified; installed binary remains `v1.1.1-p4-rs` because operator PID 45048 is active (no kill/restart/install disturbance). Prior installed proofs p4/p3/p1/v1.1.1/p6-p7 history in `docs/APP-FUNCTIONAL-SWEEP.md`; standing approval in `docs/RELEASE-READINESS.md` §C. |
 | Owner acceptance / release approval | **Standing approval granted** (Pargon, 26 Dec 2026 18:55 EST): builder may tag/publish new Hermex releases without asking; install released build on this Windows host and track upstream sync. Verbatim in `docs/RELEASE-READINESS.md` §C. |
-| Owner acceptance | Latest tag `v1.1.2-p1-rs` (OAuth own-client policy + license/notices packaging); releases through `v1.1.1-p7-rs` have full CI/release proof in this ledger; `v1.1.2-p2-rs` candidate is fixed locally with focused tests passing and final rebuilt-binary full harness passed (13/13 surfaces, 303 checks), fix commit pending CI rerun; release not yet published. Installed p4 binary live-verified on this host; install of later builds deferred while operator PID 45048 is running. |
+| Owner acceptance | Releases through `v1.1.2-p2-rs` have full CI/release proof in this ledger (p2 published and verified 2026-12-30; installed binary byte-verified against the published zip). Standing release approval (Pargon, 26 Dec 2026) covers future gated releases; install on this host follows `hermex update` per the tasklist. |
 
 ## Latest release proof (v1.1.1-p7-rs)
 
@@ -328,8 +329,8 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 
 `PORT-CHECKLIST.md` is the authoritative plan of record: the legacy table reads **218 / 218 items
 closed** for L16–L22 (verified with `scripts/parity/checklist-count.py`), while the new **L23
-v1.1.2-p2-rs catch-up is open pending the fix commit/CI rerun; release not yet published**
-(final rebuilt-binary full harness passed; not yet counted in that table).
+v1.1.2-p2-rs catch-up is closed with the published release (13/13 lanes; ev: `2434d0d`)**
+(final rebuilt-binary full harness passed; closure recorded in `PORT-CHECKLIST.md`).
 The remaining non-lane items are the accepted deferrals and owner-side proofs:
 
 - L14-04 Windows-host install/launch proof (D10) — closed: installed and driven live on this
@@ -360,3 +361,7 @@ The remaining non-lane items are the accepted deferrals and owner-side proofs:
   ledger (CI gates, protected `main`, `v*-rs` tag rule, draft releases, CODEOWNERS).
 
 No item is reported complete from source presence, compilation or the checklist total alone.
+
+## Takeover note (Dec 30, 2026, MiniMax Code session)
+
+The owner's live `hermex desktop` Electron app runs the unpatched upstream renderer from the local hermes-agent checkout, so the L23-07 sidebar refresh fix (BUG-15/BUG-16: sessions vanish on connection switch; remote list stale until a chat is opened) never reached it — full evidence, the owner-approved uncommitted checkout fix, and the durable follow-ups (overlay step in `desktop_command`, Electron-path harness gap, checkout drift vs the v1.1.1 pin) are recorded in `PORT-CHECKLIST.md` → "Takeover — owner-reported desktop bugs". The takeover audit also verified the v1.1.2-p2-rs release end-to-end (tag → release assets → 4 CI runs → harness JSON 13/13, 303/0/3 → installed binary byte-identical to the published zip); the rust-anything `size` waiver remains pending owner approval, and the stale release-status passages in these two files were corrected on 2026-12-31 to match the verified published state (owner directive 2026-12-31: the builder never closes, kills, repacks, or modifies the running Hermes app; checkout delivery is strictly owner-initiated).

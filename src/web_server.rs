@@ -1404,6 +1404,7 @@ fn cookie_value<'a>(headers: &'a [(String, String)], wanted: &str) -> Option<&'a
     None
 }
 
+#[derive(Clone)]
 pub(crate) struct Request {
     pub(crate) method: String,
     pub(crate) path: String,
@@ -1415,6 +1416,19 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    #[cfg(test)]
+    pub(crate) fn for_test(method: &str, path: &str, query: Vec<(String, String)>) -> Self {
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query,
+            version: "HTTP/1.1".to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            keep_alive: false,
+        }
+    }
+
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -1512,7 +1526,11 @@ pub(crate) fn write_profile_env(
 
 fn config_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
     use crate::config_store::{ConfigLayer, ConfigStore, OnReadError};
-    let home = &state.config.profile;
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
+    let home = &profile;
     match (request.path.as_str(), request.method.as_str()) {
         ("/api/config", "GET") | ("/api/config", "HEAD") => {
             match ConfigStore::for_home(home.home.clone()).read(
@@ -1659,7 +1677,11 @@ fn remove_config_path(value: &mut Value, keys: &[String]) {
 }
 
 fn env_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
-    let home = &state.config.profile;
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
+    let home = &profile;
     if request.path == "/api/env/reveal" {
         if request.method != "POST" {
             return method_not_allowed(&request.method, "POST");
@@ -1750,13 +1772,17 @@ fn status_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
-    let configured = configured_provider_route(&state.config.profile).is_some();
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
+    let configured = configured_provider_route(&profile).is_some();
     Response::json(
         200,
         &json!({
             "status": "ok",
             "version": crate::operations::build_version(),
-            "profile": state.config.profile.name,
+            "profile": profile.name,
             "provider_configured": configured,
         }),
     )
@@ -2279,7 +2305,11 @@ fn model_default_for_provider(slug: &str) -> &'static str {
 }
 
 fn model_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
-    let home = &state.config.profile;
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
+    let home = &profile;
     let route = configured_provider_route(home);
     let current_provider = route.as_ref().map(|route| route.provider.clone());
     let current_model = route.as_ref().map(|route| route.model.clone());
@@ -2360,7 +2390,11 @@ fn query_param(path: &str, key: &str) -> Option<String> {
 }
 
 fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Response {
-    let home = &state.config.profile;
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
+    let home = &profile;
     let path = request.path.as_str();
     let suffix = path
         .strip_prefix("/api/providers/custom-endpoints")
@@ -2928,7 +2962,11 @@ fn toolsets_route(state: &Arc<ServerState>, request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
-    let rows = crate::toolset_catalog::toolset_rows(&state.config.profile);
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
+    let rows = crate::toolset_catalog::toolset_rows(&profile);
     Response::json(200, &json!(rows))
 }
 
@@ -2936,10 +2974,14 @@ fn logs_route(state: &Arc<ServerState>, request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
     Response::json(
         200,
         &json!({
-            "file": state.config.profile.home.join("logs").to_string_lossy(),
+            "file": profile.home.join("logs").to_string_lossy(),
             "lines": [],
         }),
     )
@@ -2991,8 +3033,12 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
         external_process_command_and_path, external_process_remote_acp_configured,
         missing_command_message, registered_external_profiles,
     };
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    let home = &state.config.profile.home;
+    let home = &profile.home;
     let mut providers = vec![
         json!({
             "id": "hermex-router", "name": "Hermex Router", "flow": "coming_soon",
@@ -4048,12 +4094,117 @@ const IMPLEMENTED_DESKTOP_ROUTE_TEMPLATES: &[&str] = &[
     "/api/webhooks/{param}/enabled",
 ];
 
+/// Everything that may block on filesystem, SQLite, process or network IO. Runs on Tokio's
+/// blocking pool so a slow route never starves the 2-worker runtime serving `/api/health` and
+/// concurrent desktop bridge calls.
+fn dispatch_blocking(state: &Arc<ServerState>, request: &Request) -> Option<Response> {
+    if request.path == "/api/remote/ticket" {
+        return Some(remote_ticket_route(state, request));
+    }
+    if let Some(response) = new_api_routes(state, request) {
+        return Some(response);
+    }
+    if request.path == "/api/dashboard/themes" {
+        return Some(dashboard_themes_get(state, request));
+    }
+    if request.path == "/api/dashboard/theme" {
+        return Some(dashboard_theme_put(state, request));
+    }
+    if request.path == "/api/dashboard/font" {
+        return Some(dashboard_font_route(state, request));
+    }
+    if request.path == "/api/chat" {
+        return Some(method_not_allowed(&request.method, "POST"));
+    }
+    if request.path == "/api/events" {
+        return Some(if request.method == "HEAD" {
+            sse_response_headers()
+        } else {
+            method_not_allowed(&request.method, "GET, HEAD")
+        });
+    }
+    if request.path == "/api/fs/export-report" || request.path == "/api/fs/export-report/preflight" {
+        return Some(
+            crate::report_export::handle(request, &state.config.profile)
+                .unwrap_or_else(|| Response::error(404, "not found")),
+        );
+    }
+    if request.path.starts_with("/api/fs/") {
+        return Some(
+            crate::web_fs::handle(request, &state.config.profile)
+                .unwrap_or_else(|| Response::error(404, "not found")),
+        );
+    }
+    if request.path.starts_with("/api/git/") {
+        return Some(
+            crate::web_git::handle(request, &state.config.profile)
+                .unwrap_or_else(|| Response::error(404, "not found")),
+        );
+    }
+    if request.path == "/api/ui-preferences" {
+        return Some(crate::ui_preferences::handle(request, &state.config.profile));
+    }
+    if request.path.starts_with("/api/model/") {
+        return Some(model_api_route(state, request));
+    }
+    if request.path == "/api/providers/custom-endpoints"
+        || request.path.starts_with("/api/providers/custom-endpoints/")
+    {
+        return Some(custom_endpoints_route(state, request));
+    }
+    if request.path == "/api/cron/jobs" || request.path == "/api/cron/jobs/" {
+        return Some(cron_jobs_route(request));
+    }
+    if request.path.starts_with("/api/profiles/sessions") {
+        return Some(profiles_sessions_route(state, request));
+    }
+    if request.path == "/api/profiles" || request.path == "/api/profiles/" {
+        return Some(profiles_route(state, request));
+    }
+    if request.path == "/api/skills" || request.path == "/api/skills/" {
+        return Some(skills_route(state, request));
+    }
+    if request.path == "/api/tools/toolsets" {
+        return Some(toolsets_route(state, request));
+    }
+    if request.path == "/api/logs" {
+        return Some(logs_route(state, request));
+    }
+    if request.path == "/api/analytics/usage" {
+        return Some(analytics_route(request));
+    }
+    if request.path == "/api/config" || request.path.starts_with("/api/config/") {
+        return Some(config_api_route(state, request));
+    }
+    if request.path == "/api/env" || request.path == "/api/env/reveal" {
+        return Some(env_api_route(state, request));
+    }
+    if request.path == "/api/status" {
+        return Some(status_api_route(state, request));
+    }
+    if request.path == "/api/providers/validate" {
+        return Some(Response::json(
+            200,
+            &json!({
+                "ok": true,
+                "reachable": false,
+                "message": "Credential saved; live connectivity is validated at chat time in this build.",
+            }),
+        ));
+    }
+    if request.path == "/api/providers/oauth" {
+        return Some(oauth_catalog_route(state, request));
+    }
+    if let Some(rest) = request.path.strip_prefix("/api/providers/oauth/") {
+        return Some(oauth_cli_route(state, request, rest));
+    }
+    None
+}
+
 async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -> Response {
     let response = if request.path == "/api/health" {
         health_response(state, request)
-    } else if request.path == "/api/remote/ticket" {
-        remote_ticket_route(state, request)
-    } else if let Some(response) = new_api_routes(state, request) {
+    } else if let Some(response) = dispatch_blocking_offload(state, request).await {
         response
     } else if request.path == "/api/sessions" {
         list_sessions(state, request).await
@@ -4063,78 +4214,12 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         session_detail(state, request, session_id).await
     } else if request.path == "/api/search" {
         search_sessions(state, request).await
-    } else if request.path == "/api/dashboard/themes" {
-        dashboard_themes_get(state, request)
-    } else if request.path == "/api/dashboard/theme" {
-        dashboard_theme_put(state, request)
-    } else if request.path == "/api/dashboard/font" {
-        dashboard_font_route(state, request)
     } else if let Some(panel_id) = request.path.strip_prefix("/api/dashboard/") {
         dashboard_panel(state, request, panel_id).await
     } else if request.path == "/api/dashboard" {
         Response::error(404, "not found")
     } else if request.path == "/dashboard" {
         dashboard_page(state, request).await
-    } else if request.path == "/api/chat" {
-        method_not_allowed(&request.method, "POST")
-    } else if request.path == "/api/events" {
-        if request.method == "HEAD" {
-            sse_response_headers()
-        } else {
-            method_not_allowed(&request.method, "GET, HEAD")
-        }
-    } else if request.path == "/api/fs/export-report"
-        || request.path == "/api/fs/export-report/preflight"
-    {
-        crate::report_export::handle(request, &state.config.profile)
-            .unwrap_or_else(|| Response::error(404, "not found"))
-    } else if request.path.starts_with("/api/fs/") {
-        crate::web_fs::handle(request, &state.config.profile)
-            .unwrap_or_else(|| Response::error(404, "not found"))
-    } else if request.path.starts_with("/api/git/") {
-        crate::web_git::handle(request, &state.config.profile)
-            .unwrap_or_else(|| Response::error(404, "not found"))
-    } else if request.path == "/api/ui-preferences" {
-        crate::ui_preferences::handle(request, &state.config.profile)
-    } else if request.path.starts_with("/api/model/") {
-        model_api_route(state, request)
-    } else if request.path == "/api/providers/custom-endpoints"
-        || request.path.starts_with("/api/providers/custom-endpoints/")
-    {
-        custom_endpoints_route(state, request)
-    } else if request.path == "/api/cron/jobs" || request.path == "/api/cron/jobs/" {
-        cron_jobs_route(request)
-    } else if request.path.starts_with("/api/profiles/sessions") {
-        profiles_sessions_route(state, request)
-    } else if request.path == "/api/profiles" || request.path == "/api/profiles/" {
-        profiles_route(state, request)
-    } else if request.path == "/api/skills" || request.path == "/api/skills/" {
-        skills_route(state, request)
-    } else if request.path == "/api/tools/toolsets" {
-        toolsets_route(state, request)
-    } else if request.path == "/api/logs" {
-        logs_route(state, request)
-    } else if request.path == "/api/analytics/usage" {
-        analytics_route(request)
-    } else if request.path == "/api/config" || request.path.starts_with("/api/config/") {
-        config_api_route(state, request)
-    } else if request.path == "/api/env" || request.path == "/api/env/reveal" {
-        env_api_route(state, request)
-    } else if request.path == "/api/status" {
-        status_api_route(state, request)
-    } else if request.path == "/api/providers/validate" {
-        Response::json(
-            200,
-            &json!({
-                "ok": true,
-                "reachable": false,
-                "message": "Credential saved; live connectivity is validated at chat time in this build.",
-            }),
-        )
-    } else if request.path == "/api/providers/oauth" {
-        oauth_catalog_route(state, request)
-    } else if let Some(rest) = request.path.strip_prefix("/api/providers/oauth/") {
-        oauth_cli_route(state, request, rest)
     } else if matches!(
         request.path.as_str(),
         "/api/media" | "/api/media/proxy" | "/api/chat/image-upload" | "/api/chat/media-upload"
@@ -4152,6 +4237,49 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         static_asset(state, request).await
     };
     attach_cookie(state, request, auth, response)
+}
+
+/// Route families served by async handlers above; avoid cloning large upload bodies before they
+/// reach those handlers.
+fn async_route_path(request: &Request) -> bool {
+    matches!(
+        request.path.as_str(),
+        "/api/health"
+            | "/api/media"
+            | "/api/media/proxy"
+            | "/api/chat/image-upload"
+            | "/api/chat/media-upload"
+            | "/api/files"
+            | "/api/chat/file-upload"
+            | "/api/sessions"
+            | "/api/sessions/search"
+            | "/api/search"
+            | "/dashboard"
+    )
+}
+
+async fn dispatch_blocking_offload(state: &Arc<ServerState>, request: &Request) -> Option<Response> {
+    if async_route_path(request) || is_dashboard_panel(request) {
+        return None;
+    }
+    let owned_request = request.clone();
+    let owned_state = Arc::clone(state);
+    match tokio::task::spawn_blocking(move || dispatch_blocking(&owned_state, &owned_request)).await
+    {
+        Ok(response) => response,
+        Err(error) => Some(Response::error(
+            500,
+            &format!("web worker failed: {error}"),
+        )),
+    }
+}
+
+fn is_dashboard_panel(request: &Request) -> bool {
+    request.path.starts_with("/api/dashboard/")
+        && !matches!(
+            request.path.as_str(),
+            "/api/dashboard/themes" | "/api/dashboard/theme" | "/api/dashboard/font"
+        )
 }
 
 fn attach_cookie(
@@ -4296,15 +4424,9 @@ async fn list_sessions(state: &Arc<ServerState>, request: &Request) -> Response 
         },
         None => 0,
     };
-    let home = match request
-        .query_param("profile")
-        .filter(|value| !value.trim().is_empty())
-    {
-        Some(name) => match state.config.profile.for_name(name.trim()) {
-            Ok(profile) => profile,
-            Err(_) => return Response::error(404, "profile not found"),
-        },
-        None => state.config.profile.clone(),
+    let home = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
     };
     let source = request
         .query_param("source")
@@ -4323,7 +4445,6 @@ async fn list_sessions(state: &Arc<ServerState>, request: &Request) -> Response 
     let sources = csv("sources");
     let exclude_sources = csv("exclude_sources");
     let meta = crate::web_sessions::load_meta(&home);
-    let home_for_rows = home.clone();
     let result = run_blocking(move || {
         if !home.state_path().try_exists()? {
             return Ok(Vec::new());
@@ -4364,7 +4485,7 @@ async fn list_sessions(state: &Arc<ServerState>, request: &Request) -> Response 
                     continue;
                 }
                 let mut row = session_info_json(&session);
-                crate::web_sessions::apply_session_meta(&home_for_rows, &mut row);
+                crate::web_sessions::apply_session_meta_with_meta(&meta, &mut row);
                 let primary = if order == "recent" {
                     session.last_active_at
                 } else {
@@ -4399,6 +4520,10 @@ async fn session_detail(state: &Arc<ServerState>, request: &Request, session_id:
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
     let (session_id, transcript) = match session_id.strip_suffix("/messages") {
         Some(id) => (id, true),
         None => (session_id, false),
@@ -4427,8 +4552,8 @@ async fn session_detail(state: &Arc<ServerState>, request: &Request, session_id:
         Ok(value) => value,
         Err(response) => return response,
     };
-    let home = state.config.profile.clone();
-    let meta_home = state.config.profile.clone();
+    let home = profile;
+    let meta = crate::web_sessions::load_meta(&home);
     let session_id = session_id.to_owned();
     let result = run_blocking(move || {
         let store = SessionStore::open(&home)?;
@@ -4467,7 +4592,7 @@ async fn session_detail(state: &Arc<ServerState>, request: &Request, session_id:
             }
             let page = &messages[start..end];
             let mut body = session_info_json(&session);
-            crate::web_sessions::apply_session_meta(&meta_home, &mut body);
+            crate::web_sessions::apply_session_meta_with_meta(&meta, &mut body);
             if let Some(object) = body.as_object_mut() {
                 object.extend([
                     ("session".into(), json!(session)),
@@ -4488,6 +4613,10 @@ async fn search_sessions(state: &Arc<ServerState>, request: &Request) -> Respons
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
     let Some(query) = request.query_param("q") else {
         return Response::error(400, "missing q");
     };
@@ -4498,7 +4627,7 @@ async fn search_sessions(state: &Arc<ServerState>, request: &Request) -> Respons
     let session = request.query_param("session").map(str::to_owned);
     let query = query.to_owned();
     let search_query = query.clone();
-    let home = state.config.profile.clone();
+    let home = profile;
     let result = run_blocking(move || {
         // The oracle's web search treats a never-initialized or zero-byte profile
         // database as an empty corpus (upstream 503 -> `{"results": []}`), not an

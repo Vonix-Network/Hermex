@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 /// Environment override pointing at an unpacked bundled skills directory.
 pub const BUNDLED_SKILLS_ENV: &str = "HERMEX_BUNDLED_SKILLS";
@@ -95,6 +96,21 @@ pub fn seed_profile_skills_from(bundled_dir: &Path, home: &ProfileHome) -> SyncR
 /// `<home>/skills` directory. Best-effort; `None` when no bundled tree is available.
 pub fn seed_profile_skills(home: &ProfileHome) -> Option<SyncResult> {
     let bundled = bundled_skills_dir()?;
+    // `profile.ensure()` runs before every SessionStore open; syncing hashes every bundled file
+    // (and reads the manifest) each time. Seed once per process per profile skills tree; explicit
+    // `seed_profile_skills_from` callers still re-sync, and long-lived processes that upgrade
+    // bundled skills refresh on restart.
+    static SEEDED: OnceLock<Mutex<BTreeSet<PathBuf>>> = OnceLock::new();
+    let skills_dir = home.skills_dir();
+    if let Ok(mut seeded) = SEEDED
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+    {
+        if seeded.contains(&skills_dir) {
+            return None;
+        }
+        seeded.insert(skills_dir.clone());
+    }
     Some(seed_profile_skills_from(&bundled, home))
 }
 

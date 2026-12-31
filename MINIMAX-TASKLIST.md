@@ -209,3 +209,125 @@ Exact next step: prove cause (remote conn-2 slowness + main-thread blocking) bef
 `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`, `dist/`, `dragon-manual/`,
 `g00000000000*.jsonl` (copied session snapshot lines), `parity/rust-anything/*.meta`,
 `scripts/harness/__pycache__/`.
+
+## Bug A / gateway root cause locked (Dec 31, 2026 — DESKTOP-LC1H94G)
+
+Investigation stop point; implementing the first P0 fix end to end now.
+
+- **Bridge local path never carries the ambient profile.** `desktop/bridge/desktop-bridge.js::apiStub`
+  forwards the local `hermes:api` request unchanged. Upstream Electron applies
+  `pathForRegistryBackendRequest` / `pathWithProfileScope` (append `?profile=` unless explicit
+  `profile` query or a `/api/profiles/{name}` path). Hermex backend therefore resolves bare
+  `/api/sessions*` reads against the launch profile, not the renderer's selected profile.
+- **Tauri ignores `request.profile`.** `desktop/tauri/src/lib.rs` `hermes:api` sends `target` straight
+  to `DesktopApi::request`; `hermes:connection` hardcodes `"profile": "default"` and omits
+  `sharedPrimary`. Upstream `primaryRouteDescriptor` sets `profile` + `sharedPrimary: true` for the
+  one-host multiplexing local backend. Missing `sharedPrimary` makes the renderer fall off the
+  shared-primary fast path and dial/activate secondary routes (`conn:local::murphy` in the fresh boot
+  log) against the single local gateway process.
+- **Backend profile reads are inconsistent.** `web_profiles::sessions_routes` honors
+  `recents_profile`/`profile`, but `web_server.rs::session_detail` and `::search_sessions` ignore
+  `?profile=` (both use `state.config.profile`); `list_sessions` uses `for_name` without existence
+  validation. Renderer `listSessions`, `getSession`, `getSessionMessages`, `searchSessions` send the
+  ambient profile query.
+- **Meta N+1.** `web_profiles.rs::session_row` calls `web_sessions::apply_session_meta`, which
+  reloads `sessions-meta.json` for every row even though `sessions_routes` and `projects_tree`
+  already loaded it per profile.
+- **Fix scope (first P0):** add profile-scoping helpers in bridge + Tauri (`path_with_profile_scope`,
+  collection-route exemptions, explicit-profile precedence), honor requested profile and
+  `sharedPrimary` in Tauri local descriptors, make `session_detail`/`search_sessions`/`list_sessions`
+  resolve `?profile=`, pass loaded session meta into `session_row`, add bridge/Tauri/Rust regression
+  tests, verify isolated multi-profile (`default` + `murphy`), changelog. Remote SSH path scoping
+  stays tunnel-profile based for now (Hermex tunnel key already includes profile); full remote parity
+  remains in the later P0 pass.
+
+## Renderer saturation — design checkpoint and implementation start (Dec 31, 2026 — DESKTOP-LC1H94G)
+
+Root causes proven from code/latency evidence:
+- Tokio web/gateway runtimes use `worker_threads(2)` (`desktop/tauri/src/lib.rs`) and
+  `web_server::dispatch` calls blocking sync route handlers directly on the runtime
+  (`new_api_routes`, git/fs/model/config/env/status/skills/toolsets/logs/oauth/cron/profiles).
+  One slow sync handler stalls `/api/health`, heartbeat IPC and every other route.
+- `web_git::run_program` / `run_program_with_env` pipe stdout/stderr but only drain after
+  `try_wait` succeeds; git output over pipe buffer blocks the child until the 30s timeout.
+  `/api/git/status` also runs status + numstat + default-branch probes + up to 500 untracked reads
+  every poll with no cache.
+- `/api/profiles`, sidebar/list/projects open every profile `SessionStore` each poll; each open
+  runs `home.ensure()` (bundled-skills `dir_hash` of every file + Windows `icacls`), full
+  `PRAGMA integrity_check` + foreign_key_check + FTS row counts. `projects_tree` also does N+1
+  `store.usage()`.
+- `/api/cron/jobs` parses the 32MB ledger with a clone per row, loads timezone config even with no
+  running rows, scans records linearly per job, and on Windows treats the current process's own
+  running record as orphaned (start time unavailable) and rewrites the ledger.
+- Tauri `hermes_bridge` runs file/log/settings/clipboard/terminal/git-root work inline on the
+  async runtime; `hermes:app:version` spawns `hermex --version` every call.
+- Watchdog is diagnostics-only (`auto-reload disabled`); needs bounded, state-safe reload.
+
+Implemented design (smallest effective end-to-end pass):
+1. `web_server::dispatch`: `Request: Clone`; move all sync route branches into
+   `dispatch_sync` executed via `tokio::task::spawn_blocking`; keep async routes in `dispatch`.
+2. `web_git`: drain stdout/stderr concurrently via reader threads with deadline in both program
+   runners; add 3s status cache (max 32) with invalidation on git mutation routes.
+3. `web_profiles`: 5s fingerprint+singleflight cache for profiles list, sidebar, sessions list and
+   projects tree (no caching when errors present); projects tree uses `usage_totals_all()`.
+4. `web_cron` + `cron::store`: O(1) latest-record map, take executions array out of JSON root
+   instead of per-row clone, lazy timezone only for orphan reconciliation, treat own live process
+   runs as live via `cancel::is_live`.
+5. `bundled_skills`: seed once per process per profile skills path (explicit `seed_profile_skills_from`
+   remains uncached for tests).
+6. `persistence`: structural schema checks stay on every open; cache successful expensive
+   integrity/row-count validation keyed by DB+WAL metadata + schema/user version (60s TTL).
+7. Tauri: offload blocking channels via `blocking_bridge`; cache `current_version_skew` 15s;
+   watchdog: grace before first heartbeat, reload only on positive visible stall, heartbeat resets
+   stalls, max 2 reloads with backoff, never while hidden/busy.
+8. Regression tests + CHANGELOG; target `v1.1.2-p4-rs`; Node/Tauri builds remain CI-verified.
+
+## Windows block fix — priority interrupt (Dec 31, 2026 — DESKTOP-LC1H94G)
+
+Priority interrupt from owner: Windows Application Control blocks compiled test binaries under
+`target\debug\deps` with `os error 4551` (observed for `web_api_routes`, `persistence_schema`), and
+Tauri crate build was blocked earlier by Application Control on a dependency build script (reported
+`camino`, os error 4551). Current saturation work checkpoint:
+- Source fixes landed in `web_server.rs`, `web_git.rs`, `web_profiles.rs`, `persistence.rs`,
+  `cron/store.rs`, `web_cron.rs`, `bundled_skills.rs`, `operations.rs`, `desktop/tauri/src/lib.rs`,
+  `desktop/tauri/src/health.rs`; `src/web_profiles.rs` singleflight cache call sites fixed and
+  `cargo check --lib` passes; `cargo test --lib` 189 passed; `persistence` 28 + `persistence_hardening`
+  11 passed; `web_server` 19 passed; `web_api_routes` and `persistence_schema` binaries blocked by
+  App Control (os error 4551). Cron tests (`cron_scheduler`, `cron_delivery`, `cronjob_manage`) were
+  launched just before interrupt.
+- Next: diagnose Windows blocks (CodeIntegrity/Defender events, Smart App Control state, Defender
+  status/exclusions), produce elevated scoped fix script (Defender exclusions for
+  `Hermex-OMP\target`, `Hermex-OMP\desktop\tauri\target`, `.omp`; Unblock-File on Hermex/OMP
+  binaries/scripts in those paths), re-check, verify `cargo check` and Tauri crate check, write
+  `WINDOWS-BLOCK-FIX.md` + changelog entry, then resume renderer saturation verification/CHANGELOG
+  and pending SIWC/UI/Claude/verification items.
+
+### Windows block fix result (Dec 31, 2026)
+
+- Elevated `scripts/fix-windows-blocks.ps1` ran (owner UAC approved): transcript
+  `windows-block-fix.log`; exclusions added for `Hermex-OMP\target`,
+  `Hermex-OMP\desktop\tauri\target`, `C:\Users\Pargon\.omp`; `Unblock-File` ran on blocked
+  Hermex/OMP binaries. SAC/Defender left enabled.
+- Proof file: `WINDOWS-BLOCK-FIX.md`; changelog entry added.
+- Verified after fix: root `cargo check` PASS; `persistence_schema` 9/9 PASS;
+  `web_api_routes` 8/8 PASS; previously blocked test binaries execute directly.
+- Tauri crate `cargo check` still blocked by Smart App Control on unsigned
+  `desktop\tauri\target\debug\deps\phf_macros-53bd4f27ab6fbab4.dll` (and
+  `tauri-utils` build script) — SAC has no path exclusion; needs SAC reputation/signing or
+  owner SAC decision. Root crate checks are unblocked.
+
+### Integrator steer — worker ownership (Dec 31, 2026)
+
+- Far-left main terminal integrator directive: 3 MiniMax M3.1 Flash workers own separate
+  scopes/worktrees/branches off `7de7b7c`:
+  - `worker/siwc-oauth` (`Hermex-wt-siwc`) = Sign in with ChatGPT OAuth.
+  - `worker/ui-first-providers` (`Hermex-wt-ui`) = UI-first providers / no terminal references.
+  - `worker/animated-update` (`Hermex-wt-update`) = animated update screen.
+- Main tree (`Hermex-OMP`, branch `main`) MUST NOT duplicate SIWC/UI/animated-update work.
+  Main lane owns: renderer saturation/P0, integration, merging worker branches when committed,
+  changelog, target `v1.1.2-p4-rs`, never delete working features.
+- No SIWC source edits were made in main tree before this steer; provider/runtime inspection was
+  read-only reference only. Merge reconciliation later.
+- Main lane current verified state: renderer saturation source + Windows block fix + proof docs
+  (`WINDOWS-BLOCK-FIX.md`, `scripts/fix-windows-blocks.ps1`) complete; tests listed in CHANGELOG
+  pass; Tauri crate check still blocked on SAC `phf_macros-*.dll`; root `cargo check` PASS.

@@ -158,12 +158,21 @@ pub fn logs_reveal() -> Value {
 
 pub fn updates_status() -> Value {
     let mut value = crate::shell::updates_check();
+    let skew = hermes_agent_rs::operations::current_version_skew();
+    let skew_guidance = skew.guidance();
     let fetched_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
     if let Some(obj) = value.as_object_mut() {
         obj.insert("fetchedAt".into(), json!(fetched_at));
+        obj.insert("runningVersion".into(), json!(skew.running));
+        obj.insert("installedVersion".into(), json!(skew.on_disk));
+        obj.insert("bundleSwapPending".into(), json!(skew.swap_pending));
+        obj.insert("bundleOutOfSync".into(), json!(skew.out_of_sync));
+        if let Some(guidance) = skew_guidance {
+            obj.insert("skewMessage".into(), json!(guidance));
+        }
         obj.insert("mechanism".into(), json!("external"));
         obj.insert("branch".into(), json!("stable"));
         obj.insert("channel".into(), json!("stable"));

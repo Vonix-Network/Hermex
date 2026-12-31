@@ -15,6 +15,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const HEARTBEAT_TICK: Duration = Duration::from_secs(2);
 const BOOT_GRACE: Duration = Duration::from_secs(45);
 const STATUS_LOG_EVERY: Duration = Duration::from_secs(300);
+const MAX_STALL_RELOADS: u32 = 2;
+const RELOAD_BACKOFF: Duration = Duration::from_secs(60);
+
+#[derive(Debug, PartialEq, Eq)]
+struct WatchdogDecision {
+    message: String,
+    reload: bool,
+}
 
 #[derive(Debug)]
 struct HealthState {
@@ -26,8 +34,10 @@ struct HealthState {
     reloads: u32,
     stalls: u32,
     last_status_log: Option<Instant>,
+    last_reload: Option<Instant>,
     boot_timeout_logged: bool,
     stall_logged: bool,
+    budget_logged: bool,
 }
 
 impl HealthState {
@@ -42,8 +52,10 @@ impl HealthState {
             reloads: 0,
             stalls: 0,
             last_status_log: Some(now),
+            last_reload: None,
             boot_timeout_logged: false,
             stall_logged: false,
+            budget_logged: false,
         }
     }
 
@@ -137,6 +149,7 @@ pub fn heartbeat(payload: &Value) -> Value {
     state.last_heartbeat = Some(now);
     state.heartbeat_seq = state.heartbeat_seq.saturating_add(1);
     state.stall_logged = false;
+    state.budget_logged = false;
     if let Some(phase) = payload.get("phase").and_then(Value::as_str) {
         state.heartbeat_phase = phase.chars().take(64).collect();
     }
@@ -162,11 +175,11 @@ pub fn status() -> Value {
     })
 }
 
-fn evaluate(now: Instant, state: &mut HealthState, timeout: Duration) -> Option<String> {
-    // Hermex fix: never auto-reload the page when a heartbeat is late. A slow remote API or a
-    // busy renderer used to stall the heartbeat past 20s and the watchdog reloaded the whole page in a
-    // loop. Stall episodes are logged once for diagnostics; the renderer keeps running and recovers
-    // as soon as its event loop is free again.
+fn evaluate(now: Instant, state: &mut HealthState, timeout: Duration) -> Option<WatchdogDecision> {
+    // State-safe recovery: reload only after a positive stall (boot grace passed and a heartbeat
+    // had been seen), never while the renderer reports hidden/background, never twice inside the
+    // backoff window, and at most MAX_STALL_RELOADS per app session. A late heartbeat resets the
+    // stall latch so the next genuine freeze can be handled. Boot timeouts stay diagnostics-only.
     if state.first_heartbeat.is_none() {
         let since_start = now.saturating_duration_since(state.started);
         if since_start < BOOT_GRACE || state.boot_timeout_logged {
@@ -174,27 +187,87 @@ fn evaluate(now: Instant, state: &mut HealthState, timeout: Duration) -> Option<
         }
         state.boot_timeout_logged = true;
         state.stalls = state.stalls.saturating_add(1);
-        return Some(format!(
-            "renderer boot timeout: no heartbeat {}ms after start; diagnostics only (auto-reload disabled)",
-            since_start.as_millis()
-        ));
+        return Some(WatchdogDecision {
+            message: format!(
+                "renderer boot timeout: no heartbeat {}ms after start; diagnostics only (reload skipped during boot)",
+                since_start.as_millis()
+            ),
+            reload: false,
+        });
     }
     let age = now.saturating_duration_since(state.last_heartbeat.unwrap_or(now));
     if age < timeout {
         state.stall_logged = false;
         return None;
     }
-    if state.stall_logged {
-        return None;
+    let newly_stalled = !state.stall_logged;
+    if newly_stalled {
+        state.stall_logged = true;
+        state.stalls = state.stalls.saturating_add(1);
     }
-    state.stall_logged = true;
-    state.stalls = state.stalls.saturating_add(1);
-    Some(format!(
-        "renderer heartbeat stalled {}ms (seq={}, phase={:?}); diagnostics only (auto-reload disabled)",
-        age.as_millis(),
-        state.heartbeat_seq,
-        state.heartbeat_phase
-    ))
+    let hidden = state.heartbeat_phase == "hidden";
+    let budget_left = state.reloads < MAX_STALL_RELOADS;
+    let backoff_clear = state
+        .last_reload
+        .is_none_or(|at| now.saturating_duration_since(at) >= RELOAD_BACKOFF);
+    if hidden {
+        if !newly_stalled {
+            return None;
+        }
+        return Some(WatchdogDecision {
+            message: format!(
+                "renderer heartbeat stalled {}ms (seq={}, phase={:?}); renderer hidden; reload skipped",
+                age.as_millis(),
+                state.heartbeat_seq,
+                state.heartbeat_phase
+            ),
+            reload: false,
+        });
+    }
+    if budget_left && backoff_clear {
+        state.reloads = state.reloads.saturating_add(1);
+        state.last_reload = Some(now);
+        return Some(WatchdogDecision {
+            message: format!(
+                "renderer heartbeat stalled {}ms (seq={}, phase={:?}); reloading webview ({}/{})",
+                age.as_millis(),
+                state.heartbeat_seq,
+                state.heartbeat_phase,
+                state.reloads,
+                MAX_STALL_RELOADS
+            ),
+            reload: true,
+        });
+    }
+    if !budget_left && backoff_clear {
+        if state.budget_logged {
+            return None;
+        }
+        state.budget_logged = true;
+        return Some(WatchdogDecision {
+            message: format!(
+                "renderer heartbeat stalled {}ms (seq={}, phase={:?}); reload budget exhausted ({}/{}); diagnostics only",
+                age.as_millis(),
+                state.heartbeat_seq,
+                state.heartbeat_phase,
+                state.reloads,
+                MAX_STALL_RELOADS
+            ),
+            reload: false,
+        });
+    }
+    if newly_stalled {
+        return Some(WatchdogDecision {
+            message: format!(
+                "renderer heartbeat stalled {}ms (seq={}, phase={:?}); reload backoff active; diagnostics only",
+                age.as_millis(),
+                state.heartbeat_seq,
+                state.heartbeat_phase
+            ),
+            reload: false,
+        });
+    }
+    None
 }
 
 pub fn start_watchdog(app: tauri::AppHandle) {
@@ -227,9 +300,18 @@ pub fn start_watchdog(app: tauri::AppHandle) {
         if let Some(line) = status_line {
             append_log("watchdog-status", &line);
         }
-        if let Some(message) = action {
-            append_log("watchdog", &message);
-            let _ = &app;
+        if let Some(decision) = action {
+            append_log("watchdog", &decision.message);
+            if decision.reload {
+                if let Some(window) = {
+                    use tauri::Manager as _;
+                    app.get_webview_window("main")
+                } {
+                    if let Err(error) = window.reload() {
+                        append_log("watchdog", &format!("webview reload failed: {error}"));
+                    }
+                }
+            }
             let state = health().lock().unwrap_or_else(|poison| poison.into_inner());
             write_heartbeat_file(&state, false, now, timeout);
         } else {
@@ -250,16 +332,62 @@ mod tests {
         let start = state.started;
         assert!(evaluate(start + Duration::from_secs(10), &mut state, timeout).is_none());
         let boot = evaluate(start + BOOT_GRACE, &mut state, timeout).expect("boot timeout");
-        assert!(boot.contains("boot timeout"), "{boot}");
-        assert!(boot.contains("auto-reload disabled"), "{boot}");
+        assert!(boot.message.contains("boot timeout"), "{}", boot.message);
+        assert!(!boot.reload, "boot timeout must not reload");
         state.first_heartbeat = Some(start);
         state.last_heartbeat = Some(start);
+        state.heartbeat_phase = "visible".to_owned();
         assert!(evaluate(start + Duration::from_secs(5), &mut state, timeout).is_none());
         let stall = evaluate(start + Duration::from_secs(30), &mut state, timeout).expect("stall");
-        assert!(stall.contains("stalled"), "{stall}");
-        assert!(stall.contains("auto-reload disabled"), "{stall}");
-        // A second evaluation while still stalled does not log again.
+        assert!(stall.message.contains("stalled"), "{}", stall.message);
+        assert!(stall.reload, "positive visible stall reloads");
+        assert_eq!(state.reloads, 1);
+        // A second evaluation inside the backoff window neither logs nor reloads again.
         assert!(evaluate(start + Duration::from_secs(32), &mut state, timeout).is_none());
+        assert!(evaluate(start + Duration::from_secs(60), &mut state, timeout).is_none());
+        // Backoff expiry allows a second bounded reload even if no heartbeat arrived.
+        let second = evaluate(
+            start + Duration::from_secs(30) + RELOAD_BACKOFF,
+            &mut state,
+            timeout,
+        )
+        .expect("second stall");
+        assert!(second.reload, "second reload inside budget");
+        assert_eq!(state.reloads, 2);
+        assert!(evaluate(start + Duration::from_secs(92), &mut state, timeout).is_none());
+        let exhausted = evaluate(
+            start + Duration::from_secs(30) + RELOAD_BACKOFF * 2,
+            &mut state,
+            timeout,
+        )
+        .expect("exhausted stall");
+        assert!(!exhausted.reload, "reload budget caps recovery");
+        assert!(
+            exhausted.message.contains("budget exhausted"),
+            "{}",
+            exhausted.message
+        );
+        // A heartbeat resets both latches; another stall still cannot exceed the budget.
+        state.last_heartbeat = Some(start + Duration::from_secs(200));
+        assert!(evaluate(start + Duration::from_secs(201), &mut state, timeout).is_none());
+        let later = evaluate(start + Duration::from_secs(230), &mut state, timeout)
+            .expect("later stall");
+        assert!(!later.reload);
+        assert!(later.message.contains("budget exhausted"), "{}", later.message);
+    }
+
+    #[test]
+    fn hidden_renderer_never_reloads_on_stall() {
+        let timeout = Duration::from_secs(20);
+        let mut state = HealthState::new();
+        let start = state.started;
+        state.first_heartbeat = Some(start);
+        state.last_heartbeat = Some(start);
+        state.heartbeat_phase = "hidden".to_owned();
+        let stall = evaluate(start + Duration::from_secs(30), &mut state, timeout).expect("stall");
+        assert!(!stall.reload, "hidden tab must not be reloaded");
+        assert!(stall.message.contains("hidden"), "{}", stall.message);
+        assert_eq!(state.reloads, 0);
     }
 
     #[test]

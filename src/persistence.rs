@@ -5036,7 +5036,78 @@ fn validate_tool_schema(connection: &Connection) -> Result<(), AppError> {
 }
 
 fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
-    validate_usage_schema_shape(connection, SCHEMA_VERSION, true, true)
+    validate_usage_schema_shape_impl(connection, SCHEMA_VERSION, true, true, true)
+}
+
+const VALIDATION_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const VALIDATION_CACHE_MAX: usize = 64;
+
+#[derive(Clone, PartialEq, Eq)]
+struct ValidationStamp {
+    main: Option<(u64, Option<std::time::SystemTime>)>,
+    wal: Option<(u64, Option<std::time::SystemTime>)>,
+    user_version: i64,
+    schema_version: i64,
+}
+
+fn file_validation_stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()))
+}
+
+fn connection_validation_key(connection: &Connection) -> Option<(PathBuf, ValidationStamp)> {
+    let raw = connection.path()?;
+    if raw.is_empty() || raw == ":memory:" {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    let mut wal_path = path.as_os_str().to_os_string();
+    wal_path.push("-wal");
+    let user_version = sqlite_user_version(connection).ok()?;
+    let schema_version: i64 = connection
+        .query_row("PRAGMA schema_version", [], |row| row.get(0))
+        .ok()?;
+    Some((
+        path.clone(),
+        ValidationStamp {
+            main: file_validation_stamp(&path),
+            wal: file_validation_stamp(Path::new(&wal_path)),
+            user_version,
+            schema_version,
+        },
+    ))
+}
+
+static VALIDATION_CACHE: std::sync::Mutex<Vec<(PathBuf, ValidationStamp, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn validation_cache_fresh(connection: &Connection) -> bool {
+    let Some((path, stamp)) = connection_validation_key(connection) else {
+        return false;
+    };
+    let now = std::time::Instant::now();
+    let Ok(mut cache) = VALIDATION_CACHE.lock() else {
+        return false;
+    };
+    cache.retain(|(_, _, at)| now.saturating_duration_since(*at) < VALIDATION_CACHE_TTL);
+    cache
+        .iter()
+        .any(|(entry_path, entry_stamp, _)| *entry_path == path && *entry_stamp == stamp)
+}
+
+fn remember_validated(connection: &Connection) {
+    let Some((path, stamp)) = connection_validation_key(connection) else {
+        return;
+    };
+    let Ok(mut cache) = VALIDATION_CACHE.lock() else {
+        return;
+    };
+    cache.retain(|(entry_path, _, _)| *entry_path != path);
+    cache.push((path, stamp, std::time::Instant::now()));
+    if cache.len() > VALIDATION_CACHE_MAX {
+        let excess = cache.len() - VALIDATION_CACHE_MAX;
+        cache.drain(0..excess);
+    }
 }
 
 /// v5 validation before the archive migration: identical to current except the sessions table
@@ -5055,6 +5126,22 @@ fn validate_usage_schema_shape(
     expected_stamp: i64,
     has_archived: bool,
     has_journal: bool,
+) -> Result<(), AppError> {
+    validate_usage_schema_shape_impl(
+        connection,
+        expected_stamp,
+        has_archived,
+        has_journal,
+        false,
+    )
+}
+
+fn validate_usage_schema_shape_impl(
+    connection: &Connection,
+    expected_stamp: i64,
+    has_archived: bool,
+    has_journal: bool,
+    allow_validation_cache: bool,
 ) -> Result<(), AppError> {
     let tables = user_tables(connection)?;
     if !tables.iter().any(|table| table == SEARCH_INDEX_NAME) {
@@ -5105,10 +5192,17 @@ fn validate_usage_schema_shape(
     validate_usage_table(connection)?;
     validate_session_journal(connection, has_journal)?;
     validate_schema_stamp(connection, expected_stamp)?;
+    if allow_validation_cache && validation_cache_fresh(connection) {
+        return validate_search_index_shape(connection);
+    }
     // Integrity first: a foreign-key or page corruption refusal must win over the derived
     // index's row-count check, which a raw insert by a repair tool would also trip.
     validate_integrity(connection)?;
-    validate_search_index(connection)
+    validate_search_index(connection)?;
+    if allow_validation_cache {
+        remember_validated(connection);
+    }
+    Ok(())
 }
 
 fn validate_core_schema(connection: &Connection) -> Result<(), AppError> {
@@ -5180,7 +5274,7 @@ fn validate_schema_stamp(connection: &Connection, expected: i64) -> Result<(), A
     Ok(())
 }
 
-fn validate_search_index(connection: &Connection) -> Result<(), AppError> {
+fn validate_search_index_shape(connection: &Connection) -> Result<(), AppError> {
     let sql: String = connection.query_row(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
         params![SEARCH_INDEX_NAME],
@@ -5197,6 +5291,11 @@ fn validate_search_index(connection: &Connection) -> Result<(), AppError> {
     if columns != ["content", "tool_name", "tool_calls"] {
         return Err(schema_refusal("search index columns are incompatible"));
     }
+    Ok(())
+}
+
+fn validate_search_index(connection: &Connection) -> Result<(), AppError> {
+    validate_search_index_shape(connection)?;
     let indexed: i64 =
         connection.query_row("SELECT COUNT(*) FROM message_fts", [], |row| row.get(0))?;
     let stored: i64 =

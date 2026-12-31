@@ -43,6 +43,16 @@ fn send(out: &mut impl Write, reply: &Value) {
 }
 
 fn main() {
+    if env::args()
+        .skip(1)
+        .any(|arg| arg == "--version" || arg == "-V")
+    {
+        println!(
+            "Hermex v{} (2026.9.24) · stable · upstream Hermes Agent 4f19896848cf",
+            setting("FIXTURE_HERMEX_VERSION", "0.0.0")
+        );
+        return;
+    }
     let name = setting("FIXTURE_PLUGIN_NAME", "plugin-echo");
     let version = setting("FIXTURE_PLUGIN_VERSION", "0.1.0");
     let protocol_raw = setting("FIXTURE_PROTOCOL", "1");

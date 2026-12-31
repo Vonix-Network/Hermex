@@ -269,8 +269,16 @@
       const info = Object.assign(unavailableVersionInfo(), local, {
         version: normalizeVersionToken(local.version || local.appVersion || local.clientVersion) || localVersion,
         appVersion: localVersion || local.appVersion || '',
-        clientVersion: normalizeVersionToken(local.clientVersion) || localVersion || local.clientVersion || ''
+        clientVersion: normalizeVersionToken(local.clientVersion) || localVersion || local.clientVersion || '',
+        ...(typeof local.runningVersion === 'string' ? { runningVersion: normalizeVersionToken(local.runningVersion) || local.runningVersion } : {}),
+        ...(typeof local.installedVersion === 'string' && local.installedVersion
+          ? { installedVersion: normalizeVersionToken(local.installedVersion) || local.installedVersion }
+          : {}),
+        bundleSwapPending: Boolean(local.bundleSwapPending),
+        bundleOutOfSync: Boolean(local.bundleOutOfSync),
+        ...(typeof local.versionSkewMessage === 'string' && local.versionSkewMessage ? { versionSkewMessage: local.versionSkewMessage } : {})
       });
+      if (!info.runningVersion) info.runningVersion = localVersion;
       const scopeConnectionId = scope && typeof scope === 'object' && typeof scope.connectionId === 'string'
         ? scope.connectionId.trim()
         : '';
@@ -347,11 +355,29 @@
       getDefault: async () => null,
       setDefault: async () => ({ ok: true }),
       onDefaultChanged: () => () => undefined,
-      get: async () => ({ name: 'default', display_name: 'Hermex' }),
-      remember: async () => ({ profile: null }),
+      get: async () => {
+        try {
+          const result = await call('hermes:profile:get');
+          if (result && typeof result === 'object' && 'profile' in result) return result;
+        } catch {}
+        return { profile: null };
+      },
+      remember: async name => {
+        try {
+          const result = await call('hermes:profile:remember', name);
+          if (result && typeof result === 'object' && 'profile' in result) return result;
+        } catch {}
+        return { profile: typeof name === 'string' && name.trim() ? name.trim() : null };
+      },
       importConnections: async () => ({ ok: true }),
       rememberConnection: async () => ({ ok: true }),
-      set: async () => ({ ok: true })
+      set: async name => {
+        try {
+          const result = await call('hermes:profile:set', name);
+          if (result && typeof result === 'object' && 'profile' in result) return result;
+        } catch {}
+        return { profile: typeof name === 'string' && name.trim() ? name.trim() : null };
+      }
     },
     themes: { fetchMarketplace: async id => ({ displayName: id, extensionId: id, themes: [] }), searchMarketplace: async () => [] },
     updateHold: { quit: async () => ({ ok: false }), recheck: async () => ({ ok: false }), startAnyway: async () => ({ ok: false }) },
@@ -477,8 +503,44 @@
     if (path === '/api/providers/oauth') return { providers: [] };
     return undefined;
   };
+  const PROFILE_COLLECTION_ROUTES = {
+    active: ['GET', 'POST'],
+    import: ['POST'],
+    'projects/tree': ['GET'],
+    sessions: ['GET'],
+    'sessions/pull-requests': ['POST'],
+    'sessions/sidebar': ['GET']
+  };
+  const profileRouteSuffix = pathname => {
+    const trimmed = String(pathname || '').replace(/\/+$/, '');
+    return trimmed.startsWith('/api/profiles/') ? trimmed.slice('/api/profiles/'.length) : '';
+  };
+  const profileCollectionRoute = (pathname, method) => {
+    const suffix = profileRouteSuffix(pathname);
+    if (!suffix || !Object.prototype.hasOwnProperty.call(PROFILE_COLLECTION_ROUTES, suffix)) return null;
+    const allowed = PROFILE_COLLECTION_ROUTES[suffix];
+    if (method === undefined || method === null) return suffix;
+    return allowed.includes(String(method).toUpperCase()) ? suffix : null;
+  };
+  const pathWithProfileScope = (path, profile, method) => {
+    const scopedProfile = String(profile == null ? '' : profile).trim();
+    if (!scopedProfile) return path;
+    const rawPath = String(path || '');
+    if (!rawPath) return path;
+    let parsed;
+    try {
+      parsed = new URL(rawPath, 'http://hermes.local');
+    } catch {
+      return path;
+    }
+    if (parsed.searchParams.has('profile') || (profileRouteSuffix(parsed.pathname) && !profileCollectionRoute(parsed.pathname, method))) {
+      return path;
+    }
+    parsed.searchParams.set('profile', scopedProfile);
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  };
   const apiStub = async request => {
-    const path = (request && request.path) || '';
+    let path = (request && request.path) || '';
     // The embedded profile serves only This computer. Never answer a request scoped to a saved
     // remote connection with local data: the renderer would attach local profiles/sessions to
     // that remote's sidebar group (local agents under remote).
@@ -541,9 +603,11 @@
       if (fallback !== undefined) return fallback;
       throw new Error('That saved connection is not available in this Hermex Desktop build.');
     }
+    path = pathWithProfileScope(path, request && request.profile, request && request.method);
+    const localRequest = Object.assign({}, request, { path });
     const apiStarted = Date.now();
     const localTimeoutMs = Math.min(Math.max(Number(request.timeoutMs) || 60000, 1000), 120000);
-    const result = await withCallTimeout(call('hermes:api', request), localTimeoutMs + 1000, `Local API request timed out after ${localTimeoutMs}ms`);
+    const result = await withCallTimeout(call('hermes:api', localRequest), localTimeoutMs + 1000, `Local API request timed out after ${localTimeoutMs}ms`);
     const elapsed = Date.now() - apiStarted;
     if (elapsed >= 1000) {
       try {
@@ -1191,7 +1255,7 @@
     sanitizeWorkspaceCwd: cwd => call('hermes:shell:sanitize-workspace-cwd', { cwd }),
     setKeepAwake: async () => ({ ok: false }),
     setTranslucency: async () => ({ ok: false }),
-    relaunchApp: noopVoid,
+    relaunchApp: () => call('hermes:app:relaunch'),
     setDisableF12: noopVoid,
     setF12ShortcutActive: noopVoid,
     setArchiveUndoShortcutActive: noopVoid,
@@ -1205,8 +1269,10 @@
       takeRendererCrashes: safeArray
     },
     updates: {
+      status: () => call('hermes:updates:status'),
       apply: () => call('hermes:updates:apply'),
       check: () => call('hermes:updates:check'),
+      relaunch: () => call('hermes:app:relaunch'),
       onProgress: unsubscribe,
       onStatus: unsubscribe,
       setChannel: async () => { throw new Error('Update channels require a source checkout.'); },

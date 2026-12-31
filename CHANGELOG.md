@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+- **P0 Bug B fix (v1.1.2-p4-rs candidate): running-vs-on-disk version skew detection and
+  restart/repair guidance** (`src/operations.rs`, `src/cli/update.rs`, `desktop/tauri/src/lib.rs`,
+  `desktop/tauri/src/native.rs`, `desktop/tauri/src/shell.rs`, `desktop/bridge/desktop-bridge.js`):
+  added `operations::parse_version_output`, `on_disk_version`, `version_skew` and
+  `current_version_skew`, comparing the running `build_version()` against the executable's
+  `--version` output (guarded to Hermex executable names). A newer on-disk binary is reported as
+  `bundleSwapPending` ("Restart Hermex to load the update"); an older or otherwise mismatched
+  binary as `bundleOutOfSync` ("Reinstall or repair Hermex"). Shared `skew_guidance_lines` now
+  surfaces this in Windows `update --check`, `windows_self_update` early-current output, and
+  offline preflight JSON (`running_version`, `installed_version`, `bundleSwapPending`,
+  `bundleOutOfSync`, `skew_message`). Tauri `hermes:app:version` and `hermes:updates:check` return
+  the same fields (with `versionSkewMessage`/`skewMessage`), updater apply results attach skew
+  metadata, and `hermes:app:relaunch` plus bridge `relaunchApp` wire the renderer's restart
+  action. Regression coverage: `operations` unit tests, `cli::update` guidance tests, the
+  `cli_families2` Windows fixture test for newer/older on-disk `hermex.exe`, and bridge
+  `bundleSwapPending`/relaunch assertions. No release published; target tag remains
+  `v1.1.2-p4-rs`.
+
+- **P0 Bug A fix (v1.1.2-p4-rs candidate): profile-scoped session/sidebar routing over the
+  shared local gateway** (`desktop/bridge/desktop-bridge.js`, `desktop/tauri/src/lib.rs`,
+  `src/web_server.rs`, `src/web_sessions.rs`, `src/web_profiles.rs`): local desktop API calls now
+  append the ambient `?profile=` with the upstream `pathWithProfileScope` rules (an explicit
+  `profile` query or a profile-named `/api/profiles/<name>` route is never overwritten; collection
+  routes `active`, `import`, `projects/tree`, `sessions`, `sessions/pull-requests`,
+  `sessions/sidebar` stay scopeable), and the Tauri `hermes:api` handler applies the same scope
+  as a second guard. Tauri local connection descriptors now return the requested `profile` (not
+  hardcoded `default`) with `sharedPrimary: true` and `registryScoped: true`, so the renderer
+  routes every secondary local profile over the one primary socket instead of missing the
+  shared-primary route. Added `hermes:profile:get` / `:remember` / `:set` bridge channels backed
+  by the profile root's sticky `active_profile` marker (with `default` clearing it) and wired the
+  bridge `profile` methods to them. `/api/sessions`, `/api/sessions/{id}` and
+  `/api/sessions/search` now resolve `?profile=` through `web_common::profile_for` so an unknown
+  profile returns 404 instead of silently reading the launch profile; the same profile resolution
+  now applies to `/api/config`, `/api/env`, `/api/status`, `/api/model/*`,
+  `/api/providers/custom-endpoints*`, `/api/tools/toolsets*`, `/api/logs` and `/api/providers/oauth`.
+  Session list/detail/search and `web_profiles` sidebar/list/projects rows reuse one
+  `sessions-meta.json` read per profile instead of reloading it for every row. Shared
+  `web_common::path_with_profile_scope` carries the upstream collection-route rules and has unit
+  coverage in `src/web_common.rs`; `tests/web_api_routes.rs` covers multi-profile
+  list/detail/search/sidebar/config/status plus unknown-profile 404s; the Tauri bridge tests cover
+  path scoping, descriptor fields and profile IPC. Node/JS execution is unavailable on this host,
+  and the Tauri crate compile check was blocked by the local Application Control policy on a
+  dependency build script; those remain CI verification items. No release published; target tag
+  remains `v1.1.2-p4-rs`.
+
 - **Checkpoint for desktop handoff (docs only; no code change since `74ab01b`)**
   (`MINIMAX-TASKLIST.md`): records exact status + next step for each open item — (1) Sign in with
   ChatGPT OAuth mapped only: `src/provider/runtime.rs:926-938` gates device flow on
@@ -1470,3 +1515,52 @@
   explicit fail-closed errors for unsupported provider routes.
 - Added a loopback-only OpenAI-compatible provider route with bounded HTTP/JSON parsing and parser
   tests; non-loopback and HTTPS endpoints are refused.
+
+- **Windows Application Control block fix (DESKTOP-LC1H94G, v1.1.2-p4-rs candidate):**
+  diagnosed Smart App Control (`VerifiedAndReputablePolicyState=1`, active policy
+  `{0283AC0F-FFF1-49AE-ADA1-8A933130CAD6}`) blocking unsigned Hermex/OMP build outputs
+  (`target\debug\deps\web_api_routes-*.exe`, `persistence_schema-*.exe`, `version_skew*`,
+  `desktop\tauri\target\debug\build\camino-*\build-script-build.exe`, later
+  `tauri-utils` build script and `phf_macros-*.dll`) with CodeIntegrity events 3033/3077
+  and `os error 4551`. Added scoped elevated script `scripts/fix-windows-blocks.ps1`:
+  Defender exclusions for `Hermex-OMP\target`, `Hermex-OMP\desktop\tauri\target`, and
+  `C:\Users\Pargon\.omp`, plus `Unblock-File` on blocked Hermex/OMP binaries/scripts.
+  SAC/Defender protection left enabled; no broad policy disable. Verified after fix:
+  root `cargo check` passes, `persistence_schema` 9/9 and `web_api_routes` 8/8 pass, and
+  previously blocked binaries execute. Tauri crate `cargo check` still fails on
+  `phf_macros-53bd4f27ab6fbab4.dll` blocked by SAC (unsigned proc-macro DLL; SAC has no
+  path exclusion) — proof and remaining-block details in `WINDOWS-BLOCK-FIX.md`.
+
+- **P0 renderer saturation mitigation (v1.1.2-p4-rs candidate):** reduced main-thread/API stalls
+  that made the desktop window appear frozen. Backend: `web_server::dispatch` now offloads
+  blocking route families (`/api/git/*`, `/api/fs/*`, `/api/model/*`, `/api/config`, `/api/env`,
+  `/api/status`, `/api/skills`, `/api/tools/toolsets`, `/api/logs`, `/api/analytics/usage`,
+  `/api/ui-preferences`, `/api/cron/jobs`, `/api/profiles*`, `/api/providers/*`, dashboard
+  theme/font, report/export, remote ticket, `/api/chat`/`/api/events` method checks) through
+  `tokio::task::spawn_blocking` while async session/search/dashboard/upload/static routes stay
+  inline; `web_git::run_program` and `run_program_with_env` drain stdout/stderr on reader threads
+  with a deadline so large git output no longer deadlocks the pipe, and `/api/git/status` uses a
+  3s cache (max 32) invalidated by stage/unstage/revert/commit/push/worktree/branch-switch;
+  `web_profiles` caches profiles/sidebar/session-list/projects-tree payloads for 5s keyed by a
+  fingerprint of active profile, profile list, state.db/WAL, config/profile metadata, `.env`,
+  skills, sessions-meta and projects.db with singleflight refresh, never caches error payloads,
+  and projects-tree replaces N+1 `usage()` calls with one `usage_totals_all()`; `cron/store`
+  parses the executions array once without per-row clones, loads timezone lazily, and
+  `owner_is_live` treats the current process's live `cancel` execution as live and checks other
+  PIDs via `tasklist` on Windows; `web_cron` builds an O(1) latest-run map per job;
+  `bundled_skills::seed_profile_skills` seeds each profile skills directory once per process
+  (explicit `seed_profile_skills_from` remains uncached); `persistence` keeps structural schema
+  checks on every open and caches successful integrity/FK/FTS-count validation for 60s keyed by
+  DB+WAL metadata, `user_version` and `schema_version` (64 entries max). Desktop: Tauri bridge
+  offloads blocking file/settings/clipboard/shell/log/plugin/terminal channels via
+  `blocking_bridge` and caches `current_version_skew` for 15s (`current_version_skew_refreshed`
+  for post-update verification); `health` watchdog reloads the webview only on a positive visible
+  stall after boot grace, at most 2 reloads with 60s backoff, resets stall/budget latches on
+  heartbeat, skips hidden renderers, and stays diagnostics-only on boot timeout/exhausted budget.
+  Verified after edits: root `cargo check` PASS; `cargo test --lib` 189/189 PASS;
+  `persistence` 28/28, `persistence_hardening` 11/11, `persistence_schema` 9/9,
+  `web_server` 19/19, `web_api_routes` 8/8, `cron_delivery` 26/26, `cron::store` unit 15/15
+  PASS; `cron_scheduler` failed 8/13 because this host has no Python interpreter on PATH (not a
+  code regression). Tauri crate `cargo check` is still blocked by Smart App Control on
+  `phf_macros-*.dll`; Tauri bridge/health compile verification remains a Windows/CI item.
+  `tests/cronjob_manage` binary was re-blocked by SAC (`os error 4551`) on this run.

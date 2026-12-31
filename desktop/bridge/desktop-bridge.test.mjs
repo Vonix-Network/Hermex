@@ -10,6 +10,7 @@ const source = readFileSync(join(here, 'desktop-bridge.js'), 'utf8')
 function loadBridge(invokeImpl) {
   const storage = new Map()
   const calls = []
+  const requests = []
   const localStorage = {
     getItem: key => (storage.has(key) ? storage.get(key) : null),
     setItem: (key, value) => storage.set(key, String(value)),
@@ -49,14 +50,15 @@ function loadBridge(invokeImpl) {
   sandbox.window = sandbox
   const wrapped = async (...args) => {
     calls.push(args[1] && args[1].channel)
+    requests.push(args[1])
     return invokeImpl(...args)
   }
   sandbox.__TAURI_INTERNALS__.invoke = wrapped
   vm.runInNewContext(source, sandbox, { filename: 'desktop-bridge.js' })
-  return { desktop: sandbox.hermesDesktop, storage, sandbox, calls }
+  return { desktop: sandbox.hermesDesktop, storage, sandbox, calls, requests }
 }
 
-const { desktop, calls } = loadBridge(async (cmd, args) => {
+const { desktop, calls, requests } = loadBridge(async (cmd, args) => {
   assert.equal(cmd, 'hermes_bridge')
   const { channel, payload } = args
   switch (channel) {
@@ -70,7 +72,11 @@ const { desktop, calls } = loadBridge(async (cmd, args) => {
         platform: 'windows',
         channel: 'stable',
         source: 'local',
-        singleBinary: true
+        singleBinary: true,
+        runningVersion: '1.1.2-p1-rs',
+        installedVersion: '1.1.2-p1-rs',
+        bundleSwapPending: false,
+        bundleOutOfSync: false
       }
     case 'hermes:api':
       if (payload.path === '/api/profiles') {
@@ -99,6 +105,18 @@ const { desktop, calls } = loadBridge(async (cmd, args) => {
       }
     case 'hermes:events:drain':
       return []
+    case 'hermes:connection':
+    case 'hermes:connection:for':
+      return { mode: 'local', connectionId: 'local', profile: (payload && payload.profile) || 'default', sharedPrimary: true }
+    case 'hermes:profile:get':
+      return { profile: 'work' }
+    case 'hermes:profile:remember':
+    case 'hermes:profile:set':
+      return { profile: payload }
+    case 'hermes:app:relaunch':
+      return { ok: true }
+    case 'hermes:updates:status':
+      return { ok: true, bundleSwapPending: false, bundleOutOfSync: false }
     case 'hermes:health:heartbeat':
       return { ok: true, seq: 1 }
     case 'hermes:ssh:probe':
@@ -334,6 +352,69 @@ assert.equal(remoteOptions.providers[0].slug, 'nous')
 const saved = await desktop.connections.save({ name: 'Probe', kind: 'ssh', host: 'example' })
 assert.equal(saved.ok, true)
 assert.ok(saved.registry && Array.isArray(saved.registry.connections), 'connections.save returns registry')
+
+// Local profile-scoped REST requests forward the ambient profile to the backend, matching
+// upstream pathWithProfileScope (explicit ?profile= wins; profile-named paths stay untouched).
+const lastApiPath = () => {
+  const api = [...requests].reverse().find(request => request && request.channel === 'hermes:api')
+  return api && api.payload && api.payload.path
+}
+await desktop.api({ path: '/api/sessions', method: 'GET', profile: 'work' })
+assert.equal(lastApiPath(), '/api/sessions?profile=work')
+await desktop.api({ path: '/api/sessions/search?q=hi&profile=other', method: 'GET', profile: 'work' })
+assert.equal(lastApiPath(), '/api/sessions/search?q=hi&profile=other')
+await desktop.api({ path: '/api/profiles/work', method: 'GET', profile: 'default' })
+assert.equal(lastApiPath(), '/api/profiles/work')
+await desktop.api({ path: '/api/profiles/sessions/sidebar?recents_profile=all', method: 'GET', profile: 'work' })
+assert.equal(lastApiPath(), '/api/profiles/sessions/sidebar?recents_profile=all&profile=work')
+await desktop.api({ path: '/api/profiles/sessions', method: 'GET', profile: 'work' })
+assert.equal(lastApiPath(), '/api/profiles/sessions?profile=work')
+await desktop.api({ path: '/api/config', method: 'GET' })
+assert.equal(lastApiPath(), '/api/config')
+
+// Local descriptors carry the requested profile + sharedPrimary so the renderer routes
+// secondary-profile calls over the single local primary socket instead of a second dial.
+const shared = await desktop.getConnection('work')
+assert.equal(shared.profile, 'work')
+assert.equal(shared.sharedPrimary, true)
+assert.equal(shared.connectionId, 'local')
+const profileConn = await desktop.getConnectionFor({ connectionId: 'local', profile: 'murphy' })
+assert.equal(profileConn.profile, 'murphy')
+const activeProfile = await desktop.profile.get()
+assert.equal(activeProfile.profile, 'work')
+assert.equal((await desktop.profile.remember('murphy')).profile, 'murphy')
+assert.equal((await desktop.profile.set('default')).profile, 'default')
+
+// Version/relaunch bridge wiring (Bug B): skew flags pass through and relaunch calls Tauri.
+assert.equal(version.bundleSwapPending, false)
+assert.equal(version.bundleOutOfSync, false)
+assert.equal(version.installedVersion, '1.1.2-p1-rs')
+await desktop.relaunchApp()
+assert.ok(calls.includes('hermes:app:relaunch'), 'relaunchApp must route through hermes:app:relaunch')
+
+// A newer on-disk binary surfaces bundleSwapPending for the renderer's restart notice.
+const skewedBridge = loadBridge(async (cmd, args) => {
+  if (args && args.channel === 'hermes:app:version') {
+    return {
+      version: '1.1.2-p2-rs',
+      appVersion: '1.1.2-p2-rs',
+      clientVersion: '1.1.2-p2-rs',
+      backendVersion: '1.1.2-p2-rs',
+      runningVersion: '1.1.2-p2-rs',
+      installedVersion: '1.1.2-p3-rs',
+      bundleSwapPending: true,
+      bundleOutOfSync: false,
+      versionSkewMessage: 'Restart Hermex to load the update.'
+    }
+  }
+  return null
+})
+const skewed = await skewedBridge.desktop.getVersion()
+assert.equal(skewed.runningVersion, '1.1.2-p2-rs')
+assert.equal(skewed.installedVersion, '1.1.2-p3-rs')
+assert.equal(skewed.bundleSwapPending, true)
+assert.equal(skewed.bundleOutOfSync, false)
+assert.match(skewed.versionSkewMessage, /Restart Hermex/)
 
 // No invoke (or a failed app:version call) must report an honest unavailable version, never a stale 1.1.1.
 const fallbackBridge = loadBridge(async (cmd, args) => {

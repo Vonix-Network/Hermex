@@ -670,22 +670,25 @@ pub(crate) fn read_executions_raw(home: &ProfileHome) -> Result<Vec<RunRecord>, 
     validate_private_ledger_file(&path)?;
     let root: Value = serde_json::from_str(&text)
         .map_err(|error| format!("cron execution ledger is not valid JSON: {error}"))?;
-    let object = root.as_object().ok_or_else(|| {
-        "cron execution ledger root must be a JSON object; refusing to overwrite it".to_owned()
+    let mut object = match root {
+        Value::Object(map) => map,
+        _ => {
+            return Err(
+                "cron execution ledger root must be a JSON object; refusing to overwrite it"
+                    .to_owned(),
+            )
+        }
+    };
+    let executions = object.remove("executions").ok_or_else(|| {
+        "cron execution ledger has no executions array; refusing to overwrite it".to_owned()
     })?;
-    let records = object
-        .get("executions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            "cron execution ledger has no executions array; refusing to overwrite it".to_owned()
-        })?;
-    let mut result = Vec::with_capacity(records.len());
-    for (index, record) in records.iter().enumerate() {
-        let parsed = serde_json::from_value::<RunRecord>(record.clone())
-            .map_err(|error| format!("cron execution row {index} is invalid: {error}"))?;
-        result.push(parsed);
-    }
-    Ok(result)
+    let Value::Array(rows) = executions else {
+        return Err(
+            "cron execution ledger has no executions array; refusing to overwrite it".to_owned(),
+        );
+    };
+    serde_json::from_value::<Vec<RunRecord>>(Value::Array(rows))
+        .map_err(|error| format!("cron execution ledger row is invalid: {error}"))
 }
 
 /// Read the run ledger and reconcile orphaned `running` records: a worker that
@@ -694,9 +697,10 @@ pub(crate) fn read_executions_raw(home: &ProfileHome) -> Result<Vec<RunRecord>, 
 pub(crate) fn read_executions(home: &ProfileHome) -> Result<Vec<RunRecord>, String> {
     let mut records = read_executions_raw(home)?;
     let mut changed = false;
-    let now = profile_zone(home).format_iso(Utc::now());
+    let mut now: Option<String> = None;
     for record in &mut records {
         if record.status == RunStatus::Running && !owner_is_live(record) {
+            let now = now.get_or_insert_with(|| profile_zone(home).format_iso(Utc::now()));
             record.status = RunStatus::Interrupted;
             if record.ended_at.is_none() {
                 record.ended_at = Some(now.clone());
@@ -718,17 +722,69 @@ pub(crate) fn read_executions(home: &ProfileHome) -> Result<Vec<RunRecord>, Stri
     Ok(records)
 }
 
-fn owner_is_live(record: &RunRecord) -> bool {
-    let (Some(pid), Some(started)) = (record.pid, record.process_started_at) else {
-        return false;
-    };
-    if process_start_time(pid) != Some(started) {
+fn pid_exists(pid: u32) -> bool {
+    if pid == 0 {
         return false;
     }
     if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        process_start_time(pid).is_some()
+    }
+    #[cfg(windows)]
+    {
+        use std::process::Stdio;
+        let filter = format!("PID eq {pid}");
+        let output = crate::util::hidden_command("tasklist")
+            .args(["/FI", filter.as_str(), "/NH", "/FO", "CSV"])
+            .stdin(Stdio::null())
+            .output();
+        let Ok(output) = output else {
+            return true;
+        };
+        if !output.status.success() {
+            return true;
+        }
+        let wanted = pid.to_string();
+        String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+            line.split(',')
+                .nth(1)
+                .is_some_and(|field| field.trim_matches('"').trim() == wanted)
+        })
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::process::Stdio;
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+fn owner_is_live(record: &RunRecord) -> bool {
+    let Some(pid) = record.pid else {
+        return false;
+    };
+    if pid == std::process::id() {
         return cancel::is_live(&record.execution_id);
     }
-    true
+    match (record.process_started_at, process_start_time(pid)) {
+        (Some(started), Some(current)) => current == started,
+        (Some(_), None) => false,
+        (None, _) => pid_exists(pid),
+    }
 }
 
 pub(crate) fn write_executions(home: &ProfileHome, records: &[RunRecord]) -> Result<(), String> {

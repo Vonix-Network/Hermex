@@ -6,6 +6,7 @@ use crate::home::ProfileHome;
 use crate::web_common::{detail, json_body, profile_for, random_hex, require_method};
 use crate::web_server::{Request, Response};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -17,26 +18,31 @@ fn job_id(job: &Map<String, Value>) -> &str {
     job.get("id").and_then(Value::as_str).unwrap_or("")
 }
 
-fn job_value(home: &ProfileHome, job: &Map<String, Value>, records: &[RunRecord]) -> Value {
+fn job_value_with_latest(
+    _home: &ProfileHome,
+    job: &Map<String, Value>,
+    latest: Option<&RunRecord>,
+) -> Value {
     let mut value = Value::Object(job.clone());
     if let Some(object) = value.as_object_mut() {
-        let id = job_id(job);
         object
             .entry("schedule_display".to_owned())
             .or_insert(Value::Null);
-        let latest = records
-            .iter()
-            .rev()
-            .find(|record| record.job_id == id)
-            .map(execution_value)
-            .unwrap_or(Value::Null);
-        object.insert("latest_execution".to_owned(), latest);
+        object.insert(
+            "latest_execution".to_owned(),
+            latest.map(execution_value).unwrap_or(Value::Null),
+        );
         object
             .entry("live_execution".to_owned())
             .or_insert(Value::Null);
-        let _ = home;
     }
     value
+}
+
+fn job_value(home: &ProfileHome, job: &Map<String, Value>, records: &[RunRecord]) -> Value {
+    let id = job_id(job);
+    let latest = records.iter().rev().find(|record| record.job_id == id);
+    job_value_with_latest(home, job, latest)
 }
 
 fn execution_value(record: &RunRecord) -> Value {
@@ -463,9 +469,15 @@ fn jobs_root(request: &Request, home: &ProfileHome) -> Response {
                 Err(error) => return detail(500, error.to_string()),
             };
             let records = read_records(home);
+            let mut latest_by_job: HashMap<&str, &RunRecord> = HashMap::new();
+            for record in &records {
+                latest_by_job.insert(record.job_id.as_str(), record);
+            }
             let values: Vec<Value> = jobs
                 .iter()
-                .map(|job| job_value(home, job, &records))
+                .map(|job| {
+                    job_value_with_latest(home, job, latest_by_job.get(job_id(job)).copied())
+                })
                 .collect();
             Response::json(200, &Value::Array(values))
         }

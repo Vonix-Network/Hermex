@@ -32,6 +32,7 @@ mod util;
 mod watchers;
 
 struct BackendInfo {
+    home: ProfileHome,
     web_addr: SocketAddr,
     web_api: DesktopApi,
     gateway_addr: SocketAddr,
@@ -243,6 +244,7 @@ fn start_backend() -> Result<BackendInfo, String> {
         .map_err(|error| format!("gateway start failed: {error}"))?;
 
     Ok(BackendInfo {
+        home: home.clone(),
         web_addr,
         web_api,
         gateway_addr,
@@ -271,7 +273,7 @@ fn window_state_value(window: &tauri::WebviewWindow) -> Value {
     })
 }
 
-fn connection_value(info: &BackendInfo, window: &tauri::WebviewWindow) -> Value {
+fn connection_value(info: &BackendInfo, window: &tauri::WebviewWindow, profile: &str) -> Value {
     json!({
         "baseUrl": format!("http://{}", info.web_addr),
         "customWindowControls": true,
@@ -285,9 +287,58 @@ fn connection_value(info: &BackendInfo, window: &tauri::WebviewWindow) -> Value 
         "token": "",
         "wsUrl": format!("ws://{}/api/ws?native_dial=unminted", info.gateway_addr),
         "logs": [],
-        "profile": "default",
+        "profile": profile,
         "connectionId": "local",
+        "registryScoped": true,
+        "sharedPrimary": true,
+        "sharedRemote": false,
     })
+}
+
+fn requested_profile(payload: &Value) -> Option<String> {
+    let raw = payload
+        .as_str()
+        .or_else(|| payload.get("profile").and_then(Value::as_str))?;
+    Some(raw.trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+fn requested_or_primary_profile(info: &BackendInfo, payload: &Value) -> String {
+    requested_profile(payload).unwrap_or_else(|| info.home.name.clone())
+}
+
+fn profile_get_value(info: &BackendInfo) -> Result<Value, String> {
+    let profile = info
+        .home
+        .active_profile()
+        .map_err(|error| error.to_string())?;
+    Ok(json!({ "profile": profile }))
+}
+
+fn profile_remember_value(info: &BackendInfo, payload: &Value) -> Result<Value, String> {
+    let raw = payload
+        .as_str()
+        .or_else(|| payload.get("profile").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match raw {
+        None => {
+            hermes_agent_rs::home::set_active_profile(&info.home.root, "default")
+                .map_err(|error| error.to_string())?;
+            Ok(json!({ "profile": Value::Null }))
+        }
+        Some(name) => {
+            let profile = info
+                .home
+                .for_name(name)
+                .map_err(|error| error.to_string())?;
+            if !profile.is_default() && !profile.home.is_dir() {
+                return Err(format!("Profile not found: {}", profile.name));
+            }
+            let canonical = hermes_agent_rs::home::set_active_profile(&info.home.root, &profile.name)
+                .map_err(|error| error.to_string())?;
+            Ok(json!({ "profile": canonical }))
+        }
+    }
 }
 
 fn mint_ws_url(info: &BackendInfo) -> Result<String, String> {
@@ -307,6 +358,66 @@ async fn blocking_bridge(
     tokio::task::spawn_blocking(run)
         .await
         .map_err(|error| format!("bridge task failed: {error}"))?
+}
+
+fn version_payload() -> Value {
+    let mut version = hermes_agent_rs::operations::build_version();
+    if version.is_empty() {
+        version = "1.1.2";
+    }
+    let skew = hermes_agent_rs::operations::current_version_skew();
+    let skew_message = skew.guidance();
+    let platform = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    json!({
+        "version": version,
+        "appVersion": version,
+        "clientVersion": version,
+        "backendVersion": version,
+        "branding": "Hermex by Zeryn Agents",
+        "singleBinary": true,
+        "channel": "stable",
+        "electronVersion": "",
+        "nodeVersion": "",
+        "platform": platform,
+        "hermesRoot": profile_home(),
+        "updateMechanism": "external",
+        "distribution": "desktop-app",
+        "source": "local",
+        "runningVersion": skew.running,
+        "installedVersion": skew.on_disk,
+        "bundleSwapPending": skew.swap_pending,
+        "bundleOutOfSync": skew.out_of_sync,
+        "versionSkewMessage": skew_message,
+    })
+}
+
+fn log_error(payload: &Value) -> Value {
+    let home = std::path::PathBuf::from(profile_home());
+    let _ = std::fs::create_dir_all(&home);
+    let log = home.join("desktop-bridge.log");
+    // Bounded log: rotate once past 512 KiB so long-running installs cannot grow unbounded.
+    if let Ok(metadata) = std::fs::metadata(&log) {
+        if metadata.len() > 512 * 1024 {
+            let rotated = home.join("desktop-bridge.log.1");
+            let _ = std::fs::rename(&log, rotated);
+        }
+    }
+    let line = format!("{}\n", payload);
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+    json!({ "ok": true, "log": log.to_string_lossy() })
 }
 
 fn requested_remote(payload: &Value) -> bool {
@@ -332,7 +443,9 @@ async fn hermes_bridge(
                         .into(),
                 );
             }
-            Ok(connection_value(backend()?, &window))
+            let info = backend()?;
+            let profile = requested_or_primary_profile(info, &payload);
+            Ok(connection_value(info, &window, &profile))
         }
         "hermes:gateway:ws-url" | "hermes:gateway:ws-url-for" => {
             if requested_remote(&payload) {
@@ -360,8 +473,13 @@ async fn hermes_bridge(
                 .get("method")
                 .and_then(Value::as_str)
                 .unwrap_or("GET");
+            let scoped = hermes_agent_rs::web_common::path_with_profile_scope(
+                target,
+                requested_profile(&payload).as_deref(),
+                Some(method),
+            );
             info.web_api
-                .request(method, target, payload.get("body"))
+                .request(method, &scoped, payload.get("body"))
                 .await
         }
         "hermes:window-control" => {
@@ -397,34 +515,23 @@ async fn hermes_bridge(
             }
             Ok(json!({"ok": true}))
         }
-        "hermes:app:version" => {
-            let mut version = hermes_agent_rs::operations::build_version();
-            if version.is_empty() {
-                version = "1.1.2";
-            }
-            let platform = if cfg!(target_os = "windows") {
-                "windows"
-            } else if cfg!(target_os = "macos") {
-                "macos"
-            } else {
-                "linux"
-            };
-            Ok(json!({
-                "version": version,
-                "appVersion": version,
-                "clientVersion": version,
-                "backendVersion": version,
-                "branding": "Hermex by Zeryn Agents",
-                "singleBinary": true,
-                "channel": "stable",
-                "electronVersion": "",
-                "nodeVersion": "",
-                "platform": platform,
-                "hermesRoot": profile_home(),
-                "updateMechanism": "external",
-                "distribution": "desktop-app",
-                "source": "local",
-            }))
+        "hermes:app:version" => blocking_bridge(move || Ok(version_payload())).await,
+        "hermes:app:relaunch" => {
+            use tauri::Manager as _;
+            let handle = window.app_handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                handle.restart();
+            });
+            Ok(json!({"ok": true}))
+        }
+        "hermes:profile:get" => {
+            let info = backend()?;
+            profile_get_value(info)
+        }
+        "hermes:profile:remember" | "hermes:profile:set" => {
+            let info = backend()?;
+            profile_remember_value(info, &payload)
         }
         "hermes:events:drain" => Ok(json!(events::drain())),
         "hermes:ssh:probe" => blocking_bridge(move || Ok(json!(ssh::probe(&payload)))).await,
@@ -455,12 +562,19 @@ async fn hermes_bridge(
         "hermes:user-device:release" => {
             blocking_bridge(move || Ok(user_device::release(&payload))).await
         }
-        "hermes:open-external" => shell::open_external(&payload),
-        "hermes:notify" => Ok(json!(shell::notify(&payload))),
+        "hermes:open-external" => {
+            let payload = payload.clone();
+            blocking_bridge(move || shell::open_external(&payload)).await
+        }
+        "hermes:notify" => blocking_bridge(move || Ok(json!(shell::notify(&payload)))).await,
         "hermes:notify:supported" => Ok(json!(shell::notify_supported())),
-        "hermes:clipboard:write" => Ok(json!(shell::write_clipboard(&payload))),
-        "hermes:clipboard:read" => Ok(json!(shell::read_clipboard())),
-        "hermes:clipboard:save-image" => Ok(json!(shell::save_clipboard_image())),
+        "hermes:clipboard:write" => {
+            blocking_bridge(move || Ok(json!(shell::write_clipboard(&payload)))).await
+        }
+        "hermes:clipboard:read" => blocking_bridge(move || Ok(json!(shell::read_clipboard()))).await,
+        "hermes:clipboard:save-image" => {
+            blocking_bridge(move || Ok(json!(shell::save_clipboard_image()))).await
+        }
         "hermes:shell:save-image-from-url" => {
             let payload = payload.clone();
             blocking_bridge(move || shell::save_image_from_url(&payload).map(|saved| json!(saved)))
@@ -480,40 +594,82 @@ async fn hermes_bridge(
         "hermes:shell:watch-preview-file" => Ok(watchers::watch_preview_file(&payload)),
         "hermes:shell:watch-directory" => Ok(watchers::watch_directory(&payload)),
         "hermes:shell:stop-preview-watch" => Ok(json!(watchers::stop_preview_file_watch(&payload))),
-        "hermes:shell:reveal-path" => Ok(shell::reveal_path(&payload)),
-        "hermes:shell:open-dir" => Ok(shell::open_dir(&payload)),
-        "hermes:shell:git-root" => Ok(shell::git_root(&payload)),
+        "hermes:shell:reveal-path" => {
+            blocking_bridge(move || Ok(shell::reveal_path(&payload))).await
+        }
+        "hermes:shell:open-dir" => blocking_bridge(move || Ok(shell::open_dir(&payload))).await,
+        "hermes:shell:git-root" => blocking_bridge(move || Ok(shell::git_root(&payload))).await,
         "hermes:updates:check" => blocking_bridge(move || Ok(native::updates_status())).await,
         "hermes:updates:apply" => blocking_bridge(move || Ok(shell::updates_apply())).await,
-        "hermes:logs:recent" => Ok(native::logs_recent()),
-        "hermes:logs:reveal" => Ok(native::logs_reveal()),
-        "hermes:setting:defaultProjectDir:get" => Ok(native::default_project_dir_get()),
-        "hermes:setting:defaultProjectDir:set" => native::default_project_dir_set(&payload),
-        "hermes:setting:defaultProjectDir:pick" => Ok(native::default_project_dir_pick()),
+        "hermes:updates:status" => blocking_bridge(move || Ok(native::updates_status())).await,
+        "hermes:logs:recent" => blocking_bridge(move || Ok(native::logs_recent())).await,
+        "hermes:logs:reveal" => blocking_bridge(move || Ok(native::logs_reveal())).await,
+        "hermes:setting:defaultProjectDir:get" => {
+            blocking_bridge(move || Ok(native::default_project_dir_get())).await
+        }
+        "hermes:setting:defaultProjectDir:set" => {
+            blocking_bridge(move || native::default_project_dir_set(&payload)).await
+        }
+        "hermes:setting:defaultProjectDir:pick" => {
+            blocking_bridge(move || Ok(native::default_project_dir_pick())).await
+        }
         "hermes:deep-link-ready" => Ok(instance::mark_deep_link_ready()),
-        "hermes:files:read-data-url" => Ok(files::read_data_url(&payload, false)),
-        "hermes:files:read-data-url-attach" => Ok(files::read_data_url(&payload, true)),
-        "hermes:files:read-text" => Ok(files::read_text(&payload)),
-        "hermes:files:read-dir" => Ok(files::read_dir(&payload)),
-        "hermes:files:select-paths" => Ok(files::select_paths(&payload)),
-        "hermes:files:select-save-path" => Ok(files::select_save_path(&payload)),
-        "hermes:files:save-text-as" => files::save_text_file_as(&payload),
-        "hermes:files:rename" => files::rename_path(&payload),
-        "hermes:files:write-text" => files::write_text_file(&payload),
-        "hermes:files:trash" => files::trash_path(&payload),
-        "hermes:files:save-image-buffer" => files::save_image_buffer(&payload),
+        "hermes:files:read-data-url" => {
+            blocking_bridge(move || Ok(files::read_data_url(&payload, false))).await
+        }
+        "hermes:files:read-data-url-attach" => {
+            blocking_bridge(move || Ok(files::read_data_url(&payload, true))).await
+        }
+        "hermes:files:read-text" => blocking_bridge(move || Ok(files::read_text(&payload))).await,
+        "hermes:files:read-dir" => blocking_bridge(move || Ok(files::read_dir(&payload))).await,
+        "hermes:files:select-paths" => {
+            blocking_bridge(move || Ok(files::select_paths(&payload))).await
+        }
+        "hermes:files:select-save-path" => {
+            blocking_bridge(move || Ok(files::select_save_path(&payload))).await
+        }
+        "hermes:files:save-text-as" => {
+            blocking_bridge(move || files::save_text_file_as(&payload)).await
+        }
+        "hermes:files:rename" => blocking_bridge(move || files::rename_path(&payload)).await,
+        "hermes:files:write-text" => {
+            blocking_bridge(move || files::write_text_file(&payload)).await
+        }
+        "hermes:files:trash" => blocking_bridge(move || files::trash_path(&payload)).await,
+        "hermes:files:save-image-buffer" => {
+            blocking_bridge(move || files::save_image_buffer(&payload)).await
+        }
         "hermes:files:save-pasted-text" => {
-            files::save_pasted_text(&payload).map(|path| json!(path.as_str().unwrap_or("")))
+            blocking_bridge(move || {
+                files::save_pasted_text(&payload).map(|path| json!(path.as_str().unwrap_or("")))
+            })
+            .await
         }
         "hermes:files:stage-buffer" => {
-            files::save_buffer(&payload).map(|path| json!(path.as_str().unwrap_or("")))
+            blocking_bridge(move || {
+                files::save_buffer(&payload).map(|path| json!(path.as_str().unwrap_or("")))
+            })
+            .await
         }
-        "hermes:files:stage" => files::stage_any(&payload)
-            .map(|upload| json!(upload.get("path").and_then(Value::as_str).unwrap_or(""))),
-        "hermes:files:staged-info" => Ok(files::staged_upload_for_path(&payload)),
-        "hermes:files:staged-display-name" => Ok(json!(files::staged_display_name(&payload))),
-        "hermes:files:staged-media-mime" => Ok(json!(files::staged_media_mime(&payload))),
-        "hermes:files:save-gateway-file" => shell::save_gateway_file(&payload),
+        "hermes:files:stage" => {
+            blocking_bridge(move || {
+                files::stage_any(&payload)
+                    .map(|upload| json!(upload.get("path").and_then(Value::as_str).unwrap_or("")))
+            })
+            .await
+        }
+        "hermes:files:staged-info" => {
+            blocking_bridge(move || Ok(files::staged_upload_for_path(&payload))).await
+        }
+        "hermes:files:staged-display-name" => {
+            blocking_bridge(move || Ok(json!(files::staged_display_name(&payload)))).await
+        }
+        "hermes:files:staged-media-mime" => {
+            blocking_bridge(move || Ok(json!(files::staged_media_mime(&payload)))).await
+        }
+        "hermes:files:save-gateway-file" => {
+            blocking_bridge(move || shell::save_gateway_file(&payload)).await
+        }
         "hermes:files:gateway-stream-url" => {
             let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
             if std::path::Path::new(path).is_file() {
@@ -549,13 +705,14 @@ async fn hermes_bridge(
             let payload = payload.clone();
             blocking_bridge(move || Ok(plugins::adopt_desktop_half(&payload))).await
         }
-        "hermes:terminal:start" => terminal::start(&payload),
+        "hermes:terminal:start" => blocking_bridge(move || terminal::start(&payload)).await,
         "hermes:terminal:attach" => {
             let id = payload
                 .as_str()
                 .or_else(|| payload.get("id").and_then(Value::as_str))
-                .unwrap_or("");
-            Ok(json!(terminal::attach(id)))
+                .unwrap_or("")
+                .to_owned();
+            blocking_bridge(move || Ok(json!(terminal::attach(&id)))).await
         }
         "hermes:terminal:write" => {
             let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
@@ -589,11 +746,15 @@ async fn hermes_bridge(
             let id = payload
                 .as_str()
                 .or_else(|| payload.get("id").and_then(Value::as_str))
-                .unwrap_or("");
-            Ok(match terminal::cwd(id) {
-                Some(cwd) => json!(cwd),
-                None => Value::Null,
+                .unwrap_or("")
+                .to_owned();
+            blocking_bridge(move || {
+                Ok(match terminal::cwd(&id) {
+                    Some(cwd) => json!(cwd),
+                    None => Value::Null,
+                })
             })
+            .await
         }
         "hermes:terminal:reconcile" => {
             let ids: Vec<String> = payload
@@ -607,28 +768,7 @@ async fn hermes_bridge(
                 .unwrap_or_default();
             Ok(terminal::reconcile(&ids))
         }
-        "hermes:log-error" => {
-            let home = std::path::PathBuf::from(profile_home());
-            let _ = std::fs::create_dir_all(&home);
-            let log = home.join("desktop-bridge.log");
-            // Bounded log: rotate once past 512 KiB so long-running installs cannot grow unbounded.
-            if let Ok(metadata) = std::fs::metadata(&log) {
-                if metadata.len() > 512 * 1024 {
-                    let rotated = home.join("desktop-bridge.log.1");
-                    let _ = std::fs::rename(&log, rotated);
-                }
-            }
-            let line = format!("{}\n", payload);
-            use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log)
-            {
-                let _ = file.write_all(line.as_bytes());
-            }
-            Ok(json!({ "ok": true, "log": log.to_string_lossy() }))
-        }
+        "hermes:log-error" => blocking_bridge(move || Ok(log_error(&payload))).await,
         "hermes:health:heartbeat" | "hermes:heartbeat" => Ok(health::heartbeat(&payload)),
         "hermes:health:status" => Ok(health::status()),
         _ => Err("HERMEX_DESKTOP_UNIMPLEMENTED: unknown bridge channel".into()),
@@ -667,6 +807,95 @@ fn fit_window_to_work_area(window: &tauri::WebviewWindow) {
         .max(MIN_WINDOW_HEIGHT.min(available_height));
     let _ = window.set_size(tauri::LogicalSize::new(width, height));
     let _ = window.center();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_skew_marks_restart_or_repair_in_app_version_shape() {
+        let swapped = hermes_agent_rs::operations::version_skew("1.1.2-p2-rs", Some("1.1.2-p3-rs"));
+        assert!(swapped.swap_pending);
+        assert!(!swapped.out_of_sync);
+        assert!(swapped.guidance().unwrap().contains("Restart Hermex"));
+        let stale = hermes_agent_rs::operations::version_skew("1.1.2-p3-rs", Some("1.1.2-p2-rs"));
+        assert!(!stale.swap_pending);
+        assert!(stale.out_of_sync);
+        assert!(stale.guidance().unwrap().contains("Reinstall or repair"));
+    }
+
+    #[test]
+    fn profile_scope_matches_upstream_collection_rules() {
+        use hermes_agent_rs::web_common::path_with_profile_scope;
+        assert_eq!(
+            path_with_profile_scope("/api/sessions", Some("work"), Some("GET")),
+            "/api/sessions?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/config?include_defaults=false", Some("work"), Some("GET")),
+            "/api/config?include_defaults=false&profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/sessions/search?q=hi&profile=other", Some("work"), Some("GET")),
+            "/api/sessions/search?q=hi&profile=other"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/work", Some("default"), Some("GET")),
+            "/api/profiles/work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/sessions", Some("work"), Some("GET")),
+            "/api/profiles/sessions?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope(
+                "/api/profiles/sessions/sidebar?recents_profile=all",
+                Some("work"),
+                Some("GET")
+            ),
+            "/api/profiles/sessions/sidebar?recents_profile=all&profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/sessions/abc", Some("work"), Some("GET")),
+            "/api/profiles/sessions/abc"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/sessions/active", Some("work"), Some("GET")),
+            "/api/profiles/sessions/active?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/active", Some("work"), Some("GET")),
+            "/api/profiles/active?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/import", Some("work"), Some("POST")),
+            "/api/profiles/import?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/import", Some("work"), Some("GET")),
+            "/api/profiles/import"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/sessions", None, Some("GET")),
+            "/api/sessions"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/sessions", Some("  "), Some("GET")),
+            "/api/sessions"
+        );
+    }
+
+    #[test]
+    fn requested_profile_reads_string_and_object_payloads() {
+        assert_eq!(requested_profile(&json!("work")), Some("work".into()));
+        assert_eq!(
+            requested_profile(&json!({"profile": " murphy "})),
+            Some("murphy".into())
+        );
+        assert_eq!(requested_profile(&json!({"profile": ""})), None);
+        assert_eq!(requested_profile(&Value::Null), None);
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

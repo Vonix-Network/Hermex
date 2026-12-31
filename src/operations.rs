@@ -76,6 +76,151 @@ pub fn same_build_version(left: &str, right: &str) -> bool {
         }
     }
 }
+
+/// Extract the `Hermex v<version>` token from a `--version` line.
+pub fn parse_version_output(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Hermex v") {
+            if let Some(token) = rest.split_whitespace().next() {
+                let token = token.trim_end_matches(',').trim();
+                if !token.is_empty() {
+                    return Some(token.trim_start_matches(['v', 'V']).to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Read the on-disk executable's `--version` identity without spawning a shell.
+pub fn on_disk_version(exe: &Path) -> Option<String> {
+    let output = crate::util::hidden_command(exe)
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_version_output(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn is_hermex_executable(exe: &Path) -> bool {
+    exe.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "hermex.exe"
+                    | "hermex-desktop.exe"
+                    | "hermes-agent-rs.exe"
+                    | "hermex"
+                    | "hermes-agent-rs"
+            )
+        })
+}
+
+/// Running process version vs on-disk executable version.
+///
+/// `bundleSwapPending`: the on-disk binary is newer than the running process, so a restart
+/// loads it. `bundleOutOfSync`: the two versions disagree and the on-disk binary is not newer
+/// (repair/reinstall needed). Both false when they match or either version is unreadable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionSkew {
+    pub running: String,
+    pub on_disk: Option<String>,
+    pub swap_pending: bool,
+    pub out_of_sync: bool,
+}
+
+impl VersionSkew {
+    pub fn guidance(&self) -> Option<String> {
+        let disk = self.on_disk.as_deref()?;
+        if self.swap_pending {
+            Some(format!(
+                "Running Hermex v{} but the installed binary on disk is v{disk}. Restart Hermex to load the update.",
+                self.running
+            ))
+        } else if self.out_of_sync {
+            Some(format!(
+                "Running Hermex v{} but the installed binary on disk is v{disk}. Reinstall or repair Hermex so the client and backend match.",
+                self.running
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn version_skew(running: &str, on_disk: Option<&str>) -> VersionSkew {
+    let running = running.trim().trim_start_matches(['v', 'V']).to_owned();
+    let disk = on_disk
+        .map(|value| value.trim().trim_start_matches(['v', 'V']).to_owned())
+        .filter(|value| !value.is_empty());
+    let mut swap_pending = false;
+    let mut out_of_sync = false;
+    if let Some(disk) = disk.as_deref() {
+        if !running.is_empty() && !same_build_version(&running, disk) {
+            swap_pending = build_version_gt(disk, &running).unwrap_or(false);
+            out_of_sync = !swap_pending;
+        }
+    }
+    VersionSkew {
+        running,
+        on_disk: disk,
+        swap_pending,
+        out_of_sync,
+    }
+}
+
+/// Running-vs-installed skew for the current process.
+///
+/// The probe runs only for known Hermex executable names so test harnesses and unrelated
+/// host binaries are never re-executed with `--version`.
+pub fn current_version_skew() -> VersionSkew {
+    // Desktop version/update polls call this repeatedly; spawning `hermex --version` on each
+    // call costs hundreds of ms on Windows. Cache the probe (keyed by the running executable)
+    // for a short TTL so a freshly swapped binary is still noticed promptly.
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(std::path::PathBuf, Instant, VersionSkew)>>> =
+        OnceLock::new();
+    let running = build_version();
+    let exe = std::env::current_exe()
+        .ok()
+        .filter(|exe| is_hermex_executable(exe));
+    let Some(exe) = exe else {
+        return version_skew(running, None);
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_exe, at, skew)) = guard.as_ref() {
+            if *cached_exe == exe
+                && at.elapsed() < Duration::from_secs(15)
+                && skew.running == running
+            {
+                return skew.clone();
+            }
+        }
+    }
+    let disk = on_disk_version(&exe);
+    let skew = version_skew(running, disk.as_deref());
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((exe, Instant::now(), skew.clone()));
+    }
+    skew
+}
+
+/// Uncached probe for post-update verification: a binary replaced moments ago must be observed
+/// immediately even if a version poll populated the short-TTL cache.
+pub fn current_version_skew_refreshed() -> VersionSkew {
+    let running = build_version();
+    let disk = std::env::current_exe()
+        .ok()
+        .filter(|exe| is_hermex_executable(exe))
+        .and_then(|exe| on_disk_version(&exe));
+    version_skew(running, disk.as_deref())
+}
 pub const RELEASE_DATE: &str = "2026.9.24";
 pub const UPSTREAM_COMMIT: &str = "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec";
 /// Latest `_config_version` stamp in the pinned oracle's DEFAULT_CONFIG
@@ -111,6 +256,7 @@ pub fn update_preflight(
 ) -> Result<String, AppError> {
     let branch = normalize_branch(branch)?;
     let checks = local_checks(home, ignore_user_config)?;
+    let skew = current_version_skew();
     render_report(
         "update",
         mode,
@@ -123,6 +269,11 @@ pub fn update_preflight(
             },
             "availability": null,
             "changes": [],
+            "running_version": skew.running,
+            "installed_version": skew.on_disk,
+            "bundleSwapPending": skew.swap_pending,
+            "bundleOutOfSync": skew.out_of_sync,
+            "skew_message": skew.guidance(),
             "notes": [
                 "offline update preflight; installed Windows builds query the release feed for --check",
                 "no repository, dependency, service, or profile changes were attempted"
@@ -563,5 +714,50 @@ mod tests {
         assert!(!same_build_version("1.1.2", "v1.1.2-p1-rs"));
         assert!(!same_build_version("1.1.2-p1-rs", "v1.1.2-p2-rs"));
         assert!(!same_build_version("1.1.2-rs", "v1.1.3-rs"));
+    }
+
+    #[test]
+    fn version_skew_distinguishes_swap_pending_from_out_of_sync() {
+        let same = version_skew("1.1.2-p3-rs", Some("v1.1.2-p3-rs"));
+        assert!(!same.swap_pending);
+        assert!(!same.out_of_sync);
+        assert!(same.guidance().is_none());
+
+        let swapped = version_skew("1.1.2-p2-rs", Some("1.1.2-p3-rs"));
+        assert!(swapped.swap_pending);
+        assert!(!swapped.out_of_sync);
+        assert!(swapped
+            .guidance()
+            .unwrap()
+            .contains("Restart Hermex to load the update"));
+
+        let stale = version_skew("1.1.2-p3-rs", Some("1.1.2-p2-rs"));
+        assert!(!stale.swap_pending);
+        assert!(stale.out_of_sync);
+        assert!(stale
+            .guidance()
+            .unwrap()
+            .contains("Reinstall or repair Hermex"));
+
+        let unknown = version_skew("1.1.2-p3-rs", None);
+        assert!(!unknown.swap_pending);
+        assert!(!unknown.out_of_sync);
+        assert!(unknown.guidance().is_none());
+    }
+
+    #[test]
+    fn version_output_parser_reads_hermex_lines_only() {
+        assert_eq!(
+            parse_version_output(
+                "Hermex v1.1.2-p3-rs (2026.9.24) · stable · upstream Hermes Agent 4f19896848cf\nInstall method: standalone\n"
+            ),
+            Some("1.1.2-p3-rs".to_owned())
+        );
+        assert_eq!(
+            parse_version_output("Hermes v1.1.2-p3-rs (2026.9.24)"),
+            None,
+            "upstream Hermes output must not be mistaken for Hermex"
+        );
+        assert_eq!(parse_version_output("garbage"), None);
     }
 }

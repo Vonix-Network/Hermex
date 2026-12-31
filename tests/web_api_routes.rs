@@ -48,6 +48,169 @@ fn ok_message(response: &Value) -> String {
 }
 
 #[tokio::test]
+async fn session_routes_honor_requested_profile_and_expose_unknown_profiles() {
+    use hermes_agent_rs::persistence::SessionStore;
+    let (home, root) = temp_home("profile-sessions");
+    let murphy = home.for_name("murphy").expect("murphy profile");
+    murphy.ensure().expect("murphy home");
+    fs::create_dir_all(murphy.home.join("sessions")).expect("murphy sessions dir");
+    let (default_id, murphy_id) = {
+        let default_store = SessionStore::open(&home).expect("default store");
+        let default_id = default_store
+            .create_session("default", "test-model", Some("default session"))
+            .expect("default session");
+        default_store
+            .append_message(&default_id, "user", "default needle message")
+            .expect("default message");
+        let murphy_store = SessionStore::open(&murphy).expect("murphy store");
+        let murphy_id = murphy_store
+            .create_session("murphy", "test-model", Some("murphy session"))
+            .expect("murphy session");
+        murphy_store
+            .append_message(&murphy_id, "user", "murphy needle message")
+            .expect("murphy message");
+        fs::write(
+            murphy.home.join("sessions-meta.json"),
+            serde_json::to_string_pretty(&json!({
+                murphy_id.clone(): { "source": "cron", "pinned": true }
+            }))
+            .unwrap(),
+        )
+        .expect("murphy meta");
+        (default_id, murphy_id)
+    };
+    let runtime = WebServer::new(config(&home)).bind().await.unwrap();
+    let api = runtime.desktop_api();
+
+    let murphy_list = api
+        .request("GET", "/api/sessions?profile=murphy", None)
+        .await
+        .unwrap();
+    assert_eq!(murphy_list["hermesIpc"], "ok", "{murphy_list}");
+    let rows = murphy_list["value"]["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], murphy_id);
+    assert_eq!(rows[0]["profile"], "murphy");
+    assert_eq!(rows[0]["pinned"], true);
+
+    let default_detail = api
+        .request(
+            "GET",
+            &format!("/api/sessions/{default_id}?profile=murphy"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(default_detail["hermesIpc"], "not-found", "{default_detail}");
+    let murphy_detail = api
+        .request(
+            "GET",
+            &format!("/api/sessions/{murphy_id}?profile=murphy"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(murphy_detail["hermesIpc"], "ok", "{murphy_detail}");
+    assert_eq!(murphy_detail["value"]["id"], murphy_id);
+    assert_eq!(murphy_detail["value"]["pinned"], true);
+
+    let murphy_status = api
+        .request("GET", "/api/status?profile=murphy", None)
+        .await
+        .unwrap();
+    assert_eq!(murphy_status["hermesIpc"], "ok", "{murphy_status}");
+    assert_eq!(murphy_status["value"]["profile"], "murphy");
+    let murphy_config = api
+        .request("GET", "/api/config?profile=murphy", None)
+        .await
+        .unwrap();
+    assert_eq!(murphy_config["hermesIpc"], "ok", "{murphy_config}");
+    let missing_config = api
+        .request("GET", "/api/config?profile=missing-profile", None)
+        .await
+        .unwrap();
+    assert_eq!(missing_config["hermesIpc"], "not-found", "{missing_config}");
+
+    let murphy_search = api
+        .request("GET", "/api/sessions/search?q=needle&profile=murphy", None)
+        .await
+        .unwrap();
+    assert_eq!(murphy_search["hermesIpc"], "ok", "{murphy_search}");
+    let hits = murphy_search["value"]["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{murphy_search}");
+    assert_eq!(hits[0]["session_id"], murphy_id);
+
+    let default_search = api
+        .request("GET", "/api/sessions/search?q=needle&profile=default", None)
+        .await
+        .unwrap();
+    let hits = default_search["value"]["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{default_search}");
+    assert_eq!(hits[0]["session_id"], default_id);
+
+    let sidebar_murphy = api
+        .request(
+            "GET",
+            "/api/profiles/sessions/sidebar?recents_profile=murphy",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sidebar_murphy["hermesIpc"], "ok", "{sidebar_murphy}");
+    let recents = sidebar_murphy["value"]["recents"]["sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(recents.len(), 1, "{sidebar_murphy}");
+    assert_eq!(recents[0]["id"], murphy_id);
+    assert_eq!(recents[0]["pinned"], true);
+    let cron = sidebar_murphy["value"]["cron"]["sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cron.len(), 1, "{sidebar_murphy}");
+    assert_eq!(cron[0]["id"], murphy_id);
+
+    let sidebar_all = api
+        .request(
+            "GET",
+            "/api/profiles/sessions/sidebar?recents_profile=all",
+            None,
+        )
+        .await
+        .unwrap();
+    let recents = sidebar_all["value"]["recents"]["sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(recents.len(), 2, "{sidebar_all}");
+
+    let missing_list = api
+        .request("GET", "/api/sessions?profile=missing-profile", None)
+        .await
+        .unwrap();
+    assert_eq!(missing_list["hermesIpc"], "not-found", "{missing_list}");
+    let missing_detail = api
+        .request(
+            "GET",
+            &format!("/api/sessions/{default_id}?profile=missing-profile"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_detail["hermesIpc"], "not-found", "{missing_detail}");
+    let missing_search = api
+        .request(
+            "GET",
+            "/api/sessions/search?q=needle&profile=missing-profile",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_search["hermesIpc"], "not-found", "{missing_search}");
+
+    drop(runtime);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn gateway_connections_and_delegation_round_trip() {
     let (home, root) = temp_home("connections");
     let runtime = WebServer::new(config(&home)).bind().await.unwrap();

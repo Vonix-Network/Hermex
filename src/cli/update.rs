@@ -106,7 +106,12 @@ pub fn update_command(
     if !apply_requested {
         return Err(operations::unsupported_effect("live update"));
     }
-    apply(home, args)
+    let output = apply(home, args)?;
+    let skew = operations::current_version_skew();
+    if let Some(guidance) = skew.guidance() {
+        return Ok(format!("{output}! {guidance}\n"));
+    }
+    Ok(output)
 }
 
 fn installed_windows_exe() -> Option<PathBuf> {
@@ -143,17 +148,7 @@ fn installed_windows_exe() -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn hermex_version_from_text(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("Hermex v") {
-            if let Some(version) = rest.split_whitespace().next() {
-                if !version.is_empty() {
-                    return Some(version.trim_end_matches(',').to_owned());
-                }
-            }
-        }
-    }
-    None
+    operations::parse_version_output(text)
 }
 
 fn version_matches_remote(local: &str, remote_tag: &str) -> bool {
@@ -514,10 +509,39 @@ fn windows_release_api_url() -> String {
         .unwrap_or_else(|_| format!("https://api.github.com/repos/{repo}/releases/latest"))
 }
 
+fn skew_guidance_lines(skew: &operations::VersionSkew, installed: &str, running: &str) -> String {
+    let mut text = String::new();
+    if let Some(guidance) = skew.guidance() {
+        text.push_str(&format!("! {guidance}\n"));
+    }
+    if skew.swap_pending {
+        text.push_str(&format!(
+            "  The installed binary is v{installed}, newer than this running build v{running}. Restart Hermex to load it; no download is needed.\n"
+        ));
+    } else if skew.out_of_sync {
+        text.push_str(&format!(
+            "  The installed binary is v{installed}, older than this running build v{running}. Reinstall or repair Hermex, or run `hermex update --yes` to replace it with the latest release.\n"
+        ));
+    }
+    text
+}
+
 #[cfg(windows)]
 fn windows_update_check(_home: &ProfileHome, exe: &std::path::Path) -> Result<String, AppError> {
-    let old_version = binary_version(exe).unwrap_or_else(|| operations::build_version().to_owned());
-    let metadata = windows_release_metadata(&windows_release_api_url())?;
+    let running_version = operations::build_version().to_owned();
+    let old_version = binary_version(exe).unwrap_or_else(|| running_version.clone());
+    let skew = operations::version_skew(&running_version, Some(&old_version));
+    let skew_lines = || skew_guidance_lines(&skew, &old_version, &running_version);
+    let metadata = match windows_release_metadata(&windows_release_api_url()) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let guidance = skew_lines();
+            if guidance.is_empty() {
+                return Err(error);
+            }
+            return Err(AppError::Config(format!("{error}\n{guidance}")));
+        }
+    };
     let tag = metadata
         .get("tag_name")
         .and_then(serde_json::Value::as_str)
@@ -526,15 +550,18 @@ fn windows_update_check(_home: &ProfileHome, exe: &std::path::Path) -> Result<St
         .map(str::to_owned)
         .ok_or_else(|| AppError::Config("release metadata has no tag_name".to_owned()))?;
     if release_is_current(&old_version, &tag) {
-        return Ok(format!(
+        let mut output = format!(
             "✓ Hermex is already up to date (v{old_version}, release {tag}). No changes made.\n"
-        ));
+        );
+        output.push_str(&skew_lines());
+        return Ok(output);
     }
     let release_url = metadata
         .get("html_url")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
     let mut output = format!("Update available: v{old_version} -> {tag}\n");
+    output.push_str(&skew_lines());
     if !release_url.is_empty() {
         output.push_str(&format!("Release: {release_url}\n"));
     }
@@ -613,9 +640,24 @@ fn windows_self_update(
     let sha_url = asset_url("hermex-windows-x64.zip.sha256");
     if release_is_current(&old_version, &tag) {
         ui.step_done(0, &format!("Hermex {tag} is the installed release"));
-        let message = format!(
+        let skew = operations::version_skew(operations::build_version(), Some(&old_version));
+        let mut message = format!(
             "→ Checking for updates...\n✓ Hermex is already up to date (v{old_version}, release {tag}). No changes made.\n"
         );
+        if let Some(guidance) = skew.guidance() {
+            message.push_str(&format!("! {guidance}\n"));
+        }
+        if skew.swap_pending {
+            message.push_str(&format!(
+                "  Restart Hermex to load the installed v{old_version} binary (running v{}).\n",
+                skew.running
+            ));
+        } else if skew.out_of_sync {
+            message.push_str(&format!(
+                "  Reinstall or repair Hermex so the running v{} and installed v{old_version} match.\n",
+                skew.running
+            ));
+        }
         if !ui.interactive {
             // The plain lines above are the complete single-run output; avoid waiting for a key.
         } else {
@@ -1010,6 +1052,10 @@ Write-Output $out
     if !no_gateway_restart {
         output.push_str("↻ Gateway restart requested (recorded locally)\n");
     }
+    output.push_str(&format!(
+        "Restart Hermex to load v{new_version} (this process is still running v{}).\n",
+        operations::build_version()
+    ));
     Ok(output)
 }
 
@@ -1502,7 +1548,9 @@ fn rollback(home: &ProfileHome, target: &str) -> Result<String, AppError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_matches_release_tag, release_is_current, version_matches_remote};
+    use super::{
+        build_matches_release_tag, release_is_current, skew_guidance_lines, version_matches_remote,
+    };
 
     #[test]
     fn matches_release_and_patch_tags_for_base_version() {
@@ -1537,6 +1585,24 @@ mod tests {
         // Newer upstream core beats any patch of the older core.
         assert!(!release_is_current("1.1.2-p9-rs", "v1.1.3-rs"));
         assert!(release_is_current("1.1.3-rs", "v1.1.2-p9-rs"));
+    }
+
+    #[test]
+    fn skew_guidance_names_restart_or_repair() {
+        let swapped = crate::operations::version_skew("1.1.2-p2-rs", Some("1.1.2-p3-rs"));
+        let swapped_lines = skew_guidance_lines(&swapped, "1.1.2-p3-rs", "1.1.2-p2-rs");
+        assert!(swapped_lines.contains("Restart Hermex to load the update"));
+        assert!(swapped_lines.contains("newer than this running build"));
+        assert!(!swapped_lines.contains("Reinstall or repair"));
+
+        let stale = crate::operations::version_skew("1.1.2-p3-rs", Some("1.1.2-p2-rs"));
+        let stale_lines = skew_guidance_lines(&stale, "1.1.2-p2-rs", "1.1.2-p3-rs");
+        assert!(stale_lines.contains("Reinstall or repair Hermex"));
+        assert!(stale_lines.contains("older than this running build"));
+        assert!(!stale_lines.contains("Restart Hermex to load"));
+
+        let same = crate::operations::version_skew("1.1.2-p3-rs", Some("1.1.2-p3-rs"));
+        assert!(skew_guidance_lines(&same, "1.1.2-p3-rs", "1.1.2-p3-rs").is_empty());
     }
 
     #[test]

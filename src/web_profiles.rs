@@ -9,8 +9,164 @@ use crate::web_common::{
 };
 use crate::web_server::{Request, Response};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+const PROFILE_CACHE_TTL: Duration = Duration::from_secs(5);
+const PROFILE_CACHE_MAX: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+fn sensitive_stamp(path: &Path) -> Option<FileStamp> {
+    match file_stamp(path) {
+        Some(stamp) => Some(stamp),
+        None => Some(FileStamp {
+            len: 0,
+            modified: None,
+        }),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProfileFingerprint(Vec<(String, Vec<Option<FileStamp>>)>);
+
+/// Fingerprint of every input a profile-scoped read can observe. Ordered so `all` scans and
+/// single-profile scans produce different stamps.
+fn profile_fingerprint(root: &ProfileHome, targets: &[ProfileHome]) -> ProfileFingerprint {
+    let active = root
+        .active_profile()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| root.name.clone());
+    let names = profile_lifecycle::list_profiles(&root.root)
+        .unwrap_or_else(|_| vec!["default".to_owned()])
+        .join(",");
+    let mut entries = targets
+        .iter()
+        .map(|profile| {
+            let state = profile.state_path();
+            let wal = with_suffix(&state, "-wal");
+            let config = profile.config_path();
+            let env_file = profile.home.join(".env");
+            let skills = profile.home.join("skills");
+            let meta = profile.home.join("profile.yaml");
+            let stamps = vec![
+                file_stamp(&state),
+                file_stamp(&wal),
+                sensitive_stamp(&config),
+                sensitive_stamp(&meta),
+                sensitive_stamp(&env_file),
+                file_stamp(&skills),
+                file_stamp(&profile.home.join("sessions-meta.json")),
+                file_stamp(&profile.home.join("projects.db")),
+            ];
+            (profile.name.clone(), stamps)
+        })
+        .collect::<Vec<_>>();
+    entries.push((format!("__active__:{active}"), Vec::new()));
+    entries.push((format!("__list__:{names}"), Vec::new()));
+    ProfileFingerprint(entries)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
+}
+
+struct ProfileCacheEntry {
+    key: String,
+    fingerprint: ProfileFingerprint,
+    at: Instant,
+    value: Value,
+}
+
+static PROFILE_CACHE: std::sync::Mutex<Vec<ProfileCacheEntry>> = std::sync::Mutex::new(Vec::new());
+static PROFILE_CACHE_REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn clear_profile_cache() {
+    if let Ok(mut cache) = PROFILE_CACHE.lock() {
+        cache.clear();
+    }
+}
+
+fn cache_lookup(key: &str, fingerprint: &ProfileFingerprint) -> Option<Value> {
+    let now = Instant::now();
+    let mut cache = PROFILE_CACHE.lock().ok()?;
+    cache.retain(|entry| now.saturating_duration_since(entry.at) < PROFILE_CACHE_TTL);
+    cache
+        .iter()
+        .find(|entry| entry.key == key && entry.fingerprint == *fingerprint)
+        .map(|entry| entry.value.clone())
+}
+
+fn cache_store(key: String, fingerprint: ProfileFingerprint, value: &Value) {
+    if let Ok(mut cache) = PROFILE_CACHE.lock() {
+        cache.retain(|entry| entry.key != key || entry.fingerprint != fingerprint);
+        cache.push(ProfileCacheEntry {
+            key,
+            fingerprint,
+            at: Instant::now(),
+            value: value.clone(),
+        });
+        if cache.len() > PROFILE_CACHE_MAX {
+            let excess = cache.len() - PROFILE_CACHE_MAX;
+            cache.drain(0..excess);
+        }
+    }
+}
+
+/// Acquire the singleflight refresh lock after a fast-path cache check. Returns the existing
+/// cached payload when another caller populated the same fingerprint while we waited.
+fn begin_profile_scan(
+    key: &str,
+    fingerprint: &ProfileFingerprint,
+) -> (
+    std::sync::MutexGuard<'static, ()>,
+    Option<Value>,
+) {
+    if let Some(cached) = cache_lookup(key, fingerprint) {
+        let guard = PROFILE_CACHE_REFRESH
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        return (guard, Some(cached));
+    }
+    let guard = PROFILE_CACHE_REFRESH
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let cached = cache_lookup(key, fingerprint);
+    (guard, cached)
+}
+
+fn query_cache_key(request: &Request) -> String {
+    // Query order is not semantic; normalize so `?a=1&b=2` and `?b=2&a=1` share an entry.
+    let mut pairs: BTreeMap<&str, &str> = BTreeMap::new();
+    for (name, value) in &request.query {
+        pairs.insert(name.as_str(), value.as_str());
+    }
+    let mut key = request.path.clone();
+    for (name, value) in pairs {
+        key.push('\u{1f}');
+        key.push_str(name);
+        key.push('=');
+        key.push_str(value);
+    }
+    key
+}
 
 fn resolve(root: &ProfileHome, name: &str) -> Result<ProfileHome, Response> {
     let name = name.trim();
@@ -46,7 +202,9 @@ fn write_meta(profile: &ProfileHome, meta: &Value) -> Result<(), String> {
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    crate::web_common::atomic_write_text(&meta_path(profile), &text)
+    let result = crate::web_common::atomic_write_text(&meta_path(profile), &text);
+    clear_profile_cache();
+    result
 }
 
 fn soul_content(profile: &ProfileHome) -> (String, bool) {
@@ -115,16 +273,22 @@ fn profile_payload(root: &ProfileHome, name: &str) -> Value {
 fn profiles_root(request: &Request, root: &ProfileHome) -> Response {
     match request.method.as_str() {
         "GET" | "HEAD" => {
+            let key = format!("profiles:{}", root.root.display());
+            let targets = profile_targets(root, Some(&root.name));
+            let fingerprint = profile_fingerprint(root, &targets);
+            let (_refresh, cached) = begin_profile_scan(&key, &fingerprint);
+            if let Some(cached) = cached {
+                return Response::json(200, &cached);
+            }
             let names = profile_lifecycle::list_profiles(&root.root)
                 .unwrap_or_else(|_| vec!["default".to_owned()]);
             let profiles: Vec<Value> = names
                 .iter()
                 .map(|name| profile_payload(root, name))
                 .collect();
-            Response::json(
-                200,
-                &json!({"profiles": profiles, "unfinished_deletes": []}),
-            )
+            let payload = json!({"profiles": profiles, "unfinished_deletes": []});
+            cache_store(key, fingerprint, &payload);
+            Response::json(200, &payload)
         }
         "POST" => create_profile_route(request, root),
         _ => detail(405, "Method Not Allowed"),
@@ -744,6 +908,7 @@ fn normalize_mcp_server(
 }
 
 fn create_profile_route(request: &Request, root: &ProfileHome) -> Response {
+    clear_profile_cache();
     let body = match json_body(request) {
         Ok(body) => body,
         Err(response) => return response,
@@ -1283,6 +1448,7 @@ fn is_active_session(session: &crate::persistence::SessionSummary, now: i64) -> 
 
 fn session_row(
     profile: &ProfileHome,
+    meta: &serde_json::Map<String, Value>,
     session: &crate::persistence::SessionSummary,
     now: i64,
 ) -> Value {
@@ -1301,7 +1467,7 @@ fn session_row(
         "last_active": session.last_active_at,
         "is_active": is_active_session(session, now),
     });
-    crate::web_sessions::apply_session_meta(profile, &mut row);
+    crate::web_sessions::apply_session_meta_with_meta(meta, &mut row);
     row
 }
 
@@ -1309,6 +1475,13 @@ fn sessions_routes(request: &Request, root: &ProfileHome, rest: &str) -> Respons
     if rest == "sessions/sidebar" {
         if let Err(response) = require_method(request, &["GET"]) {
             return response;
+        }
+        let cache_key = query_cache_key(request);
+        let cache_targets = profile_targets(root, query_value(request, "recents_profile").as_deref());
+        let cache_fingerprint = profile_fingerprint(root, &cache_targets);
+        let (_refresh, cached) = begin_profile_scan(&cache_key, &cache_fingerprint);
+        if let Some(cached) = cached {
+            return Response::json(200, &cached);
         }
         fn csv_values(raw: Option<String>) -> Vec<String> {
             raw.unwrap_or_default()
@@ -1417,16 +1590,16 @@ fn sessions_routes(request: &Request, root: &ProfileHome, rest: &str) -> Respons
                         );
                         eligible.sort_by(recency_sort);
                         for session in eligible.into_iter().take(recents_limit) {
-                            rows.push(session_row(&profile, &session, now));
+                            rows.push(session_row(&profile, &meta, &session, now));
                         }
                         cron.sort_by(recency_sort);
                         for session in cron.into_iter().take(cron_limit) {
-                            cron_rows.push(session_row(&profile, &session, now));
+                            cron_rows.push(session_row(&profile, &meta, &session, now));
                         }
                         messaging.sort_by(recency_sort);
                         messaging_total += messaging.len();
                         for session in messaging.into_iter().take(messaging_limit) {
-                            messaging_rows.push(session_row(&profile, &session, now));
+                            messaging_rows.push(session_row(&profile, &meta, &session, now));
                         }
                     }
                     Err(error) => {
@@ -1465,20 +1638,21 @@ fn sessions_routes(request: &Request, root: &ProfileHome, rest: &str) -> Respons
             right.cmp(&left)
         });
         messaging_rows.truncate(messaging_limit);
-        return Response::json(
-            200,
-            &json!({
-                "recents": {
-                    "sessions": rows,
-                    "profiles_truncated": Value::Object(truncated),
-                    "profiles_usage": Value::Object(usage),
-                },
-                "cron": {"sessions": cron_rows},
-                "messaging": {"sessions": messaging_rows, "total": messaging_total},
-                "errors": errors,
-                "storage": [],
-            }),
-        );
+        let payload = json!({
+            "recents": {
+                "sessions": rows,
+                "profiles_truncated": Value::Object(truncated),
+                "profiles_usage": Value::Object(usage),
+            },
+            "cron": {"sessions": cron_rows},
+            "messaging": {"sessions": messaging_rows, "total": messaging_total},
+            "errors": errors,
+            "storage": [],
+        });
+        if errors.is_empty() {
+            cache_store(cache_key, cache_fingerprint, &payload);
+        }
+        return Response::json(200, &payload);
     }
     if rest == "sessions/pull-requests" {
         if let Err(response) = require_method(request, &["POST"]) {
@@ -1538,6 +1712,13 @@ fn sessions_routes(request: &Request, root: &ProfileHome, rest: &str) -> Respons
     if rest == "sessions" {
         if let Err(response) = require_method(request, &["GET"]) {
             return response;
+        }
+        let cache_key = query_cache_key(request);
+        let cache_targets = profile_targets(root, query_value(request, "profile").as_deref());
+        let cache_fingerprint = profile_fingerprint(root, &cache_targets);
+        let (_refresh, cached) = begin_profile_scan(&cache_key, &cache_fingerprint);
+        if let Some(cached) = cached {
+            return Response::json(200, &cached);
         }
         let limit = match query_value(request, "limit") {
             Some(raw) => match raw.parse::<i64>() {
@@ -1644,7 +1825,7 @@ fn sessions_routes(request: &Request, root: &ProfileHome, rest: &str) -> Respons
                                     continue;
                                 }
                             }
-                            let row = session_row(&profile, &session, now);
+                            let row = session_row(&profile, &meta, &session, now);
                             if !search.is_empty() {
                                 let title = row
                                     .get("title")
@@ -1710,6 +1891,9 @@ fn sessions_routes(request: &Request, root: &ProfileHome, rest: &str) -> Respons
             if let Some(object) = payload.as_object_mut() {
                 object.insert("search".to_owned(), json!(search_raw.trim()));
             }
+        }
+        if errors.is_empty() {
+            cache_store(cache_key, cache_fingerprint, &payload);
         }
         return Response::json(200, &payload);
     }
@@ -2023,6 +2207,7 @@ fn active(request: &Request, root: &ProfileHome) -> Response {
                     Err(error) => return detail(500, error),
                 }
             }
+            clear_profile_cache();
             Response::json(200, &json!({"ok": true, "active": profile.name}))
         }
         _ => detail(405, "Method Not Allowed"),
@@ -2045,6 +2230,7 @@ fn rename(request: &Request, root: &ProfileHome, profile: &ProfileHome) -> Respo
     };
     match profile_lifecycle::rename_profile(&root.root, &profile.name, new_name) {
         Ok(renamed) => {
+            clear_profile_cache();
             let display_name = if renamed.is_default() {
                 Some(new_name.trim().to_owned())
             } else {
@@ -2065,7 +2251,9 @@ fn delete(request: &Request, root: &ProfileHome, profile: &ProfileHome) -> Respo
     if let Err(response) = require_method(request, &["DELETE"]) {
         return response;
     }
-    match profile_lifecycle::delete_profile(&root.root, &profile.name) {
+    let result = profile_lifecycle::delete_profile(&root.root, &profile.name);
+    clear_profile_cache();
+    match result {
         Ok(path) => Response::json(200, &json!({"ok": true, "path": path.to_string_lossy()})),
         Err(error) => error_response(error),
     }
@@ -2170,7 +2358,9 @@ fn import(request: &Request, root: &ProfileHome) -> Response {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    match profile_lifecycle::import_profile(&root.root, Path::new(archive), name) {
+    let imported = profile_lifecycle::import_profile(&root.root, Path::new(archive), name);
+    clear_profile_cache();
+    match imported {
         Ok(profile) => {
             let overlay_path = profile.home.join("desktop.json");
             let desktop = if overlay_path.is_file() {
@@ -2321,6 +2511,13 @@ fn projects_tree(request: &Request, root: &ProfileHome) -> Response {
     if let Err(response) = require_method(request, &["GET"]) {
         return response;
     }
+    let cache_key = query_cache_key(request);
+    let cache_targets = profile_targets(root, query_value(request, "profile").as_deref());
+    let cache_fingerprint = profile_fingerprint(root, &cache_targets);
+    let (_refresh, cached) = begin_profile_scan(&cache_key, &cache_fingerprint);
+    if let Some(cached) = cached {
+        return Response::json(200, &cached);
+    }
     let preview_limit = query_value(request, "preview_limit")
         .and_then(|raw| raw.parse::<usize>().ok())
         .unwrap_or(3);
@@ -2391,6 +2588,7 @@ fn projects_tree(request: &Request, root: &ProfileHome) -> Response {
             }
         }
         let meta = read_session_meta(&profile);
+        let usage_by_session = store.usage_totals_all().unwrap_or_default();
         for session in sessions {
             let entry = meta.get(&session.id).cloned().unwrap_or(Value::Null);
             if entry
@@ -2459,8 +2657,11 @@ fn projects_tree(request: &Request, root: &ProfileHome) -> Response {
                     )
                 };
             scoped_session_ids.push(session.id.clone());
-            let row = session_row(&profile, &session, now);
-            let usage = store.usage(&session.id).unwrap_or_default();
+            let row = session_row(&profile, &meta, &session, now);
+            let usage = usage_by_session
+                .get(&session.id)
+                .copied()
+                .unwrap_or_default();
             let index = match projects
                 .iter()
                 .position(|project| project.merge_key == merge_key)
@@ -2500,15 +2701,16 @@ fn projects_tree(request: &Request, root: &ProfileHome) -> Response {
         .into_iter()
         .map(|project| project.into_json(preview_limit))
         .collect();
-    Response::json(
-        200,
-        &json!({
-            "projects": projects,
-            "active_id": null,
-            "scoped_session_ids": scoped_session_ids,
-            "errors": errors,
-        }),
-    )
+    let payload = json!({
+        "projects": projects,
+        "active_id": null,
+        "scoped_session_ids": scoped_session_ids,
+        "errors": errors,
+    });
+    if errors.is_empty() {
+        cache_store(cache_key, cache_fingerprint, &payload);
+    }
+    Response::json(200, &payload)
 }
 
 fn read_session_meta(profile: &ProfileHome) -> serde_json::Map<String, Value> {
@@ -2517,4 +2719,81 @@ fn read_session_meta(profile: &ProfileHome) -> serde_json::Map<String, Value> {
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_home(label: &str) -> (ProfileHome, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "hermex-profiles-cache-{}-{label}-{}",
+            std::process::id(),
+            crate::web_common::random_hex(4)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("temp root");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private root");
+        }
+        let home = ProfileHome {
+            root: root.clone(),
+            home: root.clone(),
+            name: "default".to_owned(),
+        };
+        home.ensure().expect("profile home");
+        (home, root)
+    }
+
+    #[test]
+    fn profile_fingerprint_tracks_metadata_changes() {
+        let (home, root) = temp_home("fingerprint");
+        let targets = vec![home.clone()];
+        let before = profile_fingerprint(&home, &targets);
+        fs::write(home.state_path(), b"state").expect("write state");
+        let after = profile_fingerprint(&home, &targets);
+        assert_ne!(before, after, "state.db stamp must change fingerprint");
+        let stable = profile_fingerprint(&home, &targets);
+        assert_eq!(after, stable, "unchanged metadata yields the same fingerprint");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn query_cache_key_is_order_independent() {
+        let mut first = Request::for_test(
+            "GET",
+            "/api/profiles/sessions/sidebar",
+            vec![
+                ("a".to_owned(), "1".to_owned()),
+                ("b".to_owned(), "2".to_owned()),
+            ],
+        );
+        let reordered = Request::for_test(
+            "GET",
+            "/api/profiles/sessions/sidebar",
+            vec![
+                ("b".to_owned(), "2".to_owned()),
+                ("a".to_owned(), "1".to_owned()),
+            ],
+        );
+        assert_eq!(query_cache_key(&first), query_cache_key(&reordered));
+        first.query.push(("c".to_owned(), "3".to_owned()));
+        assert_ne!(query_cache_key(&first), query_cache_key(&reordered));
+    }
+
+    #[test]
+    fn profile_cache_reuses_only_matching_fingerprint_and_clears() {
+        let key = "profiles:test-key".to_owned();
+        let fp = ProfileFingerprint(vec![("default".to_owned(), Vec::new())]);
+        clear_profile_cache();
+        assert!(cache_lookup(&key, &fp).is_none());
+        cache_store(key.clone(), fp.clone(), &json!({"profiles": ["default"]}));
+        assert_eq!(cache_lookup(&key, &fp).unwrap()["profiles"][0], "default");
+        let other = ProfileFingerprint(vec![("other".to_owned(), Vec::new())]);
+        assert!(cache_lookup(&key, &other).is_none());
+        clear_profile_cache();
+        assert!(cache_lookup(&key, &fp).is_none());
+    }
 }

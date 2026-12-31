@@ -35,13 +35,18 @@ fn meta_entry<'a>(meta: &'a Map<String, Value>, session_id: &str) -> &'a Value {
 
 /// Sidecar flags exposed by the upstream desktop contract. `hidden` is also persisted durably
 /// in the store's `state_meta` for default-list filtering; the sidecar keeps all flags observable
-/// across non-owned detail/list reads.
+/// across non-owned detail/list reads. Callers that project many rows should load the sidecar
+/// once with [`load_meta`] and pass it to [`apply_session_meta_with_meta`].
 pub fn apply_session_meta(home: &ProfileHome, session: &mut Value) {
+    let meta = load_meta(home);
+    apply_session_meta_with_meta(&meta, session);
+}
+
+pub(crate) fn apply_session_meta_with_meta(meta: &Map<String, Value>, session: &mut Value) {
     let Some(id) = session.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return;
     };
-    let meta = load_meta(home);
-    let entry = meta_entry(&meta, &id);
+    let entry = meta_entry(meta, &id);
     let Some(object) = session.as_object_mut() else {
         return;
     };

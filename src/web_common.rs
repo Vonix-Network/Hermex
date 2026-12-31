@@ -64,6 +64,144 @@ pub(crate) fn root_of(home: &ProfileHome) -> ProfileHome {
     }
 }
 
+/// The `/api/profiles/` suffix of *pathname* (trailing slashes dropped), or `""` for any other
+/// path. Mirrors upstream `profileRouteSuffix` / the gateway's profile collection table.
+pub fn profile_route_suffix(pathname: &str) -> &str {
+    pathname
+        .trim_end_matches('/')
+        .strip_prefix("/api/profiles/")
+        .unwrap_or("")
+}
+
+/// The `/api/profiles/<suffix>` collection route served by *method*, or null/None when the path
+/// names a profile (or is not a `/api/profiles/` collection path at all). With `method = None`,
+/// any listed suffix counts as its collection, matching upstream callers that only have a path.
+pub fn profile_collection_route(pathname: &str, method: Option<&str>) -> Option<&'static str> {
+    let suffix = profile_route_suffix(pathname);
+    let allowed: &[&str] = match suffix {
+        "active" => &["GET", "POST"],
+        "import" => &["POST"],
+        "projects/tree" => &["GET"],
+        "sessions" => &["GET"],
+        "sessions/pull-requests" => &["POST"],
+        "sessions/sidebar" => &["GET"],
+        _ => return None,
+    };
+    let Some(method) = method else {
+        return Some(match suffix {
+            "active" => "active",
+            "import" => "import",
+            "projects/tree" => "projects/tree",
+            "sessions" => "sessions",
+            "sessions/pull-requests" => "sessions/pull-requests",
+            _ => "sessions/sidebar",
+        });
+    };
+    if allowed
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(method.trim()))
+    {
+        Some(match suffix {
+            "active" => "active",
+            "import" => "import",
+            "projects/tree" => "projects/tree",
+            "sessions" => "sessions",
+            "sessions/pull-requests" => "sessions/pull-requests",
+            _ => "sessions/sidebar",
+        })
+    } else {
+        None
+    }
+}
+
+fn decode_query_key(key: &str) -> String {
+    let bytes = key.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' if index + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
+                if let Some(byte) = hex.and_then(|text| u8::from_str_radix(text, 16).ok()) {
+                    out.push(byte);
+                    index += 3;
+                    continue;
+                }
+                out.push(bytes[index]);
+                index += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_has_profile(query: &str) -> bool {
+    query.split('&').any(|pair| {
+        let key = pair.split('=').next().unwrap_or("");
+        decode_query_key(key).eq_ignore_ascii_case("profile")
+    })
+}
+
+fn percent_encode_profile(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Append the ambient profile to a local/shared-backend REST path, matching upstream
+/// `pathWithProfileScope`: an explicit `profile` query or a profile-named `/api/profiles/<name>`
+/// path is left alone; profile collection routes stay scopeable; an empty profile is a no-op.
+pub fn path_with_profile_scope(path: &str, profile: Option<&str>, method: Option<&str>) -> String {
+    let Some(profile) = profile.map(str::trim).filter(|value| !value.is_empty()) else {
+        return path.to_owned();
+    };
+    if path.is_empty() {
+        return path.to_owned();
+    }
+    let (without_fragment, fragment) = match path.split_once('#') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (path, None),
+    };
+    let (pathname, query) = match without_fragment.split_once('?') {
+        Some((head, tail)) => (head, tail),
+        None => (without_fragment, ""),
+    };
+    if query_has_profile(query)
+        || (!profile_route_suffix(pathname).is_empty()
+            && profile_collection_route(pathname, method).is_none())
+    {
+        return path.to_owned();
+    }
+    let mut scoped = String::with_capacity(without_fragment.len() + 16);
+    scoped.push_str(pathname);
+    scoped.push('?');
+    if !query.is_empty() {
+        scoped.push_str(query);
+        scoped.push('&');
+    }
+    scoped.push_str("profile=");
+    scoped.push_str(&percent_encode_profile(profile));
+    if let Some(fragment) = fragment {
+        scoped.push('#');
+        scoped.push_str(fragment);
+    }
+    scoped
+}
+
 pub(crate) fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -527,4 +665,144 @@ pub(crate) fn action_status(home: &ProfileHome, name: &str, lines: usize) -> Res
         "pid": pid,
         "lines": tail_lines(&log_path, lines),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{path_with_profile_scope, profile_collection_route, profile_route_suffix};
+
+    #[test]
+    fn profile_scope_matches_upstream_collection_rules() {
+        assert_eq!(
+            path_with_profile_scope("/api/sessions", Some("work"), Some("GET")),
+            "/api/sessions?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope(
+                "/api/config?include_defaults=false",
+                Some("work"),
+                Some("GET")
+            ),
+            "/api/config?include_defaults=false&profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope(
+                "/api/sessions/search?q=hi&profile=other",
+                Some("work"),
+                Some("GET")
+            ),
+            "/api/sessions/search?q=hi&profile=other"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/config?%70rofile=other", Some("work"), Some("GET")),
+            "/api/config?%70rofile=other"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/work", Some("default"), Some("GET")),
+            "/api/profiles/work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/sessions", Some("work"), Some("GET")),
+            "/api/profiles/sessions?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope(
+                "/api/profiles/sessions/sidebar?recents_profile=all",
+                Some("work"),
+                Some("GET")
+            ),
+            "/api/profiles/sessions/sidebar?recents_profile=all&profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/sessions/abc", Some("work"), Some("GET")),
+            "/api/profiles/sessions/abc"
+        );
+        assert_eq!(
+            path_with_profile_scope(
+                "/api/profiles/sessions/pull-requests",
+                Some("work"),
+                Some("POST")
+            ),
+            "/api/profiles/sessions/pull-requests?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/import", Some("work"), Some("POST")),
+            "/api/profiles/import?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/import", Some("work"), Some("GET")),
+            "/api/profiles/import"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/active", Some("work"), Some("GET")),
+            "/api/profiles/active?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/profiles/active/", Some("work"), Some("POST")),
+            "/api/profiles/active/?profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope(
+                "/api/profiles/projects/tree?preview_limit=3",
+                Some("work"),
+                Some("GET")
+            ),
+            "/api/profiles/projects/tree?preview_limit=3&profile=work"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/sessions", None, Some("GET")),
+            "/api/sessions"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/sessions", Some("  "), Some("GET")),
+            "/api/sessions"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/sessions#frag", Some("work"), Some("GET")),
+            "/api/sessions?profile=work#frag"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/status?profile=work&x=1", Some("other"), Some("GET")),
+            "/api/status?profile=work&x=1"
+        );
+        assert_eq!(
+            path_with_profile_scope("/api/sessions", Some("my profile"), Some("GET")),
+            "/api/sessions?profile=my%20profile"
+        );
+    }
+
+    #[test]
+    fn profile_route_helpers_distinguish_collections_and_profile_names() {
+        assert_eq!(profile_route_suffix("/api/profiles/work/"), "work");
+        assert_eq!(profile_route_suffix("/api/profiles"), "");
+        assert_eq!(profile_route_suffix("/api/sessions"), "");
+        assert_eq!(
+            profile_collection_route("/api/profiles/sessions", Some("GET")),
+            Some("sessions")
+        );
+        assert_eq!(
+            profile_collection_route("/api/profiles/sessions/sidebar", Some("get")),
+            Some("sessions/sidebar")
+        );
+        assert_eq!(
+            profile_collection_route("/api/profiles/sessions/abc", Some("GET")),
+            None
+        );
+        assert_eq!(
+            profile_collection_route("/api/profiles/sessions", Some("POST")),
+            None
+        );
+        assert_eq!(
+            profile_collection_route("/api/profiles/import", Some("POST")),
+            Some("import")
+        );
+        assert_eq!(
+            profile_collection_route("/api/profiles/import", Some("GET")),
+            None
+        );
+        assert_eq!(
+            profile_collection_route("/api/profiles/active", None),
+            Some("active")
+        );
+    }
 }

@@ -522,7 +522,36 @@ pub fn updates_apply() -> Value {
         .code()
         .map(|code| code.to_string())
         .unwrap_or_else(|| "signal".to_owned());
-    classify_updater_run(output.status.success(), &status_label, &combined)
+    let result = classify_updater_run(output.status.success(), &status_label, &combined);
+    attach_skew_to_updater_result(
+        result,
+        &hermes_agent_rs::operations::current_version_skew_refreshed(),
+    )
+}
+
+/// Add running-vs-on-disk skew fields and guidance to an updater apply result. A swap-pending
+/// install is still reported as updated (the user only needs a restart); an out-of-sync install
+/// keeps the updater result but gets the repair guidance in its message.
+fn attach_skew_to_updater_result(mut result: Value, skew: &hermes_agent_rs::operations::VersionSkew) -> Value {
+    let Some(object) = result.as_object_mut() else {
+        return result;
+    };
+    let guidance = skew.guidance();
+    object.insert("runningVersion".into(), json!(skew.running));
+    object.insert("installedVersion".into(), json!(skew.on_disk));
+    object.insert("bundleSwapPending".into(), json!(skew.swap_pending));
+    object.insert("bundleOutOfSync".into(), json!(skew.out_of_sync));
+    if let Some(guidance) = guidance {
+        object.insert("skewMessage".into(), json!(guidance));
+        if object.get("message").and_then(Value::as_str).is_some() {
+            let combined = format!(
+                "{} {guidance}",
+                object.get("message").and_then(Value::as_str).unwrap_or("")
+            );
+            object.insert("message".into(), json!(combined.trim()));
+        }
+    }
+    result
 }
 
 fn release_entry(payload: &Value) -> Option<(String, String)> {
@@ -1044,6 +1073,34 @@ mod tests {
         assert_eq!(value["updateAvailable"], true);
         assert_eq!(value["latestTag"], "v1.1.2-p2-rs");
         assert_eq!(value["releaseUrl"], "latest");
+    }
+
+    #[test]
+    fn updater_result_carries_skew_guidance() {
+        let swapped = hermes_agent_rs::operations::version_skew("1.1.2-p2-rs", Some("1.1.2-p3-rs"));
+        let result = attach_skew_to_updater_result(
+            json!({"ok": true, "updateAvailable": false, "message": "Hermex is already up to date."}),
+            &swapped,
+        );
+        assert_eq!(result["bundleSwapPending"], true);
+        assert_eq!(result["bundleOutOfSync"], false);
+        assert_eq!(result["installedVersion"], "1.1.2-p3-rs");
+        assert!(result["message"]
+            .as_str()
+            .unwrap()
+            .contains("Restart Hermex to load the update"));
+
+        let stale = hermes_agent_rs::operations::version_skew("1.1.2-p3-rs", Some("1.1.2-p2-rs"));
+        let result = attach_skew_to_updater_result(
+            json!({"ok": false, "manual": true, "message": "source build"}),
+            &stale,
+        );
+        assert_eq!(result["bundleSwapPending"], false);
+        assert_eq!(result["bundleOutOfSync"], true);
+        assert!(result["message"]
+            .as_str()
+            .unwrap()
+            .contains("Reinstall or repair Hermex"));
     }
 
     #[test]

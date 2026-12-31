@@ -389,6 +389,16 @@ fn update_channel_metadata_receipt_and_rollback() {
     let value: Value = serde_json::from_str(&check).unwrap();
     assert_eq!(value["command"], "update");
     assert_eq!(value["mode"], "check");
+    assert_eq!(
+        value["running_version"],
+        hermes_agent_rs::operations::RELEASE_VERSION
+    );
+    assert_eq!(
+        value["installed_version"],
+        hermes_agent_rs::operations::RELEASE_VERSION
+    );
+    assert_eq!(value["bundleSwapPending"], false);
+    assert_eq!(value["bundleOutOfSync"], false);
 
     let apply = success(&home.run(&["update", "--yes", "--no-gateway-restart"]));
     assert!(apply.contains("up to date"), "{apply}");
@@ -480,6 +490,71 @@ fn pm_local_lifecycle_and_bundle_refusal() {
     assert!(!bundle.status.success());
     assert!(stderr(&bundle).contains("unsupported effect: package bundle staging"));
     assert!(!bundle_out.exists(), "bundle output must not be created");
+}
+
+#[cfg(windows)]
+#[test]
+fn update_check_reports_newer_and_older_on_disk_skew_for_fixture_binary() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let _guard = serial();
+    let home = TempHome::new("update-skew");
+    let bin_dir = home.root.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fixture = PathBuf::from(env!("CARGO_BIN_EXE_hermex_plugin_fixture"));
+    let target = bin_dir.join("hermex.exe");
+    fs::copy(&fixture, &target).unwrap();
+
+    let run_with_release = |fixture_version: &str| -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("mock release listener");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0u8; 2048];
+                let _ = stream.read(&mut buffer);
+                let body = r#"{"tag_name":"v1.1.2-p99-rs","html_url":"https://example.invalid/release","assets":[]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let output = Command::new(HERMES)
+            .env("HERMEX_HOME", &home.root)
+            .env_remove("HERMES_IGNORE_USER_CONFIG")
+            .env("HERMEX_UPDATE_TARGET", &target)
+            .env(
+                "HERMEX_UPDATE_API_URL",
+                format!("http://127.0.0.1:{port}/release.json"),
+            )
+            .env("FIXTURE_HERMEX_VERSION", fixture_version)
+            .args(["update", "--check"])
+            .output()
+            .expect("update check against fixture binary");
+        let _ = server.join();
+        format!("{}{}", stdout(&output), stderr(&output))
+    };
+
+    let newer = run_with_release("1.1.2-p99-rs");
+    assert!(newer.contains("already up to date"), "{newer}");
+    assert!(
+        newer.contains("Restart Hermex to load the update")
+            || newer.contains("newer than this running build"),
+        "{newer}"
+    );
+
+    let older = run_with_release("1.0.0-rs");
+    assert!(
+        older.contains("Update available: v1.0.0-rs -> v1.1.2-p99-rs"),
+        "{older}"
+    );
+    assert!(
+        older.contains("older than this running build")
+            || older.contains("Reinstall or repair Hermex"),
+        "{older}"
+    );
 }
 
 #[test]

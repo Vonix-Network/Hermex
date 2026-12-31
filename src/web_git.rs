@@ -10,12 +10,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
+const STATUS_CACHE_TTL: Duration = Duration::from_secs(3);
+const STATUS_CACHE_MAX: usize = 32;
 const GH_ERR_TAIL_CHARS: usize = 400;
 const UNTRACKED_LINE_MAX_BYTES: u64 = 1024 * 1024;
 const UNTRACKED_SCAN_CAP: usize = 500;
@@ -26,6 +28,13 @@ const PR_QUERY_BRANCH_CAP: usize = 300;
 const GH_AUTH_TTL: Duration = Duration::from_secs(300);
 
 static GH_AUTH_CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
+static STATUS_CACHE: Mutex<Vec<(PathBuf, Instant, Value)>> = Mutex::new(Vec::new());
+
+fn invalidate_status_cache() {
+    if let Ok(mut cache) = STATUS_CACHE.lock() {
+        cache.clear();
+    }
+}
 
 fn detail_error(status: u16, detail: impl Into<Value>) -> Response {
     Response::json(status, &json!({"detail": detail.into()}))
@@ -50,40 +59,26 @@ fn noninteractive_env() -> Vec<(String, String)> {
     env
 }
 
-fn run_program(
-    program: &str,
-    args: &[String],
-    cwd: &Path,
-    timeout: Duration,
-) -> Option<(i32, String, String)> {
-    let mut child = Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .env_clear()
-        .envs(noninteractive_env())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
+fn drain_pipe<R: Read + Send + 'static>(mut pipe: R) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = pipe.read_to_end(&mut buffer);
+        let _ = sender.send(buffer);
+    });
+    receiver
+}
+
+/// Wait for a child while reader threads drain stdout/stderr concurrently. Reading only after
+/// `try_wait` succeeds deadlocks any program that writes more than the OS pipe buffer (git diff /
+/// status on large repos) until the timeout fires.
+fn wait_with_drained_pipes(mut child: Child, timeout: Duration) -> Option<(i32, String, String)> {
+    let stdout = child.stdout.take().map(drain_pipe);
+    let stderr = child.stderr.take().map(drain_pipe);
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut out = String::new();
-                let mut err = String::new();
-                if let Some(mut stdout) = child.stdout.take() {
-                    let mut buf = Vec::new();
-                    let _ = stdout.read_to_end(&mut buf);
-                    out = String::from_utf8_lossy(&buf).into_owned();
-                }
-                if let Some(mut stderr) = child.stderr.take() {
-                    let mut buf = Vec::new();
-                    let _ = stderr.read_to_end(&mut buf);
-                    err = String::from_utf8_lossy(&buf).into_owned();
-                }
-                return Some((status.code().unwrap_or(1), out, err));
-            }
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() > timeout {
                     let _ = child.kill();
@@ -94,7 +89,40 @@ fn run_program(
             }
             Err(_) => return None,
         }
-    }
+    };
+    let remaining = timeout
+        .saturating_sub(started.elapsed())
+        .max(Duration::from_millis(100));
+    let out = stdout
+        .and_then(|rx| rx.recv_timeout(remaining).ok())
+        .unwrap_or_default();
+    let err = stderr
+        .and_then(|rx| rx.recv_timeout(remaining).ok())
+        .unwrap_or_default();
+    Some((
+        status.code().unwrap_or(1),
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    ))
+}
+
+fn run_program(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+) -> Option<(i32, String, String)> {
+    let child = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(noninteractive_env())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    wait_with_drained_pipes(child, timeout)
 }
 
 fn git_in(cwd: &Path, args: &[String], write: bool, timeout: Duration) -> (i32, String, String) {
@@ -394,6 +422,27 @@ fn status_letter(entry: &Entry) -> String {
     code.to_ascii_uppercase().to_string()
 }
 
+fn repo_status_cached(cwd: &Path) -> Option<Value> {
+    let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let now = Instant::now();
+    if let Ok(mut cache) = STATUS_CACHE.lock() {
+        cache.retain(|(_, at, _)| now.saturating_duration_since(*at) < STATUS_CACHE_TTL);
+        if let Some((_, _, value)) = cache.iter().find(|(path, _, _)| *path == key) {
+            return Some(value.clone());
+        }
+    }
+    let value = repo_status(cwd)?;
+    if let Ok(mut cache) = STATUS_CACHE.lock() {
+        cache.retain(|(path, _, _)| *path != key);
+        cache.push((key, Instant::now(), value.clone()));
+        if cache.len() > STATUS_CACHE_MAX {
+            let excess = cache.len() - STATUS_CACHE_MAX;
+            cache.drain(0..excess);
+        }
+    }
+    Some(value)
+}
+
 fn repo_status(cwd: &Path) -> Option<Value> {
     if !is_dir(cwd) {
         return None;
@@ -653,6 +702,7 @@ fn review_stage(cwd: &Path, file_path: Option<&str>) -> Result<Value, String> {
     } else {
         git_ok(cwd, &["add", "-A"])?;
     }
+    invalidate_status_cache();
     Ok(json!({"ok": true}))
 }
 
@@ -662,6 +712,7 @@ fn review_unstage(cwd: &Path, file_path: Option<&str>) -> Result<Value, String> 
     } else {
         git_ok(cwd, &["reset", "-q", "HEAD"])?;
     }
+    invalidate_status_cache();
     Ok(json!({"ok": true}))
 }
 
@@ -669,6 +720,7 @@ fn review_revert(cwd: &Path, file_path: Option<&str>) -> Result<Value, String> {
     let target = file_path.unwrap_or(".");
     let _ = git_write(cwd, &["checkout", "HEAD", "--", target]);
     let _ = git_write(cwd, &["clean", "-fd", "--", target]);
+    invalidate_status_cache();
     Ok(json!({"ok": true}))
 }
 
@@ -745,7 +797,7 @@ fn run_program_with_env(
     timeout: Duration,
     env: &[(String, String)],
 ) -> Option<(i32, String, String)> {
-    let mut child = Command::new(program)
+    let child = Command::new(program)
         .args(args)
         .current_dir(cwd)
         .env_clear()
@@ -755,35 +807,7 @@ fn run_program_with_env(
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut out = String::new();
-                let mut err = String::new();
-                if let Some(mut stdout) = child.stdout.take() {
-                    let mut buf = Vec::new();
-                    let _ = stdout.read_to_end(&mut buf);
-                    out = String::from_utf8_lossy(&buf).into_owned();
-                }
-                if let Some(mut stderr) = child.stderr.take() {
-                    let mut buf = Vec::new();
-                    let _ = stderr.read_to_end(&mut buf);
-                    err = String::from_utf8_lossy(&buf).into_owned();
-                }
-                return Some((status.code().unwrap_or(1), out, err));
-            }
-            Ok(None) => {
-                if started.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return None,
-        }
-    }
+    wait_with_drained_pipes(child, timeout)
 }
 
 fn review_commit(cwd: &Path, message: &str, push: bool) -> Result<Value, String> {
@@ -793,7 +817,9 @@ fn review_commit(cwd: &Path, message: &str, push: bool) -> Result<Value, String>
         git_ok(cwd, &["add", "-A"])?;
     }
     let args = vec!["commit".to_owned(), "-m".to_owned(), message.to_owned()];
-    match run_program_with_env("git", &args, cwd, GIT_TIMEOUT, &env) {
+    let outcome = run_program_with_env("git", &args, cwd, GIT_TIMEOUT, &env);
+    invalidate_status_cache();
+    match outcome {
         Some((0, _, _)) => {}
         Some((_, _, err)) => {
             let msg = err.trim();
@@ -827,7 +853,9 @@ fn review_push_inner(cwd: &Path) -> Result<(), String> {
 }
 
 fn review_push(cwd: &Path) -> Result<Value, String> {
-    review_push_inner(cwd)?;
+    let result = review_push_inner(cwd);
+    invalidate_status_cache();
+    result?;
     Ok(json!({"ok": true}))
 }
 
@@ -1376,6 +1404,12 @@ fn worktree_for_existing(root: &Path, raw_name: &str) -> Result<Value, String> {
 }
 
 fn worktree_add(cwd: &Path, options: &Value) -> Result<Value, String> {
+    let result = worktree_add_inner(cwd, options);
+    invalidate_status_cache();
+    result
+}
+
+fn worktree_add_inner(cwd: &Path, options: &Value) -> Result<Value, String> {
     let existing_branch = options
         .get("existingBranch")
         .and_then(Value::as_str)
@@ -1443,6 +1477,12 @@ fn worktree_add(cwd: &Path, options: &Value) -> Result<Value, String> {
 }
 
 fn worktree_remove(cwd: &Path, worktree_path: &str, force: bool) -> Result<Value, String> {
+    let result = worktree_remove_inner(cwd, worktree_path, force);
+    invalidate_status_cache();
+    result
+}
+
+fn worktree_remove_inner(cwd: &Path, worktree_path: &str, force: bool) -> Result<Value, String> {
     let root = main_root(cwd);
     let root_str = root.to_string_lossy().into_owned();
     if force {
@@ -1511,6 +1551,7 @@ fn branch_switch(cwd: &Path, branch: &str) -> Result<Value, String> {
         return Err("Branch name is required.".to_owned());
     }
     git_ok(cwd, &["switch", &target])?;
+    invalidate_status_cache();
     Ok(json!({"branch": target}))
 }
 
@@ -1773,7 +1814,7 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
                 Ok(p) => p,
                 Err(r) => return Some(r),
             };
-            Response::json(200, &repo_status(&cwd).unwrap_or(Value::Null))
+            Response::json(200, &repo_status_cached(&cwd).unwrap_or(Value::Null))
         }
         "gh-auth" => {
             if method != "GET" && method != "HEAD" {

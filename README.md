@@ -293,6 +293,32 @@ See [`docs/HARNESS.md`](docs/HARNESS.md) for harness coverage and
 - **Keep it isolated** — never edit another profile's data, skills, or cron, and never
   commit credentials. Changes stay minimal, tested, and linked to checklist/ADR evidence.
 
+## Code signing policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+Windows release binaries built from this repository in GitHub Actions are
+submitted for Authenticode signing through SignPath Foundation, so the
+publisher shown by Windows is **SignPath Foundation**. Only binaries built
+from this repository's own source by its automated GitHub Actions release
+workflow are signed; every release signing request is manually approved by an
+approver before the signed artifacts are published, and each asset also ships
+with a SHA-256 checksum.
+
+Signing roles:
+
+- **Authors:** Richard Cooper ([Vonix-Network](https://github.com/Vonix-Network))
+- **Reviewers:** Richard Cooper ([Vonix-Network](https://github.com/Vonix-Network))
+- **Approvers:** Richard Cooper ([Vonix-Network](https://github.com/Vonix-Network))
+
+Team members with signing roles use multi-factor authentication on GitHub and
+SignPath. Contributions from non-committers are reviewed before merge.
+
+## Privacy
+
+Hermex runs locally; see [PRIVACY.md](PRIVACY.md) for what is stored on your
+machine and what is sent to the model and service providers you configure.
+
 ## License
 
 [MIT](LICENSE), with the upstream fork notice: forks and redistributions need their own

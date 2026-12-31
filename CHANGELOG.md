@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Docs: privacy policy + SignPath code signing policy** (`PRIVACY.md`,
+  `README.md`): adds an accurate privacy policy (local profile storage,
+  user-configured provider data flows, local credential storage, loopback
+  dashboard, no advertising/analytics telemetry) and a Code signing policy
+  section for the SignPath Foundation free open-source signing application —
+  exact attribution, publisher identity, GitHub Actions-only signing of
+  binaries built from this repo, manual approver step, and named
+  Authors/Reviewers/Approvers. No code change.
+
 - **Checkpoint for desktop handoff (docs only; no code change since `74ab01b`)**
   (`MINIMAX-TASKLIST.md`): records exact status + next step for each open item — (1) Sign in with
   ChatGPT OAuth mapped only: `src/provider/runtime.rs:926-938` gates device flow on

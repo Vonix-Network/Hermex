@@ -1572,3 +1572,29 @@ Good A local verification: `cargo check --lib` PASS, `cargo check --tests` PASS,
 (the single failure is the pre-existing fixture-binary skew test `update_check_reports_newer_and_older_on_disk_skew_for_fixture_binary`,
 SAC-blocked fixture binary on this host, passes on CI). Tauri tests + bridge `.mjs` are CI-only on
 this host (SAC blocks Tauri builds; no Node).
+
+### Second push (`b81edc7` + docs `dcbbeff`) and CI on `dcbbeff`
+- Pushed `a5045e5..dcbbeff` (single push, no force/tags): `dcbbeff` =
+  `docs: record a5045e5 CI failures and b81edc7 fixes` on top of `b81edc7`
+  (`fix(ci): apply 8 first-p4-push CI fixes`). Remote `origin/main` = local `HEAD` =
+  `dcbbeffb52ad4b4b8cd6c0bd3fbeadce8aee98b8`; worktree clean except the 3 intentionally-untracked
+  files.
+- New runs on `dcbbeff`:
+  - **CI `53106426454` — failure** https://github.com/Vonix-Network/Hermex/actions/runs/53106426454
+    — ✅ Rust fmt, ✅ Cargo deny, ✅ Brand audit (235/231), ✅ Clippy ratchet, ✅ Linux tests
+    (all 1992 incl. the 3 previously-failing tests), ✅ Desktop Tauri tests (Windows, all 27
+    previously-failing 3 now pass), ✅ Latency, ✅ Linux runtime harness;
+    ❌ **Test all targets (Windows)** job `164450536697` — 1880/1881, single failure
+    `gateway_core::slash_exec_serves_live_status_and_interrupt_admission_replaces_the_active_turn`
+    at `tests\gateway_core.rs:330:9` `fixture did not capture 1 provider request(s)` (31.1s wait);
+    ❌ All required checks pass gate.
+  - **desktop `53106426266` — success** https://github.com/Vonix-Network/Hermex/actions/runs/53106426266
+    (renderer, Hermex desktop Tauri v2 Windows, agent-e2e all success; attach skipped non-tag).
+  - **windows-install-e2e `53106426265` — success** https://github.com/Vonix-Network/Hermex/actions/runs/53106426265
+- **The single Windows failure is the known pre-existing Windows fixture-timing flake**, not a
+  p4 regression: the same test passed in 0.884s on `a5045e5` Windows run `53092986817`, and the
+  identical panic (`fixture did not capture 1 provider request(s)`, `tests/gateway_provider_turn.rs:418`)
+  was the recorded `7de7b7c` Windows flake (`52955146651`). `tests/gateway_core.rs` is unchanged
+  by the branch; only `src/gateway.rs` gained request logging in `eb96c0c` (may add latency).
+  No feature edits made; next step is a CI re-run (or a window bump in `wait_for_requests`/test
+  under Good A) to confirm green.

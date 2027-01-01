@@ -74,6 +74,18 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     `oauth_seam` 1/1, `cli_families2` 14/15 (pre-existing SAC-blocked fixture-binary skew test).
     Tauri tests + bridge `.mjs` remain CI-only here. Details: `MINIMAX-TASKLIST.md` → "`a5045e5` CI
     evidence …".
+  - **Second push + CI on `dcbbeff` (Jan 1, 2027 — Good B):** pushed `a5045e5..dcbbeff` (single
+    push, no force/tags; `dcbbeff` = `docs: record a5045e5 CI failures and b81edc7 fixes` on top of
+    `b81edc7`); remote head = local HEAD `dcbbeffb52ad4b4b8cd6c0bd3fbeadce8aee98b8`. Runs:
+    **CI `53106426454` failure** — ✅ fmt, deny, **brand-audit**, **clippy**, **Linux tests** (all
+    1992), **Tauri tests (all 27)**, latency, runtime-harness; ❌ **Test all targets (Windows)**
+    job `164450536697` 1880/1881: single failure
+    `gateway_core::slash_exec_serves_live_status_and_interrupt_admission_replaces_the_active_turn`
+    (`tests\gateway_core.rs:330` `fixture did not capture 1 provider request(s)`, 31.1s wait) —
+    known pre-existing Windows fixture-timing flake (passed 0.884s on `a5045e5`; identical panic
+    at `7de7b7c`), not a p4 regression; ❌ gate. **desktop `53106426266` success** (renderer,
+    Tauri v2 Windows, agent-e2e), **windows-install-e2e `53106426265` success**. Next: CI re-run
+    (or widen `wait_for_requests` window under Good A) to confirm green.
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

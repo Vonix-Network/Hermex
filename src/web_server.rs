@@ -1773,7 +1773,7 @@ fn codex_models_for_home(home: &ProfileHome, refresh: bool) -> Result<Vec<String
     let token = token
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {
-            "Not signed in to Codex. Run `hermex auth add openai-codex --type oauth`.".to_owned()
+            "Not signed in to ChatGPT. Sign in under Settings → Providers, then try again.".to_owned()
         })?;
     let cache_key = home.home.display().to_string();
     if !refresh {
@@ -2999,7 +2999,7 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
             "cli_command": "", "docs_url": "",
             "available": false, "coming_soon": true,
             "subtitle": "Coming soon — not available yet. Use a remote Hermes instance for Nous Portal.",
-            "status": {"logged_in": false}
+            "status": {"logged_in": false, "state": "signed_out"}
         }),
         json!({
             "id": "openai-codex", "name": "ChatGPT or Codex Subscription", "flow": "device_code",
@@ -3113,6 +3113,45 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
             .unwrap_or(false);
         let logged_in = provider_state || pool_rows || env_present;
         card["status"]["logged_in"] = json!(logged_in);
+        // The card's REAL runtime state, so the UI can never present a mock
+        // "connected" row: `signed_in` (an OAuth credential the app owns),
+        // `configured` (an API key present in the environment), `error` (a
+        // stored credential the backend can see but cannot use), or `signed_out`
+        // (nothing stored). Every branch is read from the credential store or
+        // the process environment — never from a hardcoded row.
+        let state = stored
+            .get("providers")
+            .and_then(|providers| providers.get(&id))
+            .cloned();
+        let expired = state
+            .as_ref()
+            .and_then(|state| state.get("expires_at"))
+            .and_then(|value| {
+                // The store keeps `expires_at` as RFC3339; an epoch integer is
+                // accepted too (the CLI writes both shapes).
+                value
+                    .as_str()
+                    .and_then(|text| chrono::DateTime::parse_from_rfc3339(text.trim()).ok())
+                    .map(|value| value.timestamp())
+                    .or_else(|| value.as_i64())
+            })
+            .map(|expires_at| expires_at <= crate::provider::auth::now_epoch())
+            .unwrap_or(false);
+        let unusable = state
+            .as_ref()
+            .and_then(|state| state.get("error"))
+            .and_then(Value::as_str)
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        card["status"]["state"] = json!(if !logged_in {
+            "signed_out"
+        } else if unusable || expired {
+            "error"
+        } else if env_present && !provider_state && !pool_rows {
+            "configured"
+        } else {
+            "signed_in"
+        });
     }
     Response::json(200, &json!({"providers": providers}))
 }
@@ -3527,7 +3566,7 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
         let Some(profile) = cli_login_profile(provider_id) else {
             let detail = if registered_external_profile(provider_id).is_some() {
                 format!(
-                    "{provider_id} uses an external CLI; run `hermex auth add {provider_id}` manually"
+                    "{provider_id} signs in outside Hermex. Sign in under Settings → Providers, then try again."
                 )
             } else {
                 format!("Unknown provider {provider_id}")

@@ -425,6 +425,11 @@ fn updater_tail(combined: &str) -> String {
 /// verified `Hermex upgraded:` line proves the binary was replaced. A source-tree
 /// `hermes update --yes` fallback prints "Hermes is up to date" and writes a
 /// receipt without touching the binary, so it must never be reported as updated.
+///
+/// Every message here names the in-app action (the update screen's Update
+/// button) — never a terminal command. The CLI stays available as a clearly
+/// labeled advanced fallback, but the shipped copy must not send the user to a
+/// shell for something the app already offers.
 fn classify_updater_run(success: bool, status_label: &str, combined: &str) -> Value {
     let tail = updater_tail(combined);
     if !success {
@@ -432,9 +437,9 @@ fn classify_updater_run(success: bool, status_label: &str, combined: &str) -> Va
             "ok": false,
             "error": if tail.is_empty() { format!("updater exited with {status_label}") } else { tail.clone() },
             "message": if tail.is_empty() {
-                format!("Self-update failed (exited with {status_label}). Run `hermex update --yes` in a terminal.")
+                format!("The update could not be installed (it exited with {status_label}). Try Update again in the app.")
             } else {
-                format!("Self-update failed: {tail}. Run `hermex update --yes` in a terminal.")
+                format!("The update could not be installed: {tail}. Try Update again in the app.")
             },
         });
     }
@@ -478,7 +483,7 @@ fn classify_updater_run(success: bool, status_label: &str, combined: &str) -> Va
         "guiUpdated": false,
         "command": "hermex update --yes",
         "error": "updater-did-not-replace-binary",
-        "message": "The updater finished without replacing the installed Hermex binary; nothing was changed. Run `hermex update --yes` in a terminal and check its output.",
+        "message": "The update did not replace the installed Hermex app; nothing was changed. Try Update again in the app.",
     })
 }
 
@@ -495,7 +500,7 @@ pub fn updates_apply() -> Value {
                 "manual": true,
                 "command": "hermex update --yes",
                 "error": format!("cannot resolve running executable: {error}"),
-                "message": format!("Could not resolve the running Hermex binary: {error}. Run `hermex update --yes` in a terminal."),
+                "message": format!("The update could not start: {error}. Try Update again in the app."),
             });
         }
     };
@@ -510,7 +515,7 @@ pub fn updates_apply() -> Value {
                 "manual": true,
                 "command": "hermex update --yes",
                 "error": format!("could not start updater: {error}"),
-                "message": format!("Could not start the updater: {error}. Run `hermex update --yes` in a terminal."),
+                "message": format!("The update could not start: {error}. Try Update again in the app."),
             });
         }
     };

@@ -135,6 +135,9 @@ export function SidebarStorageCorruptNotice({
         <AlertDescription>
           <p>{copy.body(profiles.join(', '))}</p>
           <p>{copy.action}</p>
+          {/* Advanced fallback: the recovery inspection is a CLI operation, so it
+              is labelled as one. The primary repair path is the guide below. */}
+          <p className="text-[0.68rem] text-muted-foreground/80">Advanced — inspect the file from a terminal:</p>
           <code className="break-all text-[0.7rem]">
             hermes sessions recover --source &lt;state.db&gt; --inspect-only
           </code>

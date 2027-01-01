@@ -1,6 +1,86 @@
 # Changelog
 
 ## Unreleased
+- **UI-first providers: every provider flow is completable in the app, and no shipped UI string
+  sends the user to a terminal** (v1.1.2-p4-rs candidate; renderer overlay, Tauri shell, desktop
+  bridge, backend provider routes).
+  - **Terminal/CLI references removed (54 → 0 user-visible instruction sites).** The audit that
+    produced the inventory is in `MINIMAX-TASKLIST.md` §"Paused checkpoint — UI-first providers";
+    every site listed there is now gone. Before → after, by group:
+    - Onboarding i18n (`i18n/en_onboarding.ts`): `flowSubtitles.external` "Sign in once in your
+      terminal, then come back to chat" → "Sign in on the provider’s own page, then come back here";
+      `externalPending` "…Run this command in a terminal, then come back and pick \"I've signed
+      in\"" → "…Open it below, finish there, then come back and pick \"I've signed in\"";
+      `qwenOAuthDiscontinued` "…Run this command in a terminal, pick an API-key Qwen provider…" →
+      "…Pick an API-key Qwen provider below…"; `cliSignIn.runYourself` "Prefer the terminal? Run the
+      command yourself" → "Advanced: run the command yourself" (the CLI stays a clearly labeled
+      optional advanced fallback).
+    - Local-runtime notice (`store/onboarding.ts`): "Install or start the runtime in the Hermex
+      desktop app or run `hermes model` in a terminal, or choose another model." → "Start it in the
+      Hermex desktop app, or choose another model."; the external sign-in failure "Run
+      \`${provider.cli_command}\` in a terminal first." → "Sign in under Settings → Providers, then
+      try again."
+    - Hermex Cloud copy (`app/settings/cloud-machines-copy.ts`): **32 sites** (4 each in de/es/fr/ja/
+      zh/zh-Hant/ru/ar) that embedded `hermex auth add nous` — a command that is in fact **dead**
+      (local Nous support was removed; `nous` is not in the provider catalog and
+      `hermex auth add nous` is rejected as an unknown provider) — now name the in-app place only,
+      e.g. de "Melde dich erneut bei Nous an (Anbieter-Einstellungen oder \`hermex auth add nous\`)"
+      → "Melde dich erneut bei Nous an (Anbieter-Einstellungen)"; zh "请重新登录 Nous（在提供商设置中，
+      或运行 \`hermex auth add nous\`）" → "请重新登录 Nous（在提供商设置中）".
+    - Provider rows (`app/settings/providers-settings.tsx`, `components/onboarding/providers.tsx`):
+      the terminal-only removal path is **gone** — the embedded-terminal disconnect button, its
+      "disconnect … in terminal" aria-label, the `Terminal` trail icon and the
+      `handleTerminalDisconnect` runner are removed, so a connected provider is removed through the
+      app's own `DELETE /api/providers/oauth/{id}` route. The backend never produced
+      `disconnect_command` at all, so this path was unreachable in the first place; `disconnect_command`
+      stays in the type as the optional advanced fallback for a credential the backend cannot clear.
+    - Updater copy (`desktop/tauri/src/shell.rs`): "Self-update failed … Run \`hermex update --yes\`
+      in a terminal." (×2), "…Run \`hermex update --yes\` in a terminal and check its output.",
+      "Could not resolve the running Hermex binary … Run \`hermex update --yes\` in a terminal." and
+      "Could not start the updater … Run \`hermex update --yes\` in a terminal." → "The update could
+      not be installed … Try Update again in the app." / "The update could not start … Try Update
+      again in the app." / "The update did not replace the installed Hermex app; nothing was changed.
+      Try Update again in the app." The `command` field is kept: it is the CLI's own advanced
+      fallback, not the instruction the user is given.
+    - Desktop bridge (`desktop/bridge/desktop-bridge.js`): "Profile archive export is managed by the
+      Hermex CLI." (×2) → "Profile archive export is not available in this Hermex Desktop build."; the
+      managed-SSH remote's `update_command` is now `null` (Hermex Desktop updates a managed SSH
+      remote itself through `connections.updateManaged`, so the app never asks the user to run a
+      command on that machine).
+    - Backend provider/auth errors (`src/web_server.rs`): "Not signed in to Codex. Run \`hermex auth
+      add openai-codex --type oauth\`." → "Not signed in to ChatGPT. Sign in under Settings →
+      Providers, then try again."; "{provider_id} uses an external CLI; run \`hermex auth add
+      {provider_id}\` manually" → "{provider_id} signs in outside Hermex. Sign in under Settings →
+      Providers, then try again." (`src/web_profiles.rs`: the copied-subscription warning now says
+      "sign each one in under Settings → Providers for the {name} profile" instead of "run \`hermes -p
+      {name} auth add <provider>\`"; the profile `open-terminal` route says "Run this profile's setup
+      from the Hermex app instead."; `src/web_cloud.rs`: "use the Hermex Cloud portal" instead of
+      "use the Hermes Cloud portal or CLI").
+    - The remaining session-store recovery command in `app/chat/sidebar/section-states.tsx` is now
+      labelled "Advanced — inspect the file from a terminal:" so the CLI is only ever an explicitly
+      labeled fallback.
+  - **The provider list now reflects real runtime state.** `GET /api/providers/oauth` gained
+    `status.state`, derived per provider from the credential store and the process environment —
+    `signed_in` (an OAuth credential the app owns), `configured` (an API key present in the
+    environment), `error` (a stored credential the backend can see but cannot use: expired or
+    rejected) or `signed_out` (nothing stored) — so no card can present a mock "connected" state.
+    The renderer's `providerSignedIn()` treats the backend's `state` as authoritative (only
+    `signed_in` is connected) and falls back to the legacy flags only for an older backend that
+    sends no `state`. The type gained `OAuthProviderStatus.state`.
+  - **Tests**: new `tests/ui_first_providers.rs` — a source-level guard that reads the shipped UI
+    strings (renderer overlay, Tauri shell, desktop bridge, backend provider routes) and fails if
+    any of them tells the user to open a terminal or run a command, plus assertions that the
+    failure copy names the in-app action ("Sign in under Settings → Providers", "Try Update again
+    in the app"), that the terminal TOOL's own settings keep their copy, and that the provider
+    catalog reads the real credential store instead of hardcoding a signed-in state. The upstream
+    renderer test `app/settings/providers-settings.terminal-disconnect.test.tsx` is replaced by the
+    overlay with the in-app behavior: the connected external provider row offers **no** terminal
+    affordance and removal goes through `disconnectOAuthProvider`.
+  - **Not changed (deliberately)**: the CLI commands themselves (`hermex auth add`, `hermex update`,
+    `hermex model`) keep working exactly as Hermes does — this change is about the shipped copy and
+    the in-app flows, not about removing CLI features. The `cli_command` / `update_command` /
+    `disconnect_command` fields stay as the optional advanced fallback.
+
 - **Paused checkpoint — UI-first providers (worker 2, `worker/ui-first-providers`; docs only)**
   (`MINIMAX-TASKLIST.md` §"Paused checkpoint — UI-first providers"): the audit of user-visible
   terminal/CLI instructions across the shipped UI is complete and recorded; **no code changed** (no

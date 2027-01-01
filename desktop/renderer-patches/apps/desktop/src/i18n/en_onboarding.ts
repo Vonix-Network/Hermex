@@ -50,7 +50,7 @@ export const enOnboarding: Translations['onboarding'] = {
     coming_soon: 'Coming soon — not available yet. Use a remote Hermex instance for Nous Portal.',
     pkce: 'Opens your browser to sign in, then continues here',
     device_code: 'Opens a verification page in your browser — Hermex connects automatically',
-    external: 'Sign in once in your terminal, then come back to chat'
+    external: 'Sign in on the provider’s own page, then come back here'
   },
   startingSignIn: provider => `Starting sign-in for ${provider}...`,
   verifyingCode: provider => `Verifying your code with ${provider}...`,
@@ -73,9 +73,9 @@ export const enOnboarding: Translations['onboarding'] = {
   reopenAuthPage: 'Re-open authorization page',
   waitingAuthorize: 'Waiting for you to authorize...',
   externalPending: provider =>
-    `${provider} signs in through its own CLI. Run this command in a terminal, then come back and pick "I've signed in":`,
+    `${provider} signs in on its own page. Open it below, finish there, then come back and pick "I've signed in":`,
   qwenOAuthDiscontinued:
-    'Qwen OAuth sign-in was discontinued. Run this command in a terminal, pick an API-key Qwen provider, then come back and pick "I\'ve signed in":',
+    'Qwen OAuth sign-in was discontinued. Pick an API-key Qwen provider below, then come back and pick "I\'ve signed in":',
   signedIn: "I've signed in",
   deviceCodeOpened: provider => `We opened ${provider} in your browser. Enter this code there:`,
   reopenVerification: 'Re-open verification page',
@@ -92,7 +92,7 @@ export const enOnboarding: Translations['onboarding'] = {
   docs: provider => `${provider} docs`,
   cliSignIn: {
     intro: 'Your browser opens the sign-in page. Approve it there and Hermex finishes the rest.',
-    runYourself: 'Prefer the terminal? Run the command yourself',
+    runYourself: 'Advanced: run the command yourself',
     starting: 'Opening the sign-in page…',
     opened:
       'The sign-in page is open in your browser. Approve it there and this finishes by itself. If the page shows a code instead, paste it below.',

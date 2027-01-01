@@ -109,6 +109,15 @@ export interface OAuthProviderStatus {
   source?: null | string
   source_label?: null | string
   token_preview?: null | string
+  /** The provider's REAL runtime state, derived by the backend from the stored
+   *  credential and the environment — never a static row:
+   *  - `signed_in`: an OAuth credential the app owns and can use
+   *  - `configured`: an API key is present in the environment
+   *  - `error`: a credential is stored but unusable (expired / rejected)
+   *  - `signed_out`: nothing stored for this provider
+   *
+   *  Absent on an older backend — treat that as "unknown", never as connected. */
+  state?: 'configured' | 'error' | 'signed_in' | 'signed_out'
 }
 
 /** External link a provider plugin declares for its account card. */
@@ -130,8 +139,10 @@ export interface OAuthProvider {
   connections_url?: string
   disconnect_confirm?: string
   disconnect_label?: string
-  /** Shell command that clears an external provider's credentials, run in the
-   *  embedded terminal. Null when Hermes doesn't know how to remove it. */
+  /** Shell command that clears an external provider's credentials. The app never
+   *  requires a terminal to remove a provider: this stays an optional advanced
+   *  fallback for a credential the backend cannot clear itself. Null when Hermes
+   *  doesn't know how to remove it. */
   disconnect_command?: null | string
   disconnect_hint?: null | string
   disconnectable?: boolean

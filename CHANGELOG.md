@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Gateway fixture-wait robustness (Windows CI flake on `dcbbeff`)**:
+  `tests/gateway_core.rs::wait_for_requests` (used by
+  `slash_exec_serves_live_status_and_interrupt_admission_replaces_the_active_turn` and every
+  other provider fixture test) now waits up to 60s (was 30s) and polls every 2ms (was 10ms) so a
+  healthy run returns immediately; on timeout it reports captured count, whether the fixture
+  thread exited early, and the base URL. `tests/gateway_provider_turn.rs::wait_for_requests` and
+  both files' `wait_durable` helpers use the same 60s deadline, and `next_raw_json` liveness
+  bounds are raised 30s → 60s to match. No assertions or production code changed. The CI failure
+  (`fixture did not capture 1 provider request(s)` after 31.1s on Windows; same test passed in
+  0.884s on the prior run) was a fixture wait-timeout flake under parallel load, not a lost
+  request; structured-logging request logging in `src/gateway.rs` adds a small fixed cost before
+  the provider request is issued.
+
 - **CI fixes for the 8 first-push failures (tests/harness + genuine env bug + clippy)**:
   - `tests/oauth_seam.rs`: manual-auth start detail now asserts the UI-first copy
     (`"{provider_id} signs in outside Hermex. Sign in under Settings → Providers, then try again."`).

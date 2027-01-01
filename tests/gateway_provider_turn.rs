@@ -203,9 +203,9 @@ async fn next_json(socket: &mut TestSocket) -> Value {
 /// frame skipped here is appended after them.
 async fn next_raw_json(socket: &mut TestSocket) -> Value {
     loop {
-        // Liveness bound only: on a heavily loaded shared host the gateway
+        // Liveness bound only (60s): on a heavily loaded shared host the gateway
         // tasks can be starved well past 10s without any frame being lost.
-        match timeout(Duration::from_secs(30), socket.inner.next())
+        match timeout(Duration::from_secs(60), socket.inner.next())
             .await
             .expect("gateway receive timed out")
             .expect("gateway socket ended unexpectedly")
@@ -355,7 +355,10 @@ fn durable_session(root: &Path) -> (String, SessionResume) {
 }
 
 fn wait_durable(root: &Path, expected_rows: usize) -> SessionResume {
-    for _ in 0..200 {
+    // Liveness bound only (60s): under parallel load on a slow shared runner the
+    // turn worker plus store/registry setup can take tens of seconds to commit.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
         let home = profile_home(root);
         if let Ok(store) = SessionStore::open(&home) {
             if let Ok(sessions) = store.list(10) {
@@ -367,6 +370,9 @@ fn wait_durable(root: &Path, expected_rows: usize) -> SessionResume {
                     }
                 }
             }
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -404,18 +410,31 @@ impl FixtureServer {
     /// response, so this is the deterministic point to race an RPC against a provider
     /// response that is still in flight.
     fn wait_for_requests(&self, count: usize) {
-        // Liveness bound only (30s, matching `next_json`): under parallel
-        // load the worker thread plus store/registry setup can take well
-        // over 5s of wall time to issue its first provider request, while
-        // the request itself is never lost. Panicking earlier only converts
-        // host starvation into a spurious fixture failure.
-        for _ in 0..3_000 {
+        // Liveness bound only (60s, matching `next_json`): under parallel
+        // load the worker thread plus store/registry setup can take tens of
+        // seconds of wall time to issue its first provider request, while
+        // the request itself is never lost. Poll quickly so a healthy run
+        // returns immediately; report fixture death explicitly.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
             if self.raw.lock().unwrap().len() >= count {
                 return;
             }
-            thread::sleep(Duration::from_millis(10));
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
         }
-        panic!("fixture did not capture {count} provider request(s)");
+        let captured = self.raw.lock().unwrap().len();
+        panic!(
+            "fixture did not capture {count} provider request(s) within 60s (captured {captured}; fixture thread {}; base_url {})",
+            if self.join.is_finished() {
+                "exited early"
+            } else {
+                "still running"
+            },
+            self.base_url
+        );
     }
 
     fn finish_with_raw(self) -> (Vec<Value>, Vec<Vec<u8>>) {

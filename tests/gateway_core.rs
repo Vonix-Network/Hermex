@@ -168,7 +168,9 @@ async fn next_json(socket: &mut TestSocket) -> Value {
 
 async fn next_raw_json(socket: &mut TestSocket) -> Value {
     loop {
-        match timeout(Duration::from_secs(30), socket.inner.next())
+        // Liveness bound only (60s, matching the fixture waits): a slow shared
+        // runner can starve the gateway tasks well past 30s without losing a frame.
+        match timeout(Duration::from_secs(60), socket.inner.next())
             .await
             .expect("gateway receive timed out")
             .expect("gateway socket ended unexpectedly")
@@ -273,7 +275,10 @@ fn profile_home(root: &Path) -> ProfileHome {
 }
 
 fn wait_durable(root: &Path, expected_rows: usize) -> SessionResume {
-    for _ in 0..300 {
+    // Liveness bound only (60s): under parallel load on a slow shared runner the
+    // turn worker plus store/registry setup can take tens of seconds to commit.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
         let home = profile_home(root);
         if let Ok(store) = SessionStore::open(&home) {
             if let Ok(sessions) = store.list(10) {
@@ -285,6 +290,9 @@ fn wait_durable(root: &Path, expected_rows: usize) -> SessionResume {
                     }
                 }
             }
+        }
+        if Instant::now() >= deadline {
+            break;
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -321,13 +329,30 @@ struct FixtureServer {
 
 impl FixtureServer {
     fn wait_for_requests(&self, count: usize) {
-        for _ in 0..3_000 {
+        // Liveness bound only (60s, matching `next_json`): under parallel load on a
+        // slow Windows runner the turn worker plus store/registry setup can take tens
+        // of seconds to issue its first provider request, while the request itself is
+        // never lost. Poll quickly so a healthy run returns immediately.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
             if self.requests.lock().unwrap().len() >= count {
                 return;
             }
-            thread::sleep(Duration::from_millis(10));
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
         }
-        panic!("fixture did not capture {count} provider request(s)");
+        let captured = self.requests.lock().unwrap().len();
+        panic!(
+            "fixture did not capture {count} provider request(s) within 60s (captured {captured}; fixture thread {}; base_url {})",
+            if self.join.as_ref().is_some_and(|join| join.is_finished()) {
+                "exited early"
+            } else {
+                "still running"
+            },
+            self.base_url
+        );
     }
 
     fn finish(mut self) {

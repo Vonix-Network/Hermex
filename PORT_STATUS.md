@@ -43,6 +43,12 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
   - Push **not done**: `git push origin main` failed auth (`could not read Username for
     'https://github.com': terminal prompts disabled`; no stored credential, `gh` not logged in,
     no github SSH key). Local `main` is 31 ahead of `origin/main`; no p4 CI run exists.
+  - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
+    only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
+    (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy
+    `24f4b2c` removed; standalone Tauri workspace; CI runs without `--locked`; no p4 dependency
+    change), `desktop/tauri/gen/` (`tauri-build` generated schemas, never tracked in history).
+    No modified tracked files; nothing product-side to commit.
   - **Release readiness:** no version bump needed for `v1.1.2-p4-rs` — `HERMEX_BUILD_TAG` from
     the tag drives `build_version()`, `RELEASE_VERSION = 1.1.2`, crates stay `1.1.2`/`1.0.7`
     (same as p1/p2/p3). Release = tag `v1.1.2-p4-rs` (draft release via `release.yml`).

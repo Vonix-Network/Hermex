@@ -1411,4 +1411,28 @@ animated update + integration rehearsal) into main". Not pushed.
     confirmation); brand-audit ratchet is only locally reasoned (no python3 here); owner decision
     on SIWC provider-id sharing (shared `openai-codex` vs new id); SignPath code-signing
     variables/secrets are owner-configured (unsigned until set, per `docs/CODE-SIGNING.md`);
-    live isolated-profile verification in the owner's surface. No tag, no publish, no push done.
+   live isolated-profile verification in the owner's surface. No tag, no publish, no push done.
+
+## Dirty-tree audit before the p4 push (Jan 1, 2027 — Good B; gh auth now configured)
+
+- `git status --short` on `main` @ `4adbdeb`: only the three known untracked entries —
+  `HANDOFF-MOVE.md`, `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/` (no modified/deleted
+  tracked files; `git diff --stat` empty).
+- **`HANDOFF-MOVE.md` — leave untracked (not committed, not deleted).** Historical move handoff
+  scratch doc that `24f4b2c` ("chore: keep HANDOFF-MOVE.md and desktop/tauri/Cargo.lock
+  untracked") deliberately removed from the index; repo docs are `MINIMAX-TASKLIST.md`/
+  `PORT_STATUS.md`.
+- **`desktop/tauri/Cargo.lock` — leave untracked.** The desktop crate is its own standalone
+  Tauri workspace (`[workspace]` in `desktop/tauri/Cargo.toml`); the working file is
+  byte-identical (blob `7997ea44…`) to the copy `24f4b2c` removed. CI builds/queries it without
+  `--locked` (`desktop.yml`: `tauri build --no-bundle`; `ci.yml` `desktop-tauri-test`:
+  `cargo test --manifest-path desktop/tauri/Cargo.toml`), and p4 changed no desktop dependency
+  (`Cargo.toml` and root `Cargo.lock` untouched since `d200da7`), so the file is stale regenerated
+  state from the local `tauri-build` attempt, not a desirable lockfile commit.
+- **`desktop/tauri/gen/` — leave untracked.** `tauri-build` generated `gen/schemas/*.json`
+  (`acl-manifests.json`, `capabilities.json`, `desktop-schema.json`, `windows-schema.json`);
+  never tracked anywhere in this repo's history (no `desktop/tauri/gen` entry in `git log --all`),
+  and CI regenerates them. Forcing them in would add ~4.9k lines of generated JSON.
+- No other dirty product file; nothing to commit for the tree. `CHANGELOG.md` gained a docs-only
+  bullet recording this audit. Python is not on this host → the `brand-audit.py --self-test`/`--check`
+  step still must run in CI; JS port of the rules gives 235/231, matching the baseline.

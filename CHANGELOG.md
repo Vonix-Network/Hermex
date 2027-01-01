@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Dirty-tree audit before the first p4 `main` push (docs only; no product files committed)**:
+  the three pre-push dirty entries stay untracked by design — `HANDOFF-MOVE.md` is the historical
+  scratch handoff that `24f4b2c` intentionally left untracked; `desktop/tauri/Cargo.lock` is
+  byte-identical to the copy `24f4b2c` removed (the desktop crate is its own standalone Tauri
+  workspace, `ci.yml`/`desktop.yml` run it without `--locked`, and nothing in p4 changed its
+  dependencies); `desktop/tauri/gen/schemas/*.json` are `tauri-build` generated schemas that have
+  never been tracked in this repo's history. Recorded in `MINIMAX-TASKLIST.md` and `PORT_STATUS.md`.
+
 - **Docs: privacy policy + SignPath code signing policy** (`PRIVACY.md`,
   `README.md`): adds an accurate privacy policy (local profile storage,
   user-configured provider data flows, local credential storage, loopback

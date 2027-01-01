@@ -177,16 +177,19 @@ async fn bug_a_profile_scoped_sessions_and_sidebar_never_cross_profiles() {
 
     let runtime = WebServer::new(config(&home)).bind().await.expect("bind");
     let api = runtime.desktop_api();
+    let addr = runtime.local_addr();
+    let token = runtime.token().to_owned();
+    // `bind()` only binds; the listener accepts only while `run_until` runs.
+    let shutdown = runtime.shutdown_handle();
+    let server = tokio::spawn(async move {
+        runtime
+            .run_until(std::future::pending::<()>())
+            .await
+            .expect("serve");
+    });
 
     // The raw listener serves the same data with real Bearer auth on an ephemeral port.
-    let (status, health) = http_request(
-        runtime.local_addr(),
-        "GET",
-        "/api/health",
-        runtime.token(),
-        None,
-    )
-    .await;
+    let (status, health) = http_request(addr, "GET", "/api/health", &token, None).await;
     assert_eq!(status, 200);
     assert_eq!(health["status"], "ok");
     assert_eq!(health["profile"], "default");
@@ -327,7 +330,8 @@ async fn bug_a_profile_scoped_sessions_and_sidebar_never_cross_profiles() {
     assert_eq!(read["active"], "murphy");
     assert_eq!(read["current"], "default");
 
-    drop(runtime);
+    shutdown.shutdown();
+    let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
 }
 
 #[test]
@@ -629,9 +633,27 @@ fn cron_orphaned_running_record_is_interrupted_and_live_record_is_preserved() {
         fs::set_permissions(&cron_dir, fs::Permissions::from_mode(0o700)).expect("cron perms");
     }
 
-    // A `running` record owned by a PID that cannot exist (u32::MAX is not a live process on
-    // this host) must be reconciled to `interrupted` on read; a record owned by the current
-    // process with an unregistered execution id is also not live and is reconciled.
+    // A `running` record owned by a PID that is no longer alive must be reconciled to
+    // `interrupted` on read. Use a real short-lived process and wait for it to exit so the
+    // PID is genuinely dead on both Windows (`tasklist` rejects out-of-range PIDs) and Unix.
+    let mut child = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn short-lived child")
+    } else {
+        std::process::Command::new("true")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn short-lived child")
+    };
+    let dead_pid = child.id();
+    child.wait().expect("child exits");
     let mut orphan = RunRecord::new(
         "job_orphan",
         "orphan",
@@ -639,7 +661,7 @@ fn cron_orphaned_running_record_is_interrupted_and_live_record_is_preserved() {
         RunTrigger::Manual,
         "2026-01-01T00:00:00+00:00",
     );
-    orphan.pid = Some(u32::MAX);
+    orphan.pid = Some(dead_pid);
     orphan.status = RunStatus::Running;
 
     let ledger = cron_dir.join("executions.json");
@@ -864,6 +886,14 @@ async fn isolated_server_uses_ephemeral_non_default_port_and_rejects_bad_auth() 
     let home = root.home();
     let runtime = WebServer::new(config(&home)).bind().await.expect("bind");
     let addr = runtime.local_addr();
+    let token = runtime.token().to_owned();
+    let shutdown = runtime.shutdown_handle();
+    let server = tokio::spawn(async move {
+        runtime
+            .run_until(std::future::pending::<()>())
+            .await
+            .expect("serve");
+    });
     assert!(addr.ip().is_loopback());
     assert_ne!(addr.port(), 0);
     assert_ne!(
@@ -875,10 +905,13 @@ async fn isolated_server_uses_ephemeral_non_default_port_and_rejects_bad_auth() 
     let (status, _) = http_request(addr, "GET", "/api/health", "wrong-token", None).await;
     assert_eq!(status, 401, "bad bearer token rejected by the listener");
 
-    let (status, health) = http_request(addr, "GET", "/api/health", runtime.token(), None).await;
+    let (status, health) = http_request(addr, "GET", "/api/health", &token, None).await;
     assert_eq!(status, 200);
     assert_eq!(health["status"], "ok");
     assert_eq!(health["version"], operations::build_version());
+
+    shutdown.shutdown();
+    let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
 }
 
 // ---------------------------------------------------------------------------

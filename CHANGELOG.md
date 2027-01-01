@@ -11,6 +11,17 @@
   binaries built from this repo, manual approver step, and named
   Authors/Reviewers/Approvers. No code change.
 
+- **Main sync with `origin/main` (`a824359`) + brand-audit ratchet repair**: merged
+  `origin/main` (`1accb6a` privacy policy + SignPath code signing policy) into local `main`
+  keeping `PRIVACY.md`, the README SignPath section and both changelogs' entries; the only
+  conflict was `CHANGELOG.md` (kept all p4 entries and added the privacy/SignPath entry at the
+  top of Unreleased). `parity/brand-baseline.json` updated from the stale `233/233` to the true
+  current counts **235 capital / 231 lower** and `PRIVACY.md` + `MINIMAX-TASKLIST.md` added to
+  the audit's doc allowlist (`PORT_STATUS.md`/`PORT-CHECKLIST.md` already were); both are
+  documentation/history files, not product surfaces. Verified on merged `main` @ `a824359`:
+  `cargo check --lib` PASS, `cargo test --lib` 206 passed / 0 failed, `cargo fmt --all -- --check`
+  PASS. No feature-code change in this sync.
+
 - **Integration: SIWC OAuth + UI-first providers + animated update + structured logging merged
   into `main` (v1.1.2-p4-rs candidate)**: `main` @ `eb96c0c` (structured logging) merged
   `integrate/p4` (`38ab9f9`) as **`7b48e75`**. `integrate/p4` carried the three worker lanes in

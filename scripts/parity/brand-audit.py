@@ -53,6 +53,8 @@ ALLOW_EXACT = {
     "AGENTS.md",
     "MIGRATION_LEDGER.json",
     "README.md",
+    "PRIVACY.md",
+    "MINIMAX-TASKLIST.md",
     "PORT-CHECKLIST.md",
     "PORT-DECISIONS.md",
     "PORT_STATUS.md",

@@ -2160,3 +2160,88 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     };
     Some(response)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        invalidate_status_cache, repo_status, repo_status_cached, review_commit, review_stage,
+        review_unstage,
+    };
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    fn git(cwd: &PathBuf, args: &[&str]) {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn temp_repo(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "hermex-web-git-cache-{}-{label}-{}",
+            std::process::id(),
+            crate::web_common::random_hex(4)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("repo root");
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "T"]);
+        git(&root, &["config", "user.email", "t@example.com"]);
+        fs::write(root.join("tracked.txt"), "one\n").expect("seed file");
+        git(&root, &["add", "tracked.txt"]);
+        git(&root, &["commit", "-q", "-m", "initial"]);
+        root
+    }
+
+    #[test]
+    fn status_cache_is_invalidated_by_stage_unstage_and_commit() {
+        let repo = temp_repo("invalidate");
+        invalidate_status_cache();
+        fs::write(repo.join("tracked.txt"), "one\ntwo\n").expect("modify");
+        let first = repo_status_cached(&repo).expect("status");
+        assert_eq!(first["staged"].as_i64(), Some(0));
+        assert_eq!(first["unstaged"].as_i64(), Some(1));
+        assert_eq!(first["changed"].as_i64(), Some(1));
+
+        // A repeat read inside the TTL reuses the cache even after the worktree changes; the
+        // cache is keyed by repo and invalidated explicitly by git mutations.
+        fs::write(repo.join("second.txt"), "new\n").expect("untracked");
+        let cached = repo_status_cached(&repo).expect("cached status");
+        assert_eq!(cached["changed"].as_i64(), Some(1), "TTL cache reused");
+        let fresh = repo_status(&repo).expect("fresh status");
+        assert_eq!(fresh["changed"].as_i64(), Some(2));
+
+        review_stage(&repo, None).expect("stage");
+        let staged = repo_status_cached(&repo).expect("status after stage");
+        assert_eq!(staged["staged"].as_i64(), Some(2), "{staged}");
+        assert_eq!(staged["unstaged"].as_i64(), Some(0), "{staged}");
+
+        review_unstage(&repo, None).expect("unstage");
+        let unstaged = repo_status_cached(&repo).expect("status after unstage");
+        assert_eq!(unstaged["staged"].as_i64(), Some(0), "{unstaged}");
+        assert_eq!(unstaged["unstaged"].as_i64(), Some(2), "{unstaged}");
+        assert_eq!(unstaged["changed"].as_i64(), Some(2), "{unstaged}");
+
+        review_stage(&repo, None).expect("restage");
+        review_commit(&repo, "second commit", false).expect("commit");
+        let committed = repo_status_cached(&repo).expect("status after commit");
+        assert_eq!(committed["changed"].as_i64(), Some(0), "{committed}");
+        assert_eq!(committed["staged"].as_i64(), Some(0), "{committed}");
+        assert_eq!(committed["unstaged"].as_i64(), Some(0), "{committed}");
+        invalidate_status_cache();
+        let _ = fs::remove_dir_all(&repo);
+    }
+}

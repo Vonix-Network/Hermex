@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **P0 renderer-saturation regression tests + rustfmt (v1.1.2-p4-rs candidate)**: added unit
+  tests in owned modules for the saturation mitigations that lacked them — `web_git` status cache
+  invalidation (`status_cache_is_invalidated_by_stage_unstage_and_commit`: TTL reuse, fresh read,
+  stage/unstage/commit each flip the cached status), `cron::store` ledger + owner liveness
+  (`ledger_round_trips_and_refuses_non_object_or_missing_array`,
+  `owner_liveness_uses_live_registry_for_current_process_and_pid_for_others`: current-process
+  live execution id via the cancel registry, dead PID, missing PID, token mismatch on Linux, and
+  orphan reconciliation rewriting the ledger), and `persistence` validation cache/corruption
+  refusal (`fresh_store_validates_and_populates_cache_then_corruption_is_refused`: cache stamp
+  populated, raw external SQL invalidates the stamp, FTS mismatch and foreign-key orphan are
+  refused, fresh DB validates under its own stamp). Also ran `cargo fmt --all` on the modified
+  owned files (`src/bundled_skills.rs`, `src/persistence.rs`, `src/web_profiles.rs`,
+  `src/web_server.rs`, `src/cron/store.rs`) so CI `cargo fmt --all -- --check` passes (no
+  behavior change beyond formatting). Verified locally on `main`: `cargo check --lib` PASS,
+  `cargo check --tests` PASS, `cargo test --lib` 196 passed / 0 failed, `web_api_routes` 8/8,
+  `persistence` 28/28, `persistence_schema` 9/9, `persistence_hardening` 11/11, `cron_delivery`
+  26/26, `cli_families2` 14/14 (earlier fixture-binary SAC block no longer reproduces on the
+  current build), `cargo fmt --all -- --check` PASS. No release published; target tag remains
+  `v1.1.2-p4-rs`.
+
 - **P4 isolated integration harness** (`tests/p4_integration.rs`, worker B review/integration
   prep): new non-overlapping integration test file exercising the `v1.1.2-p4-rs` main-tree P0
   behavior against an isolated temp profile root and ephemeral loopback ports (never the owner's

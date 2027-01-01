@@ -135,10 +135,7 @@ fn cache_store(key: String, fingerprint: ProfileFingerprint, value: &Value) {
 fn begin_profile_scan(
     key: &str,
     fingerprint: &ProfileFingerprint,
-) -> (
-    std::sync::MutexGuard<'static, ()>,
-    Option<Value>,
-) {
+) -> (std::sync::MutexGuard<'static, ()>, Option<Value>) {
     if let Some(cached) = cache_lookup(key, fingerprint) {
         let guard = PROFILE_CACHE_REFRESH
             .lock()
@@ -1477,7 +1474,8 @@ fn sessions_routes(request: &Request, root: &ProfileHome, rest: &str) -> Respons
             return response;
         }
         let cache_key = query_cache_key(request);
-        let cache_targets = profile_targets(root, query_value(request, "recents_profile").as_deref());
+        let cache_targets =
+            profile_targets(root, query_value(request, "recents_profile").as_deref());
         let cache_fingerprint = profile_fingerprint(root, &cache_targets);
         let (_refresh, cached) = begin_profile_scan(&cache_key, &cache_fingerprint);
         if let Some(cached) = cached {
@@ -2756,7 +2754,10 @@ mod tests {
         let after = profile_fingerprint(&home, &targets);
         assert_ne!(before, after, "state.db stamp must change fingerprint");
         let stable = profile_fingerprint(&home, &targets);
-        assert_eq!(after, stable, "unchanged metadata yields the same fingerprint");
+        assert_eq!(
+            after, stable,
+            "unchanged metadata yields the same fingerprint"
+        );
         let _ = fs::remove_dir_all(root);
     }
 

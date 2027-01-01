@@ -1373,3 +1373,42 @@ animated update + integration rehearsal) into main". Not pushed.
   already red on remote `main`); live isolated-profile verification in the owner's surface.
   Legacy `openai-codex` device flow preserved; SIWC provider-id sharing remains an owner decision.
   No release published; target tag remains `v1.1.2-p4-rs`.
+
+## Final p4 prep on `main` — sync, brand audit, push attempt, release readiness (Dec 31, 2026 — Good B)
+
+- **Origin sync:** `git fetch origin main` → merged `origin/main` (`1accb6a` privacy policy +
+  SignPath code signing policy) as **`a824359`**. Only conflict: `CHANGELOG.md` — kept all p4
+  entries and added the privacy/SignPath entry at the top of Unreleased; `PRIVACY.md` and the
+  `README.md` SignPath section came in unchanged. Verified after merge: `cargo check --lib`
+  PASS, `cargo test --lib` 206/0, `cargo fmt --all -- --check` PASS.
+- **Brand-audit ratchet:** the recorded baseline `233/233` was stale — remote `main` was already
+  failing at `1accb6a` (247/235). Recomputed the true counts with the audit's own rules
+  (throwaway JS port validated against `1accb6a` = 247/235 and `7de7b7c` = 246/235, matching CI):
+  current `main` = **`hermes_capital 235`, `hermes_lower 231`**. Updated
+  `parity/brand-baseline.json` to `235/231` and added only `PRIVACY.md` + `MINIMAX-TASKLIST.md`
+  to the existing doc allowlist in `scripts/parity/brand-audit.py` (history docs like
+  `PORT_STATUS.md`/`PORT-CHECKLIST.md` were already allowlisted; `MINIMAX-TASKLIST.md` is
+  history/checkpoint narrative and added 12/5 of the counts; `PRIVACY.md` is a legal doc naming
+  the upstream brand once). Committed **`d5646e9`**. Python is unavailable on this host, so the
+  script itself could not be executed locally; counts were verified by an equivalent JS port and
+  should be confirmed by CI `brand-audit`.
+- **Push attempt:** `git push origin main` **FAILED — auth**: `fatal: could not read Username
+  for 'https://github.com': terminal prompts disabled` (git credential helper `manager` has no
+  stored GitHub credential; `gh auth status` = not logged in; no SSH key for github.com). Local
+  `main` is **31 commits ahead** of `origin/main` (`1accb6a`) and **not pushed**; remote CI has
+  no run for any p4 commit.
+- **CI poll (public API, anonymous):** no p4 run exists. Latest remote runs on `1accb6a`:
+  CI `53058034615` failure (brand-audit only; all other jobs pass, per prior snapshot),
+  windows-install-e2e `53058034570` success. Nothing new to record until push succeeds.
+- **Release readiness:**
+  - Versioning relies on `HERMEX_BUILD_TAG` (`.github/workflows/release.yml` / `desktop.yml` /
+    `windows-install-e2e.yml` set it from the tag; `operations::build_version()` strips the
+    leading `v` and falls back to `RELEASE_VERSION = "1.1.2"`). Prior tags `v1.1.2-p1/p2/p3-rs`
+    all kept `Cargo.toml` `version = "1.1.2"` and Tauri `version = "1.0.7"` — **no version bump
+    is expected for `v1.1.2-p4-rs`**; publish = tag push (draft release via `release.yml`).
+  - **Blockers before tagging/publishing:** push auth (above); CI must run and be green on the
+    pushed `main` (Tauri `desktop-tauri-test`, bridge `.mjs` + renderer vitest, brand-audit
+    confirmation); brand-audit ratchet is only locally reasoned (no python3 here); owner decision
+    on SIWC provider-id sharing (shared `openai-codex` vs new id); SignPath code-signing
+    variables/secrets are owner-configured (unsigned until set, per `docs/CODE-SIGNING.md`);
+    live isolated-profile verification in the owner's surface. No tag, no publish, no push done.

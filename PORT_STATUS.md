@@ -32,6 +32,23 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
   on remote `main`). Logging wiring kept (`src/logging.rs`, `/api/logs`, `/api/diagnostics/export`,
   `hermes:log-error`, `hermes:diagnostics:export`); legacy `openai-codex` device flow preserved;
   SIWC provider-id sharing remains an owner decision.
+- **Final p4 prep on `main` (Dec 31, 2026 — Good B):**
+  - `a824359` merged `origin/main` (`1accb6a` privacy policy + SignPath code signing policy);
+    only conflict `CHANGELOG.md` (kept all p4 entries, added privacy/SignPath entry).
+  - `d5646e9` refreshed brand-audit: `parity/brand-baseline.json` 233/233 → **235/231** (true
+    current counts; remote main was already failing at 1accb6a = 247/235), allowlisted
+    `PRIVACY.md` and `MINIMAX-TASKLIST.md` in `scripts/parity/brand-audit.py`. Python is not
+    installed on this host so `brand-audit.py` could not be executed locally; counts verified
+    with an equivalent port of the script's rules, CONFIRM BY CI.
+  - Push **not done**: `git push origin main` failed auth (`could not read Username for
+    'https://github.com': terminal prompts disabled`; no stored credential, `gh` not logged in,
+    no github SSH key). Local `main` is 31 ahead of `origin/main`; no p4 CI run exists.
+  - **Release readiness:** no version bump needed for `v1.1.2-p4-rs` — `HERMEX_BUILD_TAG` from
+    the tag drives `build_version()`, `RELEASE_VERSION = 1.1.2`, crates stay `1.1.2`/`1.0.7`
+    (same as p1/p2/p3). Release = tag `v1.1.2-p4-rs` (draft release via `release.yml`).
+    Blockers: push auth; CI on pushed main (Tauri crate, bridge `.mjs`, renderer vitest,
+    brand-audit); SIWC provider-id owner decision; SignPath vars/secrets (owner); live isolated
+    verification. No tag/publish.
 - **Main-tree P0 checkpoint (worker A, commit `6a257c7` on `main`, on top of `7de7b7c`):**
   Bug A profile-scoped session/sidebar routing (bridge `pathWithProfileScope`, Tauri
   `hermes:api`/`hermes:connection` `profile`+`sharedPrimary`, backend `profile_for` on

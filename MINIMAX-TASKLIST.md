@@ -1436,3 +1436,71 @@ animated update + integration rehearsal) into main". Not pushed.
 - No other dirty product file; nothing to commit for the tree. `CHANGELOG.md` gained a docs-only
   bullet recording this audit. Python is not on this host → the `brand-audit.py --self-test`/`--check`
   step still must run in CI; JS port of the rules gives 235/231, matching the baseline.
+
+## First p4 push (Jan 1, 2027 — Good B) and CI results on `a5045e5`
+
+- **Push (single push, no force, no tags):** `gh auth setup-git` was run first (git had
+  `credential.helper=manager` with no credential and `gh auth status` showed Vonix-Network), then
+  `git push origin main` succeeded:
+  `remote: Bypassed rule violations for refs/heads/main: Changes must be made through a pull
+  request. 4 of 4 required status checks are expected.` → `1accb6a..a5045e5  main -> main`.
+  Remote head (`git ls-remote origin refs/heads/main`) = local `HEAD` =
+  `a5045e55c4e419d542a16c87bdf0d17a994031e8`; `git status -sb` = `## main...origin/main` (clean
+  except the three intentionally-untracked files).
+- **CI runs on `a5045e5` (pushed 2027-01-01T05:13:05Z):**
+  - **CI `53092986817` — failure** https://github.com/Vonix-Network/Hermex/actions/runs/53092986817
+    - ✅ Cargo deny; ✅ Rust fmt; ✅ **Brand audit ratchet** (baseline 235/231 + allowlist works);
+      ❌ Test all targets (Linux) 1989/1992; ❌ Test all targets (Windows) 1880/1881;
+      ❌ Clippy ratchet 414→418; ❌ Desktop Tauri tests (Windows) 24/27; ⏭ latency + Linux runtime
+      harness skipped; ❌ All required checks pass (gate).
+  - **desktop `53092986851` — failure** https://github.com/Vonix-Network/Hermex/actions/runs/53092986851
+    — `renderer (upstream v1.1.1 React UI)` failed in `node --test … desktop-bridge.test.mjs`;
+    Tauri/agent-e2e/attach skipped.
+  - **windows-install-e2e `53092986828` — success** https://github.com/Vonix-Network/Hermex/actions/runs/53092986828
+- **Failure root causes (all latent merge/test-harness gaps, first real CI run of these commits):**
+  1. `tests/oauth_seam.rs:1145` still asserts the old terminal copy
+     `"uses an external CLI; run \`hermex auth add seam-route-manual\` manually"`; UI-first changed
+     `src/web_server.rs:3827` to `"{provider_id} signs in outside Hermex. Sign in under Settings →
+     Providers, then try again."` Test is `#[cfg(unix)]` → Linux-only failure. Fix: update assertion.
+  2. `tests/cli_families2.rs` `debug_bundle_exports_redacted_diagnostics_zip` on Linux:
+     `TempHome::new` makes `root` 0700, then the test `create_dir_all(home.profile_home())`
+     (`root/profiles/alpha`) leaves `profiles` at default 0755, so `ProfileHome::ensure()` rejects
+     `"profile path component is not a private owned directory: /dev/shm/…/profiles"`. Fix: create
+     `root/profiles` + `alpha` with 0700 (or use `ProfileHome::for_name(...).ensure()`).
+  3. `tests/ui_first_providers.rs` `provider_catalog_reports_the_real_runtime_state`:
+     - Windows: `"provider anthropic has no stored credential but reports \"configured\""` —
+       `src/web_server.rs` `env_keys` collects env var **names** regardless of value
+       (`std::env::vars().map(|(k, _)| k)`), and CI exports `ANTHROPIC_API_KEY: ""` etc. empty
+       strings → `env_present` true. Genuine bug: treat only non-empty env values as configured
+       (matches `provider::runtime` credential resolution). 
+     - Linux: temp root created with default 0755 → `ProfileHome::ensure()` rejects
+       `"/tmp/hermex-ui-first-providers-…"` not private. Fix: chmod 0700 like `p4_integration`'s
+       `IsolatedRoot`.
+  4. `desktop/tauri/src/health.rs:385` `evaluates_boot_grace_then_stall_and_reload_limit`:
+     test resets `last_heartbeat` directly instead of calling `heartbeat()`, so `budget_logged`
+     stays true and `later stall` returns `None`; reset `stall_logged`/`budget_logged` (or factor a
+     `heartbeat_at` helper used by both `heartbeat()` and the test).
+  5. `desktop/tauri/src/shell.rs:1327` `updater_output_classification_is_honest` asserts
+     `"without replacing"`, but UI-first's terminal-free copy is `"The update did not replace the
+     installed Hermex app; nothing was changed. Try Update again in the app."` Update assertion.
+  6. `desktop/tauri/src/lib.rs:919` `profile_scope_matches_upstream_collection_rules` expects
+     `/api/profiles/sessions/active` to be scoped, but `web_common::profile_collection_route` and
+     upstream route inventory have no `sessions/active` collection (only `/api/profiles/active` and
+     `/api/profiles/sessions[/sidebar|/pull-requests]`); the helper returns it unchanged. Fix the
+     test expectation (or drop the bogus assertion).
+  7. `desktop/bridge/desktop-bridge.test.mjs:255` calls `sandbox.__hermex.dispatchBackendEvent`, but
+     the bridge exposes `__hermex` on `window.hermesDesktop` (`sandbox.hermesDesktop.__hermex`), so
+     `sandbox.__hermex` is undefined (TypeError). Fix the 5 calls to `desktop.__hermex…` (matches
+     `scripts/harness/desktop_e2e.mjs` `window.hermesDesktop.__hermex.call`).
+  8. Clippy ratchet 414→418 — new p4 warnings located and locally verified with clippy 0.1.99:
+     `src/logging.rs:1661` unused_mut (`let mut config`); `src/gateway.rs:6655`
+     needless_borrows_for_generic_args (`&format!("rpc …")`); `src/web_server.rs:1371`
+     needless_borrows_for_generic_args (`&format!("{} {}", …)`); `src/provider/siwc.rs:279`
+     redundant_closure (`.map(scope_has_plan_scope)`); `src/cli/auth.rs:464` redundant_closure
+     (`.map(|minutes| Duration::from_secs(minutes))` → `std::time::Duration::from_secs`).
+     Fixes were drafted and reverted (post-push, single-push instruction); apply in the next commit.
+- **Next step:** apply the 8 mechanical test-copy/harness/bug fixes on `main`, run root
+  `cargo check --lib`, `cargo check --tests`, `cargo test --lib`, focused tests, and
+  `cargo fmt --all -- --check`, then push once more after owner approval. No tag/release yet.
+- **Docs note:** this section + the `PORT_STATUS.md` update were committed after the single push
+  and intentionally left **unpushed** (local commit on `main` ahead of `origin/main` by 1).

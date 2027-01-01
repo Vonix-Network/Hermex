@@ -43,6 +43,19 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
   - Push **not done**: `git push origin main` failed auth (`could not read Username for
     'https://github.com': terminal prompts disabled`; no stored credential, `gh` not logged in,
     no github SSH key). Local `main` is 31 ahead of `origin/main`; no p4 CI run exists.
+  - **First p4 push + CI (Jan 1, 2027 — Good B):** `a5045e5` pushed to `origin/main`
+    (`gh auth setup-git` then `git push origin main`; single push, no force/tags; remote head =
+    local HEAD `a5045e55c4e419d542a16c87bdf0d17a994031e8`). CI runs on `a5045e5`: CI
+    `53092986817` **failure** (deny/fmt/**brand-audit** OK; Linux tests 1989/1992, Windows
+    1880/1881, clippy 414→418, Tauri 24/27 failed; latency+runtime-harness skipped), desktop
+    `53092986851` **failure** (renderer bridge tests: `sandbox.__hermex` undefined →
+    `desktop.__hermex`), windows-install-e2e `53092986828` **success**. Failures are latent
+    merge/test-harness gaps: stale oauth_seam terminal copy; Linux temp-dir 0700 missing in
+    cli_families2 + ui_first_providers; `env_keys` counting empty env values (ui_first Windows);
+    Tauri health test not resetting latches via `heartbeat()`; Tauri shell test still asserting
+    old copy; Tauri lib test for nonexistent `/api/profiles/sessions/active`; 5 new clippy
+    warnings (logging/gateway/web_server/siwc/cli-auth). Details: `MINIMAX-TASKLIST.md` → "First
+    p4 push". Fixes are next; current `main` is 1 docs commit ahead of origin (unpushed).
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **First p4 push + CI results (docs only; `a5045e5` pushed to `origin/main`, no tag/release)**:
+  single `git push origin main` after `gh auth setup-git` (no force, no tags); remote head equals
+  local `a5045e5`. CI on `a5045e5`: CI `53092986817` failure — fmt, cargo-deny and **brand-audit
+  ratchet (235/231 baseline + doc allowlist)** passed; Linux tests 1989/1992 (stale `oauth_seam`
+  terminal copy, `cli_families2`/`ui_first_providers` Linux temp dirs not 0700), Windows tests
+  1880/1881 (`ui_first_providers` counts empty `ANTHROPIC_API_KEY=""` env values as configured),
+  clippy 414→418 (5 new warnings in logging/gateway/web_server/siwc/cli-auth), Tauri tests 24/27
+  (health test latches, shell test old copy, lib test for nonexistent
+  `/api/profiles/sessions/active`); desktop `53092986851` failure (renderer bridge test calls
+  `sandbox.__hermex` instead of `desktop.__hermex`); windows-install-e2e `53092986828` success.
+  Root causes and exact fixes are recorded in `MINIMAX-TASKLIST.md` → "First p4 push". This docs
+  commit is local (unpushed).
+
 - **Dirty-tree audit before the first p4 `main` push (docs only; no product files committed)**:
   the three pre-push dirty entries stay untracked by design — `HANDOFF-MOVE.md` is the historical
   scratch handoff that `24f4b2c` intentionally left untracked; `desktop/tauri/Cargo.lock` is

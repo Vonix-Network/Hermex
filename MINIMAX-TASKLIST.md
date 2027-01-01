@@ -887,3 +887,63 @@ regression-test commits `12c2277`, `442a178` landed after `839d90c`).
   commit each worktree state to its branch first (animated-update: stage the 2 rustfmt-modified
   files too so the index and worktree agree), then re-run
   `git diff --stat 7de7b7c..<branch>` for the real committed conflict map.
+
+### Mechanical rescue of fast-worker lanes (Dec 31, 2026 — Good B; MiniMax 503 for all fast workers)
+
+MiniMax M3.1 Flash returned 503 for fast-animated-update-2, fast-siwc-oauth-2 and
+fast-ui-first-providers-2 with no final report. Good B mechanically staged and committed each
+worktree's existing changes (no new feature code written), on its own branch. `desktop/tauri/Cargo.lock`
+and `desktop/tauri/gen/` were NOT staged.
+
+| Lane | Branch / worktree | Commit | Commit stat | Branch vs `7de7b7c` |
+| --- | --- | --- | --- | --- |
+| animated-update | `worker/animated-update` (`Hermex-wt-update`) | **`aba8580`** | 9 files, +923/−14 | 30 files, +5585/−918 (includes main `6a257c7..b0aca69`) |
+| SIWC | `worker/siwc-oauth` (`Hermex-wt-siwc`) | **`5ae6575`** | 10 files, +2214/−21 | 11 files, +2359/−21 |
+| UI-first | `worker/ui-first-providers` (`Hermex-wt-ui`) | **`90e55e3`** | 16 files, +732/−256 | 16 files, +850/−188 |
+
+- `worker/animated-update` @ `aba8580` "feat(update): Hermes-parity animated update screen wired
+  to real updater (p4)": `CHANGELOG.md`, `desktop/bridge/desktop-bridge.js`,
+  `desktop/bridge/desktop-bridge.test.mjs`, `desktop/renderer-patches/apps/desktop/src/components/
+  {update-progress-screen.tsx,update-status.tsx}`, `.../lib/{update-progress.ts,update-progress.test.ts}`,
+  `desktop/tauri/src/shell.rs`, `src/cli/update.rs` (includes the 2 rustfmt-modified files).
+  Worktree clean except untracked `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`.
+- `worker/siwc-oauth` @ `5ae6575` "feat(siwc): Sign in with ChatGPT plan OAuth (dynamic
+  registration, PKCE loopback, plan models, gateway routing) (p4)": `CHANGELOG.md`, `src/agent.rs`,
+  `src/cli/auth.rs`, `src/provider.rs`, `src/provider/auth.rs`, `src/provider/plugin.rs`,
+  `src/provider/runtime.rs`, `src/provider/siwc.rs` (new, 869 lines), `src/web_server.rs`,
+  `tests/provider_siwc.rs` (new, 628 lines).
+- `worker/ui-first-providers` @ `90e55e3` "feat(ui): UI-first providers and terminal-reference
+  removal (p4)": `CHANGELOG.md`, `MINIMAX-TASKLIST.md`, `desktop/bridge/desktop-bridge.js`,
+  renderer patches (`app/chat/sidebar/section-states.tsx`, `app/settings/cloud-machines-copy.ts`,
+  `app/settings/providers-settings.tsx`, `app/settings/providers-settings.terminal-disconnect.test.tsx`
+  new, `components/onboarding/providers.tsx`, `i18n/en_onboarding.ts`, `store/onboarding.ts`,
+  `types/hermes.ts`), `desktop/tauri/src/shell.rs`, `src/web_cloud.rs`, `src/web_profiles.rs`,
+  `src/web_server.rs`, `tests/ui_first_providers.rs` (new, 285 lines).
+- **Compile/test results (root crate, `unset TMP TMPDIR`; SAC stayed ON):**
+  - animated-update: own `target/` → `cargo check --lib` **PASS** (59.05s, 139 warnings);
+    `cargo test --lib` **PASS 194 passed / 0 failed** (includes the 2 new updater-progress tests).
+  - SIWC: its own `Hermex-wt-siwc/target` was SAC-blocked on a freshly built dependency build
+    script (`zmij` build-script-build, os error 4551), so checked with
+    `CARGO_TARGET_DIR=C:/Users/Pargon/Desktop/Hermex-OMP/target` (pre-accepted): `cargo check --lib`
+    **PASS** (36.75s after `touch src/lib.rs` forced a real recompile of the worktree crate);
+    `cargo test --lib` **PASS 196 passed / 0 failed**. `cargo test --test provider_siwc`: the
+    test binary compiled (`provider_siwc-1f6f6fb9f23ee95b.exe`, 25 tests) but its execution was
+    SAC-blocked (`os error 4551`) — not run locally, CI executes it. No compile errors in the
+    branch code.
+  - UI-first: `cargo check --lib` **PASS** (37.57s, shared target dir); `cargo test --lib` **PASS
+    196 passed / 0 failed**; `cargo test --test ui_first_providers` **4 passed / 1 failed** —
+    `provider_catalog_reports_the_real_runtime_state` panics at `tests/ui_first_providers.rs:244`:
+    `provider hermex-router has no stored credential but reports ""` (left `""`, right
+    `"signed_out"`): the `hermex-router` card has `flow: "coming_soon"` and is skipped by the
+    state loop (`if id == "hermex-router" { continue; }` in `oauth_catalog_route`), so its
+    `status.state` stays empty. Feature/test mismatch in the lane — not fixed here (no new
+    feature code); lane/director to decide whether to skip `hermex-router` in the test or set
+    its state. Other 4 tests pass.
+- **Conflict map update (committed branches vs `main` @ `b0aca69`):** overlap unchanged in
+  kind, now real: `desktop/bridge/desktop-bridge.js` (animated-update + UI-first + main),
+  `desktop/tauri/src/shell.rs` (animated-update + UI-first + main), `src/web_server.rs` (SIWC +
+  UI-first + main), `CHANGELOG.md` (all three + main), `MINIMAX-TASKLIST.md` (UI-first + main),
+  `src/provider/*` (SIWC only), `src/cli/update.rs` (animated-update only). `main` is at `b0aca69`.
+  `git diff --stat 7de7b7c..worker/animated-update` includes main commits because the branch was
+  rebased onto `9cb078a`; use `git show --stat <branch>` / `git diff 9cb078a..<branch>` for the
+  lane-only change (9 files, +923/−14).

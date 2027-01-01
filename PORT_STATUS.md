@@ -125,6 +125,27 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     `src/web_server.rs`); untracked `providers-settings.terminal-disconnect.test.tsx`,
     `tests/ui_first_providers.rs`.
   - Detail in `MINIMAX-TASKLIST.md` → "Worker worktree snapshot".
+- **Mechanical rescue commits (Good B, Dec 31, 2026 — MiniMax 503 for all fast workers; no new
+  feature code written):** all three fast-lane worktrees staged + committed on their own branches:
+  - `worker/animated-update` @ **`aba8580`** (9 files, +923/−14; worktree clean except untracked
+    `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`). Own target: `cargo check --lib` PASS,
+    `cargo test --lib` **194 passed / 0 failed**.
+  - `worker/siwc-oauth` @ **`5ae6575`** (10 files, +2214/−21; branch vs `7de7b7c`: 11 files,
+    +2359/−21). Own target SAC-blocked on `zmij` build script; with shared
+    `CARGO_TARGET_DIR=Hermex-OMP/target`: `cargo check --lib` PASS (forced recompile),
+    `cargo test --lib` **196 passed / 0 failed**; `tests/provider_siwc` (25 tests) compiled but
+    execution SAC-blocked (`os error 4551`) — CI executes it.
+  - `worker/ui-first-providers` @ **`90e55e3`** (16 files, +732/−256; branch vs `7de7b7c`: 16
+    files, +850/−188). `cargo check --lib` PASS; `cargo test --lib` **196 passed / 0 failed**;
+    `cargo test --test ui_first_providers` **4 passed / 1 failed** —
+    `provider_catalog_reports_the_real_runtime_state` fails at `tests/ui_first_providers.rs:244`
+    because the `hermex-router` card (`coming_soon`) is skipped by the state loop so its
+    `status.state` is `""` instead of `"signed_out"` (lane feature/test mismatch; not fixed by
+    Good B).
+  - Conflict map now real: `desktop/bridge/desktop-bridge.js` (animated-update + UI-first + main),
+    `desktop/tauri/src/shell.rs` (animated-update + UI-first + main), `src/web_server.rs` (SIWC +
+    UI-first + main), `CHANGELOG.md` (all three + main), `MINIMAX-TASKLIST.md` (UI-first + main).
+    Full table: `MINIMAX-TASKLIST.md` → "Mechanical rescue of fast-worker lanes".
 - **Worker B (review/integration prep) — verified vs blocked:**
   - Verified: `cargo test --test web_api_routes` on `6a257c7` **PASS** 8/8 (3.14s).
   - Added `tests/p4_integration.rs` (isolated temp profile root + ephemeral `127.0.0.1:0`

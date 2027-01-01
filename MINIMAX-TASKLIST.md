@@ -947,3 +947,30 @@ and `desktop/tauri/gen/` were NOT staged.
   `git diff --stat 7de7b7c..worker/animated-update` includes main commits because the branch was
   rebased onto `9cb078a`; use `git show --stat <branch>` / `git diff 9cb078a..<branch>` for the
   lane-only change (9 files, +923/−14).
+
+### Follow-up rescue: UI-first `provider_catalog_reports_the_real_runtime_state` (Dec 31, 2026 — Good B)
+
+- **Reported failure:** `cargo test --test ui_first_providers` → 4 passed / 1 failed:
+  `provider_catalog_reports_the_real_runtime_state` at `tests/ui_first_providers.rs:244`
+  "provider hermex-router has no stored credential but reports \"\"" (expected `signed_out`).
+- **Root cause (not a code bug in the branch):** the earlier test run reused
+  `CARGO_TARGET_DIR=C:/Users/Pargon/Desktop/Hermex-OMP/target` while main's `src/web_server.rs`
+  was being rebuilt by worker A (logging work in progress) — the test linked the **main** rlib
+  whose `oauth_catalog_route` has no `status.state` field, so every card read `""`. The UI-first
+  branch's own `src/web_server.rs` already initialises the `hermex-router` card with
+  `"status": {"logged_in": false, "state": "signed_out"}` and the state loop sets `state` for
+  every other card (`if id == "hermex-router" { continue; }` is intentional — its card is
+  pre-set). Re-run from the worktree with the branch's own lib: **5 passed / 0 failed**.
+- **Fix applied (mechanical, no behavior change):** `rustfmt` on the two touched files
+  (`src/web_server.rs` line wrap; `tests/ui_first_providers.rs` array formatting) so
+  `cargo fmt --all -- --check` passes in the worktree.
+- **Commit:** `worker/ui-first-providers` @ **`4f7ce07`** "style(ui): rustfmt touched
+  provider-catalog files (no behavior change)" — 2 files, +23/−10; worktree clean.
+  Branch vs `7de7b7c`: 16 files, +863/−188.
+- **Verified after fix (worktree, `unset TMP TMPDIR`, SAC stays ON, shared target dir now
+  consistent):** `cargo test --test ui_first_providers` **PASS 5 passed / 0 failed**;
+  `cargo check --lib` **PASS** (Finished 0.34s, no errors); `cargo fmt --all -- --check`
+  **PASS** (exit 0).
+- **Caveat:** because main is being actively edited by worker A (logging files untracked), a
+  shared `CARGO_TARGET_DIR` can link main's lib into a worktree test; for lane verification run
+  with the worktree's own `target/` once SAC accepts its build scripts, or after main is quiescent.

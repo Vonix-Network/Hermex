@@ -61,6 +61,120 @@ for SIWC and remove any silent API-key fallback; (d) plan-endpoint model list (L
 removal from Hermes doesn't affect Hermex ChatGPT OAuth; (g) live verify isolated (ask owner for
 browser login only if needed); (h) changelog; target `v1.1.2-p4-rs`.
 
+### Paused checkpoint — SIWC OAuth (worker `worker/siwc-oauth`, worktree `C:\Users\Pargon\Desktop\Hermex-wt-siwc`)
+
+Owner ordered a PAUSE at 2026-12-31. **State: research + protocol design complete, ZERO code
+written, zero tests run.** The worktree tree is clean at base `7de7b7c`; only the two docs files
+below are modified (tasklist + changelog).
+
+- **Branch / worktree:** `worker/siwc-oauth` @ `C:\Users\Pargon\Desktop\Hermex-wt-siwc`, base
+  `7de7b7c`. Never touched `Hermex-OMP` or any other worktree.
+- **Files changed:** `MINIMAX-TASKLIST.md` (this section), `CHANGELOG.md` (Unreleased entry).
+  **No `src/` or `tests/` file was modified.**
+- **What is implemented:** nothing. **What is partial:** the protocol design below, derived from
+  the authoritative OpenAI SIWC docs (`developers.openai.com/siwc/token-sharing-open-source/*`),
+  which supersede the earlier mapping in this section (the upstream v1.1.1 tree has NO SIWC
+  reference — the checkpoint's "targeted search" was completed and confirmed empty; only MCP
+  OAuth examples mention `chatgpt.tokens.use.direct`).
+- **Authoritative protocol (verified against the OpenAI SIWC docs, not from memory):**
+  - Authorize endpoint `https://auth.openai.com/api/accounts/authorize`; token endpoint
+    `https://auth.openai.com/api/accounts/oauth/token`; resource `https://api.openai.com/v1`.
+  - First-time registration: `client_id=dynamic_agent_client` + `agent_name_hint=<app name>`
+    (`"Hermex"`) + `ext_agent_host_id` (stable per host, `urn:uuid:<uuidv4>` persisted per
+    install/account). **No client secret, no partner API key.**
+  - The callback returns the ISSUED client id (`oaiapp_...`). Save it per ChatGPT account and
+    reuse it on later sign-ins (reauth omits `agent_name_hint`). A new-registration callback
+    WITHOUT an issued client id is an incomplete registration and must be rejected BEFORE the
+    token exchange. A callback client id that differs from the saved one must be rejected.
+  - Params: `response_type=code`, `redirect_uri=http://127.0.0.1:<ephemeral-port>/auth/callback`
+    (exact URI reused in authorize + exchange; scheme/host/path fixed, only the port may vary;
+    never `localhost`), `scope=openid profile email offline_access resource.invoke
+    chatgpt.tokens.use.direct`, `resource=https://api.openai.com/v1`, fresh `state`, `nonce`,
+    PKCE `S256` per attempt.
+  - Callback handling: validate `state` FIRST; handle `error=access_denied` and do not exchange;
+    then exchange `authorization_code` with the issued `client_id`, `code`, `code_verifier`,
+    the same `redirect_uri` and `resource`.
+  - `invalid_grant` on exchange → discard the code, restart authorization keeping the issued
+    client id. On refresh, `invalid_grant` / `invalid_refresh_token` / `token_expired` /
+    `refresh_token_expired` / `refresh_token_invalidated` / `refresh_token_reused` → clear the
+    unusable tokens and reauthorize with the SAVED issued client id.
+  - Refresh: `grant_type=refresh_token` + saved issued `client_id` + `refresh_token` +
+    `resource` (omit `scope`); serialize refreshes per session (rotating refresh token).
+  - Plan permission: check the token response's granted scopes for `chatgpt.tokens.use.direct`
+    before inference (a valid ID token alone is not plan permission).
+  - Plan model list: `GET https://api.openai.com/v1/models` with `Authorization: Bearer <access
+    token>`; keep entries with `visibility == "list"`, preserve server order; use `display_name`
+    in the UI and send `slug` as `model`.
+  - Inference: `POST https://api.openai.com/v1/responses` with `store: false` and `stream: true`
+    (public Responses endpoint — **not** `chatgpt.com/backend-api/...`).
+  - Sign out: revoke via the `revocation_endpoint` from
+    `https://auth.openai.com/.well-known/openid-configuration` (`token`, `token_type_hint`,
+    issued `client_id`), then clear local tokens.
+- **Tests run:** NONE. No build, no `cargo check`, no test binary executed in this lane yet.
+- **Next step (resume here):** implement in this order, in `C:\Users\Pargon\Desktop\Hermex-wt-siwc`
+  on `worker/siwc-oauth`:
+  1. New module `src/provider/siwc.rs` (protocol constants, `SiwcRegistration`, PKCE loopback
+     listener on `127.0.0.1:0` with path `/auth/callback`, authorize-URL builder, callback parser,
+     token exchange, refresh, plan model list, credential record).
+  2. Stable `ext_agent_host_id` persistence: `urn:uuid:<uuidv4>` written once per profile home
+     (e.g. `~/.hermex/siwc_host.json` or a field in `auth.json`); reused on every sign-in.
+  3. Token store: keep Hermex tokens in `~/.hermex/auth.json` under `providers.openai-codex`
+     (`TokenLayout::Nested`) — **separate from `~/.hermes`**; add the issued client id, id token,
+     granted scopes, and email to the provider state; never fall back to an OpenAI API key.
+  4. `src/provider/runtime.rs`: replace the `HERMEX_CODEX_OAUTH_CLIENT_ID` gate with the
+     issued-client-id flow; `codex_available_models` → plan endpoint (`GET /v1/models`,
+     `visibility == "list"`, preserve order) with the curated fallback list only when the fetch
+     fails; `codex_refresh_stored_tokens` → issued client id + `resource`; `invalid_grant` clears
+     the unusable tokens and returns a clear signed-out message (no hangs, no API-key hint).
+  5. `src/provider/plugin.rs`: `CodexCredentialResolver` must refresh with the SAVED issued
+     client id (no env client id requirement) and never fall back to `OPENAI_API_KEY`.
+  6. `src/cli/auth.rs`: `hermex auth add openai-codex --type oauth [--browser]` runs the SIWC
+     loopback PKCE flow (replacing the current `--browser` rejection).
+  7. Routing: SIWC requests must go to `https://api.openai.com/v1` + `/responses` shape with
+     `store:false`/`stream:true`; remove the canonical codex `/responses` path override and the
+     `chatgpt.com/backend-api/codex` base for the SIWC lane; watch for duplicate `/v1` segments
+     (`ModeEndpoint::request_target` already collapses a repeated leading segment).
+  8. `src/web_server.rs`: wire the existing `/api/providers/oauth/{provider}/start` +
+     `.../poll/{session_id}` device-session plumbing to the SIWC flow (browser URL + loopback
+     listener); keep the UI diff minimal (the providers-UI redesign is another worker's lane).
+  9. Tests: no client-ID gate; no silent API-key fallback; token refresh + `invalid_grant`
+     clears tokens; plan model list (order + `visibility` filter + fallback); registration
+     incomplete without issued client id; `error=access_denied` before exchange; Hermes-vs-Hermex
+     token-store isolation (remove `OPENAI_API_KEY`/`CUSTOM_ENDPOINT_OPENAI_API_KEY` and still
+     resolve the Hermex ChatGPT token); profile model list via `GET /v1/models`.
+ 10. Verification: `unset TMP TMPDIR && cargo check --lib` plus focused tests
+      (`provider_plugin`, `provider_hosted`, `provider_auth_flows`, `oauth_seam`,
+      `web_api_routes`); changelog each change; commit on `worker/siwc-oauth` only.
+- **Blockers / risks:**
+  - The Windows host may refuse to execute test binaries (Smart App Control, `os error 4551`);
+    report exact pass/fail honestly and prefer `cargo check --lib` + `cargo test --no-run` when
+    the binary is blocked.
+  - Owner-account live sign-in is owner-only: never sign in as the owner; live verification of the
+    browser callback needs an explicit owner request.
+  - The `openai-codex` provider id is shared with the legacy Codex-CLI device-flow lane. The SIWC
+    lane must not break the existing device flow (or must migrate it deliberately) — decide
+    whether `openai-codex` becomes SIWC-first with the device flow kept as a fallback, or a new
+    provider id (`openai-chatgpt-siwc`) is introduced. **Owner decision wanted** (UI lane depends
+    on the id).
+  - `src/agent.rs:3430` `responses_api_mode_for_route` keys the Responses mode off the provider
+    id / `chatgpt.com/backend-api/codex` base URL; it must also recognise the SIWC base
+    (`https://api.openai.com/v1`) so the plan route keeps `codex_responses` shape.
+  - `src/allowance.rs` `codex_backend_url` and `src/credential_pool.rs`
+    `runtime_base_url` still assume the `chatgpt.com/backend-api/codex` base for pooled Codex
+    rows — the SIWC lane needs its own base URL carried in the provider state.
+- **Interface notes for the UI lane (providers-UI worker):** keep the UI diff out of this lane;
+  the backend contract the UI should expect is: `POST /api/providers/oauth/openai-codex/start`
+  returns `{session_id, flow, ...}` where `flow` is the existing `"pkce"` variant —
+  `{auth_url, expires_in, flow:"pkce", poll_interval?, session_id}` — with `auth_url` the
+  `https://auth.openai.com/api/accounts/authorize?...` URL (the browser opens it; the redirect
+  lands on Hermex's own loopback listener, so the user never pastes a code). `GET
+  /api/providers/oauth/openai-codex/poll/{session_id}` returns the existing poll shape
+  `{status: pending|approved|cancelled|error, error_message?, ...}`; `status:"approved"` means the
+  tokens are stored. The renderer already handles `flow === 'pkce'` (`store/onboarding.ts`
+  `awaiting_user` state) and `openSignInUrl(auth_url)` — the minimal UI change is to treat the
+  SIWC session as `polling` (no manual code entry) rather than `awaiting_user`. No new renderer
+  types are required if the backend reuses the `"pkce"` flow string.
+
 ## (2) UI-first providers — audit NOT started, no terminal references removed yet
 
 Owner requirement (new steer): providers must be set up entirely in the UI; audit ALL terminal/CLI

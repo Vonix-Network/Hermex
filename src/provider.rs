@@ -21,6 +21,7 @@ pub mod openai_responses;
 pub mod plugin;
 pub mod resilience;
 pub mod runtime;
+pub mod siwc;
 pub mod vertex;
 
 pub use api_mode::azure_foundry;

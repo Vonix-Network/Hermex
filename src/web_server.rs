@@ -183,6 +183,22 @@ struct DeviceSessionEntry {
     status: Arc<Mutex<DeviceSessionStatus>>,
 }
 
+/// A Sign in with ChatGPT session: the browser opens the authorization URL and
+/// the redirect lands on Hermex's own loopback listener.
+#[derive(Clone)]
+struct SiwcSessionStatus {
+    status: String,
+    error_message: Option<String>,
+    auth_url: String,
+    expires_in: u64,
+    poll_interval: u64,
+}
+
+struct SiwcSessionEntry {
+    provider: String,
+    status: Arc<Mutex<SiwcSessionStatus>>,
+}
+
 struct ServerState {
     config: WebServerConfig,
     token: String,
@@ -192,6 +208,7 @@ struct ServerState {
     factory: ProviderFactory,
     oauth_sessions: Mutex<HashMap<String, OAuthSessionEntry>>,
     oauth_device_sessions: Mutex<HashMap<String, DeviceSessionEntry>>,
+    oauth_siwc_sessions: Mutex<HashMap<String, SiwcSessionEntry>>,
 }
 
 /// Bound but not-yet-running server.
@@ -409,6 +426,7 @@ impl WebServer {
             factory,
             oauth_sessions: Mutex::new(HashMap::new()),
             oauth_device_sessions: Mutex::new(HashMap::new()),
+            oauth_siwc_sessions: Mutex::new(HashMap::new()),
         });
         let (shutdown_sender, shutdown_receiver) = watch::channel(false);
         // One startup line: the operator needs the credential, and it must never be logged again.
@@ -1811,7 +1829,18 @@ fn codex_models_for_home(home: &ProfileHome, refresh: bool) -> Result<Vec<String
             }
         }
     }
-    let models = match crate::provider::runtime::codex_available_models(&token) {
+    // The Sign in with ChatGPT plan lane reads the account's plan catalog from
+    // the public Responses API; the legacy lane keeps its ChatGPT backend call.
+    let plan_lane = crate::provider::runtime::siwc_registration(home)
+        .ok()
+        .flatten()
+        .is_some();
+    let live = if plan_lane {
+        crate::provider::runtime::siwc_plan_models(&token)
+    } else {
+        crate::provider::runtime::codex_available_models(&token)
+    };
+    let models = match live {
         Some(live) if !live.is_empty() => live,
         _ => crate::provider::runtime::DEFAULT_CODEX_MODELS
             .iter()
@@ -3393,6 +3422,91 @@ fn start_minimax_device_session(state: &Arc<ServerState>) -> Response {
     )
 }
 
+/// Sign in with ChatGPT: the loopback PKCE plan flow for the desktop Providers screen.
+///
+/// The browser opens the authorization URL and the redirect lands on Hermex's
+/// own loopback listener, so the user never pastes a code. The session reports
+/// `pending` until the callback completes and the tokens are stored.
+fn start_siwc_session(state: &Arc<ServerState>) -> Response {
+    use crate::provider::siwc::{self, SiwcCallbackListener, SIWC_CALLBACK_TIMEOUT};
+    let profile = state.config.profile.clone();
+    let provider = siwc::provider_id();
+    let host_id = match siwc::load_or_create_host_id(&profile.home) {
+        Ok(host_id) => host_id,
+        Err(error) => return oauth_detail(500, error.message()),
+    };
+    let registration = match crate::provider::runtime::siwc_registration(&profile) {
+        Ok(Some(registration)) => registration,
+        Ok(None) => siwc::SiwcRegistration::default(),
+        Err(error) => return oauth_detail(500, error.to_string()),
+    };
+    let listener = match SiwcCallbackListener::bind() {
+        Ok(listener) => listener,
+        Err(error) => return oauth_detail(500, error.message()),
+    };
+    let redirect_uri = listener.redirect_uri().to_owned();
+    let authorization = siwc::start_authorization(&registration, &host_id, &redirect_uri);
+    let session_id = new_oauth_session_id();
+    let status = Arc::new(Mutex::new(SiwcSessionStatus {
+        status: "pending".to_owned(),
+        error_message: None,
+        auth_url: authorization.authorize_url.clone(),
+        expires_in: SIWC_CALLBACK_TIMEOUT.as_secs(),
+        poll_interval: 1,
+    }));
+    state
+        .oauth_siwc_sessions
+        .lock()
+        .expect("oauth siwc sessions")
+        .insert(
+            session_id.clone(),
+            SiwcSessionEntry {
+                provider: provider.clone(),
+                status: Arc::clone(&status),
+            },
+        );
+    let home = profile;
+    let thread_authorization = authorization.clone();
+    std::thread::spawn(move || {
+        let result = listener
+            .wait(SIWC_CALLBACK_TIMEOUT)
+            .and_then(|callback| {
+                siwc::complete_sign_in(
+                    &home,
+                    &provider,
+                    &registration,
+                    &thread_authorization,
+                    &callback,
+                )
+            })
+            .map_err(|error| error.message().to_owned());
+        let mut guard = match status.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        match result {
+            Ok(_) => {
+                guard.status = "approved".to_owned();
+                guard.error_message = None;
+            }
+            Err(error) => {
+                guard.status = "error".to_owned();
+                guard.error_message = Some(error);
+            }
+        }
+    });
+    Response::json(
+        200,
+        &json!({
+            "session_id": session_id,
+            "flow": "siwc",
+            "auth_url": authorization.authorize_url,
+            "expires_in": SIWC_CALLBACK_TIMEOUT.as_secs(),
+            "poll_interval": 1,
+        }),
+    )
+}
+
 /// OpenAI Codex device login for the desktop Providers screen (`device_code` flow).
 fn start_codex_device_session(state: &Arc<ServerState>) -> Response {
     let profile = state.config.profile.clone();
@@ -3500,11 +3614,17 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
             .expect("oauth device sessions")
             .remove(session_id)
             .is_some();
+        let removed_siwc = state
+            .oauth_siwc_sessions
+            .lock()
+            .expect("oauth siwc sessions")
+            .remove(session_id)
+            .is_some();
         if let Some(entry) = removed {
             entry.session.cancel();
             return Response::json(200, &json!({"ok": true, "session_id": session_id}));
         }
-        if removed_device {
+        if removed_device || removed_siwc {
             return Response::json(200, &json!({"ok": true, "session_id": session_id}));
         }
         return Response::json(200, &json!({"ok": false, "message": "session not found"}));
@@ -3565,6 +3685,19 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
             Some(Value::String(_)) => CLI_LOGIN_PRIMARY,
             Some(_) => return oauth_detail(400, "account must be a string"),
         };
+        // The Sign in with ChatGPT plan lane is a loopback PKCE flow; the request
+        // selects it explicitly with `{"flow": "siwc"}`. The legacy device flow
+        // stays the default for the same provider id.
+        if crate::provider::siwc::is_siwc_provider(provider_id) {
+            let flow = body
+                .get("flow")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if flow == "siwc" {
+                return start_siwc_session(state);
+            }
+        }
         // Codex and xAI use device flows; route them here even when their OAuth client ID is
         // not configured so the start response carries the actionable setup error.
         if supports_device_flow(provider_id) {
@@ -3648,6 +3781,29 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
         }
         if session_id.is_empty() || session_id.contains('/') {
             return Response::error(404, "not found");
+        }
+        let siwc = state
+            .oauth_siwc_sessions
+            .lock()
+            .expect("oauth siwc sessions")
+            .get(session_id)
+            .map(|entry| (entry.provider.clone(), Arc::clone(&entry.status)));
+        if let Some((siwc_provider, status)) = siwc {
+            if siwc_provider != provider_id {
+                return oauth_detail(400, "OAuth session mismatch");
+            }
+            let guard = status.lock().expect("siwc session status");
+            return Response::json(
+                200,
+                &json!({
+                    "session_id": session_id,
+                    "status": guard.status,
+                    "error_message": guard.error_message,
+                    "auth_url": guard.auth_url,
+                    "expires_in": guard.expires_in,
+                    "poll_interval": guard.poll_interval,
+                }),
+            );
         }
         let device = state
             .oauth_device_sessions

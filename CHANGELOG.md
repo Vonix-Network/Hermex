@@ -106,6 +106,78 @@
   dependency build script; those remain CI verification items. No release published; target tag
   remains `v1.1.2-p4-rs`.
 
+- **Sign in with ChatGPT (SIWC): the ChatGPT plan OAuth lane, end to end**
+  (`src/provider/siwc.rs` (new), `src/provider/auth.rs`, `src/provider/runtime.rs`,
+  `src/provider/plugin.rs`, `src/cli/auth.rs`, `src/web_server.rs`, `src/agent.rs`,
+  `tests/provider_siwc.rs` (new)): the ChatGPT plan lane now works without any bundled or
+  caller-supplied OAuth client id, without a client secret, and without ever falling back to an
+  OpenAI API key. A first-time registration sends `client_id=dynamic_agent_client`,
+  `agent_name_hint=Hermex` and this host's stable `ext_agent_host_id` (`urn:uuid:<uuidv4>`, written
+  once to `~/.hermex/siwc_host.json` and reused for every later sign-in) to
+  `https://auth.openai.com/api/accounts/authorize`, with PKCE `S256`, a fresh `state` and
+  `nonce`, and a loopback redirect `http://127.0.0.1:<ephemeral-port>/auth/callback` reused
+  verbatim in the authorization request and the exchange. The callback's ISSUED client id
+  (`oaiapp_...`) is saved per ChatGPT account and reused on later sign-ins; a registration
+  callback without an issued client id is rejected as an incomplete registration *before* the
+  exchange, a callback whose client id differs from the stored one is rejected, `error=
+  access_denied` stops the attempt without exchanging, and the callback's `state` is validated.
+  The token exchange (`https://auth.openai.com/api/accounts/oauth/token`) sends the issued client
+  id, the code, the verifier, the same redirect URI and the resource `https://api.openai.com/v1`
+  with no client secret; the granted scopes must include `chatgpt.tokens.use.direct`, and a
+  refresh sends the issued client id plus the resource (the scope is omitted so the grant is
+  retained). An unusable refresh token (`invalid_grant`, `invalid_refresh_token`, `token_expired`,
+  `refresh_token_expired`, `refresh_token_invalidated`, `refresh_token_reused`) clears the stored
+  tokens and reports a clear signed-out message instead of substituting another credential. The
+  plan model list is read from `GET https://api.openai.com/v1/models` with the account's bearer
+  token, filtered to `visibility == "list"` and kept in the server's order, with the curated
+  fallback list used only when the fetch fails; inference uses the public Responses endpoint
+  `POST https://api.openai.com/v1/responses` with `store: false` and `stream: true` (the legacy
+  ChatGPT backend path override now applies only to that backend, so the plan route no longer
+  carries a duplicate `/v1` segment). Credentials live in Hermex's own store
+  (`~/.hermex/auth.json` → `providers.openai-codex`), separate from `~/.hermes`, and the lane
+  never reads an OpenAI API key. The legacy `openai-codex` device flow is preserved: it keeps
+  its own entrypoint and its own client-id gate, `hermex auth add openai-codex --type oauth`
+  still uses it by default, and the plan flow is opt-in via `--browser` (CLI) or
+  `{"flow": "siwc"}` (web). The provider-id choice stays an explicit, documented alias point
+  (`siwc::SIWC_PROVIDER_ALIASES`, `siwc::SIWC_PROVIDER_ENV`) rather than a silent decision.
+  Tests: `tests/provider_siwc.rs` (new) covers the registration parameters, the reauthorization
+  without the agent name hint, the stable host id, the callback parser, the exchange/refresh
+  parameter sets, the missing plan scope, the declined/incomplete/mismatched/state-invalid
+  callbacks, the credential store, the API-key isolation, the refusal to substitute an API key,
+  the unusable-refresh codes, the model-list filter and order, the plan route, the legacy device
+  flow, and the provider-id alias point.
+
+- **Paused checkpoint — Sign in with ChatGPT (SIWC) OAuth plan (docs only; no code written)**
+  (`MINIMAX-TASKLIST.md` → "Paused checkpoint — SIWC OAuth"): records the worktree/branch
+  (`worker/siwc-oauth` @ `C:\Users\Pargon\Desktop\Hermex-wt-siwc`, base `7de7b7c`), the fact that
+  **no `src/` or `tests/` file was changed and no test was run**, and the verified protocol design
+  taken from the authoritative OpenAI SIWC docs (`developers.openai.com/siwc/token-sharing-open-source/*`)
+  rather than from memory: dynamic registration with `client_id=dynamic_agent_client`,
+  `agent_name_hint="Hermex"` and a stable `ext_agent_host_id` (`urn:uuid:<uuidv4>` per host);
+  authorize `https://auth.openai.com/api/accounts/authorize`; scopes `openid profile email
+  offline_access resource.invoke chatgpt.tokens.use.direct`; resource
+  `https://api.openai.com/v1`; PKCE `S256` with fresh `state`/`nonce`; loopback
+  `http://127.0.0.1:<ephemeral-port>/auth/callback` reused verbatim in authorize and exchange;
+  the callback's ISSUED client id (`oaiapp_...`) saved per ChatGPT account and reused on reauth
+  (a registration callback without it is incomplete and is rejected before the exchange; a
+  mismatching one is rejected); `error=access_denied` handled before any exchange;
+  `invalid_grant` on exchange → fresh authorization keeping the issued client id, and on refresh
+  → clear the unusable tokens and reauthorize with the saved client id; granted scopes must
+  contain `chatgpt.tokens.use.direct`; plan model list `GET https://api.openai.com/v1/models`
+  filtered to `visibility == "list"` preserving server order; inference `POST
+  https://api.openai.com/v1/responses` with `store:false` + `stream:true` (public Responses
+  endpoint, not `chatgpt.com/backend-api/...`); sign-out revocation via the OIDC
+  `revocation_endpoint`. Also records the ordered resume plan, the blockers (Windows test-binary
+  execution may be blocked by Smart App Control / `os error 4551`; owner-account live sign-in is
+  owner-only; the shared `openai-codex` provider id needs an owner decision on SIWC-first vs a new
+  id; `src/agent.rs` `responses_api_mode_for_route`, `src/allowance.rs` `codex_backend_url` and
+  `src/credential_pool.rs` `runtime_base_url` still assume the legacy codex base URL), and the
+  backend contract for the UI lane (`POST /api/providers/oauth/{provider}/start` returning the
+  existing `"pkce"` flow shape with `auth_url`; `GET .../poll/{session_id}` returning the existing
+  poll shape; renderer needs no new types). Why: the owner paused the lane mid-design, so the
+  protocol research and the resume plan are captured where the next worker will read them. Files:
+  `MINIMAX-TASKLIST.md`, `CHANGELOG.md`. Tests: none (no code change).
+
 - **Checkpoint for desktop handoff (docs only; no code change since `74ab01b`)**
   (`MINIMAX-TASKLIST.md`): records exact status + next step for each open item — (1) Sign in with
   ChatGPT OAuth mapped only: `src/provider/runtime.rs:926-938` gates device flow on

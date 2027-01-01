@@ -34,8 +34,7 @@ pub const SIWC_AUTHORIZE_URL: &str = "https://auth.openai.com/api/accounts/autho
 /// Token endpoint for the ChatGPT account OAuth flow.
 pub const SIWC_TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
 /// OpenID Connect discovery document (issuer, revocation endpoint).
-pub const SIWC_OIDC_CONFIG_URL: &str =
-    "https://auth.openai.com/.well-known/openid-configuration";
+pub const SIWC_OIDC_CONFIG_URL: &str = "https://auth.openai.com/.well-known/openid-configuration";
 /// The resource indicator every request carries.
 pub const SIWC_RESOURCE: &str = "https://api.openai.com/v1";
 /// First-time registration entrypoint. It is never the client id we store.
@@ -300,7 +299,9 @@ pub struct SiwcTokenResponse {
 impl SiwcTokenResponse {
     /// True when the granted scopes allow ChatGPT plan usage.
     pub fn has_plan_scope(&self) -> bool {
-        self.granted_scopes.iter().any(|scope| scope == SIWC_PLAN_SCOPE)
+        self.granted_scopes
+            .iter()
+            .any(|scope| scope == SIWC_PLAN_SCOPE)
     }
 }
 
@@ -406,10 +407,7 @@ pub struct SiwcModel {
 /// Fetch the plan model catalog with the account's access token.
 ///
 /// Only models the account may list are returned, in the server's order.
-pub fn plan_models(
-    http: &dyn OAuthHttp,
-    access_token: &str,
-) -> Result<Vec<SiwcModel>, OAuthError> {
+pub fn plan_models(http: &dyn OAuthHttp, access_token: &str) -> Result<Vec<SiwcModel>, OAuthError> {
     let response = http.get(SIWC_MODELS_URL, Some(access_token), Duration::from_secs(15))?;
     if response.status != 200 {
         return Err(OAuthError::with_code(
@@ -418,10 +416,7 @@ pub fn plan_models(
         ));
     }
     let payload: Value = serde_json::from_slice(&response.body).map_err(|_| {
-        OAuthError::with_code(
-            "The ChatGPT model list was not JSON.",
-            "invalid_model_list",
-        )
+        OAuthError::with_code("The ChatGPT model list was not JSON.", "invalid_model_list")
     })?;
     let models = payload
         .get("models")
@@ -482,9 +477,7 @@ pub fn load_or_create_host_id(home: &Path) -> Result<SiwcHostId, OAuthError> {
     let bytes = serde_json::to_vec_pretty(&json!({
         "ext_agent_host_id": host_id.as_str(),
     }))
-    .map_err(|error| {
-        OAuthError::new(format!("cannot encode the agent host id: {error}"))
-    })?;
+    .map_err(|error| OAuthError::new(format!("cannot encode the agent host id: {error}")))?;
     super::auth::atomic_write_private(&path, &bytes)
         .map_err(|error| OAuthError::new(error.message().to_owned()))?;
     Ok(host_id)
@@ -604,12 +597,16 @@ impl SiwcCallbackListener {
     /// Bind an ephemeral loopback port and derive the redirect URI.
     pub fn bind() -> Result<Self, OAuthError> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|error| {
-            OAuthError::new(format!("cannot bind the loopback callback listener: {error}"))
+            OAuthError::new(format!(
+                "cannot bind the loopback callback listener: {error}"
+            ))
         })?;
         let port = listener
             .local_addr()
             .map_err(|error| {
-                OAuthError::new(format!("cannot read the loopback callback address: {error}"))
+                OAuthError::new(format!(
+                    "cannot read the loopback callback address: {error}"
+                ))
             })?
             .port();
         Ok(Self {
@@ -627,7 +624,9 @@ impl SiwcCallbackListener {
     pub fn wait(&self, timeout: Duration) -> Result<SiwcCallback, OAuthError> {
         let deadline = Instant::now() + timeout;
         self.listener.set_nonblocking(true).map_err(|error| {
-            OAuthError::new(format!("cannot configure the loopback callback listener: {error}"))
+            OAuthError::new(format!(
+                "cannot configure the loopback callback listener: {error}"
+            ))
         })?;
         loop {
             if Instant::now() >= deadline {
@@ -820,7 +819,10 @@ pub fn complete_sign_in(
             .as_deref()
             .and_then(identity_subject)
             .or_else(|| registration.subject.clone()),
-        id_token: response.id_token.clone().or_else(|| registration.id_token.clone()),
+        id_token: response
+            .id_token
+            .clone()
+            .or_else(|| registration.id_token.clone()),
         granted_scopes: response.granted_scopes.clone(),
         base_url: Some(SIWC_RESOURCE.to_owned()),
     };
@@ -866,4 +868,3 @@ pub fn random_value() -> String {
     rand::thread_rng().fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
-

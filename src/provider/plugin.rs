@@ -1026,13 +1026,12 @@ impl<'a> CodexCredentialResolver<'a> {
         &self,
     ) -> Result<Option<crate::provider::siwc::SiwcRegistration>, ProviderRequestError> {
         let provider = crate::provider::siwc::provider_id();
-        crate::provider::siwc::read_registration(&self.home.home, &provider)
-            .map_err(|error| {
-                ProviderRequestError::Transport(format!(
-                    "cannot read the stored ChatGPT registration: {}",
-                    error.message()
-                ))
-            })
+        crate::provider::siwc::read_registration(&self.home.home, &provider).map_err(|error| {
+            ProviderRequestError::Transport(format!(
+                "cannot read the stored ChatGPT registration: {}",
+                error.message()
+            ))
+        })
     }
 
     /// Resolve the plan lane: the stored access token, refreshed with the

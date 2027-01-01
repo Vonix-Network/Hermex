@@ -85,14 +85,11 @@ impl RecordingHttp {
     }
 
     fn form_value(&self, name: &str) -> Option<String> {
-        self.forms
-            .borrow()
-            .last()
-            .and_then(|form| {
-                form.iter()
-                    .find(|(key, _)| key == name)
-                    .map(|(_, value)| value.clone())
-            })
+        self.forms.borrow().last().and_then(|form| {
+            form.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        })
     }
 }
 
@@ -148,8 +145,8 @@ fn token_response() -> Value {
 
 #[test]
 fn registration_sends_dynamic_client_and_stable_host_id() {
-    let host = siwc::SiwcHostId::parse("urn:uuid:123e4567-e89b-42d3-a456-426614174000")
-        .expect("host id");
+    let host =
+        siwc::SiwcHostId::parse("urn:uuid:123e4567-e89b-42d3-a456-426614174000").expect("host id");
     let pkce = hermes_agent_rs::provider::auth::Pkce::from_verifier(
         "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
     )
@@ -180,8 +177,8 @@ fn registration_sends_dynamic_client_and_stable_host_id() {
 
 #[test]
 fn reauthorization_omits_the_agent_name_hint_and_reuses_the_issued_client_id() {
-    let host = siwc::SiwcHostId::parse("urn:uuid:123e4567-e89b-42d3-a456-426614174000")
-        .expect("host id");
+    let host =
+        siwc::SiwcHostId::parse("urn:uuid:123e4567-e89b-42d3-a456-426614174000").expect("host id");
     let pkce = hermes_agent_rs::provider::auth::Pkce::from_verifier(
         "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
     )
@@ -236,7 +233,8 @@ fn the_callback_parser_reads_the_code_state_and_issued_client_id() {
 
 #[test]
 fn a_declined_callback_carries_an_error_and_no_code() {
-    let callback = siwc::parse_callback("?error=access_denied&error_description=User%20declined&state=s");
+    let callback =
+        siwc::parse_callback("?error=access_denied&error_description=User%20declined&state=s");
     assert_eq!(callback.error.as_deref(), Some("access_denied"));
     assert!(callback.code.is_none());
     assert_eq!(callback.state.as_deref(), Some("s"));
@@ -257,9 +255,15 @@ fn the_token_exchange_sends_the_issued_client_id_and_no_secret() {
         http.urls.borrow().first().map(String::as_str),
         Some("https://auth.openai.com/api/accounts/oauth/token")
     );
-    assert_eq!(http.form_value("client_id").as_deref(), Some("oaiapp_issued"));
+    assert_eq!(
+        http.form_value("client_id").as_deref(),
+        Some("oaiapp_issued")
+    );
     assert_eq!(http.form_value("code").as_deref(), Some("the-code"));
-    assert_eq!(http.form_value("code_verifier").as_deref(), Some("the-verifier"));
+    assert_eq!(
+        http.form_value("code_verifier").as_deref(),
+        Some("the-verifier")
+    );
     assert_eq!(
         http.form_value("redirect_uri").as_deref(),
         Some("http://127.0.0.1:5555/auth/callback")
@@ -268,7 +272,10 @@ fn the_token_exchange_sends_the_issued_client_id_and_no_secret() {
         http.form_value("resource").as_deref(),
         Some("https://api.openai.com/v1")
     );
-    assert_eq!(http.form_value("grant_type").as_deref(), Some("authorization_code"));
+    assert_eq!(
+        http.form_value("grant_type").as_deref(),
+        Some("authorization_code")
+    );
     // A public client sends no secret.
     assert!(http.form_value("client_secret").is_none());
     assert!(response.has_plan_scope());
@@ -279,9 +286,18 @@ fn the_refresh_sends_the_issued_client_id_and_the_resource() {
     let http = RecordingHttp::new(200, token_response());
     let refresh = hermes_agent_rs::provider::auth::Secret::new("the-refresh-token");
     let response = siwc::refresh(&http, "oaiapp_issued", &refresh).expect("refresh");
-    assert_eq!(http.form_value("grant_type").as_deref(), Some("refresh_token"));
-    assert_eq!(http.form_value("client_id").as_deref(), Some("oaiapp_issued"));
-    assert_eq!(http.form_value("refresh_token").as_deref(), Some("the-refresh-token"));
+    assert_eq!(
+        http.form_value("grant_type").as_deref(),
+        Some("refresh_token")
+    );
+    assert_eq!(
+        http.form_value("client_id").as_deref(),
+        Some("oaiapp_issued")
+    );
+    assert_eq!(
+        http.form_value("refresh_token").as_deref(),
+        Some("the-refresh-token")
+    );
     assert_eq!(
         http.form_value("resource").as_deref(),
         Some("https://api.openai.com/v1")
@@ -376,9 +392,7 @@ fn a_registration_callback_without_an_issued_client_id_is_rejected() {
 #[test]
 fn a_mismatching_issued_client_id_is_rejected() {
     let (home, _temp) = profile_home("mismatch");
-    let callback = siwc::parse_callback(
-        "?code=the-code&state=the-state&client_id=oaiapp_other",
-    );
+    let callback = siwc::parse_callback("?code=the-code&state=the-state&client_id=oaiapp_other");
     let error = siwc::complete_sign_in(
         &home,
         "openai-codex",
@@ -499,9 +513,9 @@ fn an_unusable_refresh_token_clears_the_stored_tokens() {
     assert!(store.load().expect("load").is_some());
 
     // `invalid_grant` is an unusable-refresh code.
-    assert!(hermes_agent_rs::provider::auth::is_unusable_refresh_code(Some(
-        "invalid_grant"
-    )));
+    assert!(hermes_agent_rs::provider::auth::is_unusable_refresh_code(
+        Some("invalid_grant")
+    ));
     for code in [
         "invalid_refresh_token",
         "token_expired",
@@ -560,7 +574,9 @@ fn a_failed_model_fetch_falls_back_to_the_curated_list() {
 
 #[test]
 fn the_plan_route_uses_the_public_responses_api() {
-    assert!(!runtime::is_legacy_codex_backend("https://api.openai.com/v1"));
+    assert!(!runtime::is_legacy_codex_backend(
+        "https://api.openai.com/v1"
+    ));
     assert!(runtime::is_legacy_codex_backend(
         "https://chatgpt.com/backend-api/codex"
     ));

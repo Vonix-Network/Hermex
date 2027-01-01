@@ -627,8 +627,7 @@ fn resolve_base_url(home: &ProfileHome, route: &ProviderRoute) -> Option<String>
     // The Sign in with ChatGPT plan lane is an account-scoped OAuth client: it
     // calls the public Responses API, not the legacy ChatGPT Codex backend.
     // The stored registration decides; without one the legacy route is kept.
-    if super::siwc::is_siwc_provider(&canonical)
-        && siwc_registration(home).ok().flatten().is_some()
+    if super::siwc::is_siwc_provider(&canonical) && siwc_registration(home).ok().flatten().is_some()
     {
         return Some(siwc_base_url());
     }
@@ -1363,7 +1362,9 @@ pub fn select_siwc_default_model(home: &ProfileHome, access_token: &str) {
 }
 
 /// The stored SIWC registration for the configured provider id.
-pub fn siwc_registration(home: &ProfileHome) -> Result<Option<super::siwc::SiwcRegistration>, AppError> {
+pub fn siwc_registration(
+    home: &ProfileHome,
+) -> Result<Option<super::siwc::SiwcRegistration>, AppError> {
     let provider = super::siwc::provider_id();
     super::siwc::read_registration(&home.home, &provider)
         .map_err(|error| AppError::Config(error.message().to_owned()))
@@ -1394,14 +1395,14 @@ pub fn siwc_save_login(
             .entry("providers".to_owned())
             .or_insert_with(|| serde_json::json!({}))
             .as_object_mut()
-            .ok_or_else(|| AppError::Config("auth store providers field is not an object".into()))?;
+            .ok_or_else(|| {
+                AppError::Config("auth store providers field is not an object".into())
+            })?;
         let state = providers
             .entry(provider.to_owned())
             .or_insert_with(|| serde_json::json!({}))
             .as_object_mut()
-            .ok_or_else(|| {
-                AppError::Config("auth store provider state is not an object".into())
-            })?;
+            .ok_or_else(|| AppError::Config("auth store provider state is not an object".into()))?;
         state.insert("auth_mode".into(), serde_json::json!("chatgpt"));
         state.insert("provider".into(), serde_json::json!(provider));
         if let Some(issued) = registration
@@ -1412,7 +1413,12 @@ pub fn siwc_save_login(
         {
             state.insert("issued_client_id".into(), serde_json::json!(issued));
         }
-        if let Some(email) = registration.email.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        if let Some(email) = registration
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
             state.insert("email".into(), serde_json::json!(email));
         }
         if let Some(subject) = registration
@@ -1441,7 +1447,10 @@ pub fn siwc_save_login(
             "base_url".into(),
             serde_json::json!(super::siwc::SIWC_RESOURCE),
         );
-        state.insert("plan_scope".into(), serde_json::json!(super::siwc::SIWC_PLAN_SCOPE));
+        state.insert(
+            "plan_scope".into(),
+            serde_json::json!(super::siwc::SIWC_PLAN_SCOPE),
+        );
     }
     let unset_active = auth_store
         .get("active_provider")
@@ -1509,23 +1518,26 @@ pub fn siwc_refresh_stored_tokens(home: &ProfileHome) -> Result<(), AppError> {
         .map(str::to_owned)
     else {
         siwc_clear_tokens(home, &provider)?;
-        return Err(AppError::Provider(super::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned()));
+        return Err(AppError::Provider(
+            super::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned(),
+        ));
     };
     let Some(refresh_token) = tokens.refresh_token() else {
         siwc_clear_tokens(home, &provider)?;
-        return Err(AppError::Provider(super::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned()));
+        return Err(AppError::Provider(
+            super::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned(),
+        ));
     };
     let http = HttpOAuthTransport;
-    let response = super::siwc::refresh(&http, &issued_client_id, refresh_token).map_err(
-        |error| {
+    let response =
+        super::siwc::refresh(&http, &issued_client_id, refresh_token).map_err(|error| {
             if super::auth::is_unusable_refresh_code(error.code()) {
                 let _ = siwc_clear_tokens(home, &provider);
                 AppError::Provider(super::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned())
             } else {
                 AppError::Provider(format!("ChatGPT token refresh failed: {}", error.message()))
             }
-        },
-    )?;
+        })?;
     store
         .save(&response.tokens)
         .map_err(|error| AppError::Config(error.to_string()))?;

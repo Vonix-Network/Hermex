@@ -1615,3 +1615,22 @@ this host (SAC blocks Tauri builds; no Node).
   (`tests\gateway_core.rs:330` `fixture did not capture 1 provider request(s)`, 31.1s wait,
   Windows job `164450536697`); same test passed 0.884s on `a5045e5`, and identical panic at
   `7de7b7c` ⇒ pre-existing Windows fixture-timing flake; `src/gateway.rs` logging adds fixed cost.
+
+### Third push (`9e81c3c` + docs `0f201f0`) — CI fully green on `0f201f0` (Jan 1, 2027 — Good B)
+- Pushed `dcbbeff..0f201f0` (single push, no force/tags; `0f201f0` = `docs: record dcbbeff CI
+  results and 9e81c3c Windows gateway flake fix` on top of `9e81c3c`). Remote `origin/main` =
+  local `HEAD` = `0f201f098b809cd54f17d41d41193e4bccc75c21`; worktree clean except the 3
+  intentionally-untracked files.
+- **CI `53110564451` — SUCCESS** https://github.com/Vonix-Network/Hermex/actions/runs/53110564451
+  — all 10 jobs success: Rust fmt, Cargo deny, Brand audit, Clippy ratchet, Test all targets
+  (Linux), **Test all targets (Windows)** (incl. the fixed gateway fixture test), Desktop Tauri
+  tests (Windows), Linux runtime harness, Latency benchmarks, All required checks pass gate.
+- **windows-install-e2e `53110564498` — SUCCESS**
+  https://github.com/Vonix-Network/Hermex/actions/runs/53110564498.
+- **desktop workflow:** no run on `0f201f0` by design — `desktop.yml` has a `paths` filter
+  (`desktop/**`, `packaging/**`, harness scripts, workflow); the commits since `dcbbeff` touch
+  only tests + CHANGELOG + docs. Last desktop run `53106426266` on `dcbbeff` was **success**
+  (renderer + Tauri v2 Windows + agent-e2e).
+- **Verdict: CI is fully green** on `0f201f0` (the p4 candidate `b81edc7` + `9e81c3c`).
+  Remaining: isolated-profile live verification (owner surface) and owner decisions (SIWC
+  provider-id, SignPath, publish/tag) — no CI blockers.

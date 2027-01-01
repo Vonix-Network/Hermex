@@ -91,7 +91,15 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     `tests/gateway_provider_turn.rs` +30/−11, `CHANGELOG.md` +13) — `wait_for_requests` 60s
     deadline + 2ms poll + fixture-death diagnostics, `wait_durable` 60s, `next_raw_json` liveness
     30s→60s. No assertion/production change. Local: check lib/tests PASS, lib 206/0, fmt PASS;
-    focused `gateway_core` test SAC-blocked locally (CI-only). Next: push + poll.
+     focused `gateway_core` test SAC-blocked locally (CI-only). Next: push + poll.
+  - **Third push + CI fully green on `0f201f0` (Jan 1, 2027 — Good B):** pushed
+    `dcbbeff..0f201f0` (single push, no force/tags; `0f201f0` = docs on top of `9e81c3c`); remote
+    head = local HEAD `0f201f098b809cd54f17d41d41193e4bccc75c21`. **CI `53110564451` SUCCESS**
+    — all 10 jobs green (fmt, deny, brand-audit, clippy, Linux tests, Windows tests, Tauri tests,
+    latency, runtime harness, gate). **windows-install-e2e `53110564498` SUCCESS**. No desktop
+    run on `0f201f0` by design (paths filter; tests/docs-only change) — last desktop run
+    `53106426266` on `dcbbeff` was success. **CI fully green; next: isolated-profile live
+    verification + owner decisions (SIWC provider-id, SignPath, publish/tag).**
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

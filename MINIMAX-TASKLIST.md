@@ -974,3 +974,59 @@ and `desktop/tauri/gen/` were NOT staged.
 - **Caveat:** because main is being actively edited by worker A (logging files untracked), a
   shared `CARGO_TARGET_DIR` can link main's lib into a worktree test; for lane verification run
   with the worktree's own `target/` once SAC accepts its build scripts, or after main is quiescent.
+
+### Integration rehearsal — `integrate/p4` (Dec 31, 2026 — Good B; main untouched)
+
+Scratch worktree `C:\Users\Pargon\Desktop\Hermex-wt-integrate` on new branch `integrate/p4`
+from main `45d3122`; **not pushed, not merged into main**. Merge order per
+`docs/INTEGRATION-RUNBOOK.md`: SIWC → UI-first → animated-update.
+
+- **Commits on `integrate/p4` (all merge/rehearsal fixes, no new feature design):**
+  - `d212cc7` merge `worker/siwc-oauth` (`5ae6575`) — conflict only in `CHANGELOG.md`
+    (kept both: main entries + SIWC entry; added blank line).
+  - `5e6e9df` merge `worker/ui-first-providers` (`4f7ce07`) — conflict only in
+    `MINIMAX-TASKLIST.md` (kept both sides: SIWC checkpoint + UI-first done/checkpoint sections);
+    `desktop/bridge/desktop-bridge.js`, `desktop/tauri/src/shell.rs`, `src/web_profiles.rs`,
+    `src/web_server.rs` auto-merged (kept `pathWithProfileScope`, skew fields, UI-first copy,
+    `state` field, `profile_for`).
+  - `b0b2835` merge `worker/animated-update` (`aba8580`) — auto-merged (CHANGELOG, bridge, shell
+    merged cleanly; kept `onProgress` + skew + `update-progress`).
+  - `4ab127f` style(siwc): rustfmt the 4 SIWC merged files (`src/provider/plugin.rs`,
+    `src/provider/runtime.rs`, `src/provider/siwc.rs`, `tests/provider_siwc.rs`) so
+    `cargo fmt --all -- --check` passes (formatting only).
+  - `4a83b23` fix(integrate): keep UI-first terminal-free updater copy in the animated-update
+    `child.wait()` error path — the new message `"Could not wait for the updater: … Run
+    \`hermex update --yes\` in a terminal."` broke
+    `ui_first_providers::shipped_ui_strings_never_instruct_a_terminal_or_cli_run`; replaced with
+    `"The update could not finish: {error}. Try Update again in the app."` (same in-app retry copy
+    as the other updater errors). **Semantic conflict found by tests, not a textual merge conflict.**
+  - `38ab9f9` test(integrate): fix `tests/p4_integration.rs` harness (first real execution; it had
+    been SAC-blocked before): (1) `WebServer::bind()` only binds — spawn `run_until` and shut it
+    down for the raw loopback HTTP tests; (2) cron orphan test used `pid = u32::MAX`, which Windows
+    `tasklist` rejects as invalid query so `pid_exists()` returned true — spawn+reap a real
+    short-lived process for a genuinely dead PID. **Harness bugs, not product bugs.** (These two
+    test-file fixes are not yet on main — port `tests/p4_integration.rs` from `integrate/p4` or
+    cherry-pick `38ab9f9`.)
+- **Verified in the integration worktree with its own target dir (`unset TMP TMPDIR`, SAC on):**
+  - `cargo check --lib` **PASS** (1m20s first build; 0.45s incremental).
+  - `cargo check --tests` **PASS** (1m03s; 1.32s incremental).
+  - `cargo test --lib` **PASS — 198 passed, 0 failed** (includes worker A's P0 tests).
+  - `cargo test --test web_api_routes` **PASS 8/8**; `provider_siwc` **PASS 25/25**;
+    `ui_first_providers` **PASS 5/5**; `cli_families2` **PASS 14/14** (incl. Windows skew fixture);
+    `p4_integration` **PASS 12/12** (ran locally — SAC accepted the binary).
+  - `cargo fmt --all -- --check` **PASS** (exit 0).
+- **Branch vs main `45d3122`:** 31 files, +5803/−1821 (includes the three worker features and the
+  two test/harness fixes above).
+- **Ready to fast-forward/merge into main?** Yes, content-wise: the integration branch is green on
+  root checks/tests/fmt and keeps main's Bug A/B/saturation fields plus all three worker features.
+  Caveats before merging into main: (a) worker A's in-progress logging work (`src/logging.rs`,
+  modified `src/lib.rs`, `src/agent.rs`, `src/cli.rs`, `src/cli/extras.rs`, `src/gateway.rs`,
+  `src/web_server.rs`, `desktop/tauri/src/{health,lib}.rs`, `desktop/bridge/desktop-bridge.js`) is
+  **uncommitted on main** and will conflict with `src/web_server.rs` / `desktop/bridge/
+  desktop-bridge.js`; wait for Good A's logging commit, then merge `integrate/p4` (or rebase) and
+  re-run root checks. (b) `integrate/p4` was cut from `45d3122`, so remote `origin/main` `1accb6a`
+  (privacy policy/SignPath docs, CHANGELOG +9 lines) is still ahead/behind and must be reconciled
+  on push (CHANGELOG content + LF/CRLF). (c) CI (test-linux/test-windows/Tauri) has not run on
+  the integrated tree; fmt/clippy/root tests are local-only proof. (d) `desktop/tauri` shell.rs
+  changes are Tauri-crate only (not compiled locally; SAC) — CI `desktop-tauri-test`/`desktop.yml`
+  verifies.

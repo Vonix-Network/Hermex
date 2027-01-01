@@ -94,21 +94,33 @@ const FORBIDDEN: &[(&str, &str)] = &[
         "src/web_profiles.rs",
         "Opening a terminal requires a desktop session.",
     ),
-    (
-        "src/web_cloud.rs",
-        "use the Hermes Cloud portal or CLI",
-    ),
+    ("src/web_cloud.rs", "use the Hermes Cloud portal or CLI"),
 ];
 
 /// Files that legitimately talk about terminals or CLI commands: the terminal TOOL's
 /// own settings (the user runs commands there on purpose), config key names, and
 /// technical identifiers. They are not instructions to set a provider up.
 const ALLOWED_TERMINAL_CONTEXT: &[(&str, &str)] = &[
-    ("desktop/renderer-patches/apps/desktop/src/app/settings/constants.ts", "terminal"),
-    ("desktop/renderer-patches/apps/desktop/src/types/hermes.ts", "terminal"),
-    ("desktop/renderer-patches/apps/desktop/src/app/chat/sidebar/index.tsx", "terminal"),
-    ("desktop/renderer-patches/apps/desktop/src/app/chat/sidebar/section-states.tsx", "terminal"),
-    ("desktop/renderer-patches/apps/desktop/src/app/settings/backup-settings.tsx", "terminal"),
+    (
+        "desktop/renderer-patches/apps/desktop/src/app/settings/constants.ts",
+        "terminal",
+    ),
+    (
+        "desktop/renderer-patches/apps/desktop/src/types/hermes.ts",
+        "terminal",
+    ),
+    (
+        "desktop/renderer-patches/apps/desktop/src/app/chat/sidebar/index.tsx",
+        "terminal",
+    ),
+    (
+        "desktop/renderer-patches/apps/desktop/src/app/chat/sidebar/section-states.tsx",
+        "terminal",
+    ),
+    (
+        "desktop/renderer-patches/apps/desktop/src/app/settings/backup-settings.tsx",
+        "terminal",
+    ),
 ];
 
 fn read_source(root: &Path, relative: &str) -> String {

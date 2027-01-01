@@ -1773,7 +1773,8 @@ fn codex_models_for_home(home: &ProfileHome, refresh: bool) -> Result<Vec<String
     let token = token
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {
-            "Not signed in to ChatGPT. Sign in under Settings → Providers, then try again.".to_owned()
+            "Not signed in to ChatGPT. Sign in under Settings → Providers, then try again."
+                .to_owned()
         })?;
     let cache_key = home.home.display().to_string();
     if !refresh {

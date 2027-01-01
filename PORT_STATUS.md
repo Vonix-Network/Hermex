@@ -56,6 +56,24 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     old copy; Tauri lib test for nonexistent `/api/profiles/sessions/active`; 5 new clippy
     warnings (logging/gateway/web_server/siwc/cli-auth). Details: `MINIMAX-TASKLIST.md` → "First
     p4 push". Fixes are next; current `main` is 1 docs commit ahead of origin (unpushed).
+  - **`a5045e5` CI job-level evidence + `b81edc7` fix pass (Jan 1, 2027 — Good A/B):** CI
+    `53092986817` → Linux job `164408592432` 1989/1992 (`cli_families2::debug_bundle_exports_redacted_diagnostics_zip`,
+    `oauth_seam::oauth_routes_start_poll_submit_cancel_accounts_and_compat`,
+    `ui_first_providers::provider_catalog_reports_the_real_runtime_state`); Windows job
+    `164408592486` 1880/1881 (same `ui_first_providers` test: empty `ANTHROPIC_API_KEY=""` counted
+    as configured); clippy job `164408592493` 412→418 (`needless_borrows_for_generic_args 17→19`,
+    `redundant_closure 9→11`, `dead_code 42→43`, `unused_mut 1→2`); Tauri job `164408592588` 24/27
+    (health/shell/lib tests); desktop run `53092986851` renderer bridge test
+    `sandbox.__hermex` undefined; windows-install-e2e `53092986828` success.
+    **`b81edc7`** (Good A, 13 files) fixes all 8 items: oauth_seam copy, cli_families2 +
+    ui_first_providers Linux 0700 dirs, `web_server` `env_keys` non-empty values (genuine bug),
+    Tauri `health` `heartbeat_at` latch reset, shell updater copy, lib drops bogus
+    `/api/profiles/sessions/active` expectation, bridge test `desktop.__hermex`, 5 clippy
+    one-liners. Good A local verification: `cargo check --lib`/`--tests` PASS, `cargo test --lib`
+    206/0, fmt PASS, `ui_first_providers` 5/5, `p4_integration` 12/12, `web_api_routes` 9/9,
+    `oauth_seam` 1/1, `cli_families2` 14/15 (pre-existing SAC-blocked fixture-binary skew test).
+    Tauri tests + bridge `.mjs` remain CI-only here. Details: `MINIMAX-TASKLIST.md` → "`a5045e5` CI
+    evidence …".
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

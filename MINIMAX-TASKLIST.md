@@ -1504,3 +1504,71 @@ animated update + integration rehearsal) into main". Not pushed.
   `cargo fmt --all -- --check`, then push once more after owner approval. No tag/release yet.
 - **Docs note:** this section + the `PORT_STATUS.md` update were committed after the single push
   and intentionally left **unpushed** (local commit on `main` ahead of `origin/main` by 1).
+
+## `a5045e5` CI evidence (job-level) and `b81edc7` fix pass (Jan 1, 2027 — Good B)
+
+### Exact CI failure evidence on `a5045e5` (pushed 2027-01-01T05:13:05Z)
+- **CI `53092986817`** https://github.com/Vonix-Network/Hermex/actions/runs/53092986817 — all 10
+  jobs completed: ✅ Cargo deny, ✅ Rust fmt, ✅ **Brand audit ratchet** (235/231 baseline +
+  allowlist confirmed), ⏭ latency + Linux runtime harness skipped, ❌ All required checks pass.
+  - ❌ **Test all targets (Linux)** 1992 run: **1989 passed / 3 failed / 1 skipped** — job
+    https://github.com/Vonix-Network/Hermex/actions/runs/53092986817/job/164408592432
+    1. `cli_families2::debug_bundle_exports_redacted_diagnostics_zip` —
+       `error: profile path component is not a private owned directory: /dev/shm/hermes-cli-families2-debug-bundle-7222-0/profiles`
+    2. `oauth_seam::oauth_routes_start_poll_submit_cancel_accounts_and_compat` (Linux-only
+       `#[cfg(unix)]`) — assertion expected old copy `uses an external CLI; run \`hermex auth add
+       seam-route-manual\` manually`; UI-first changed it to `…signs in outside Hermex. Sign in
+       under Settings → Providers, then try again.`
+    3. `ui_first_providers::provider_catalog_reports_the_real_runtime_state` — `profile home:
+       InvalidInput("profile path component is not a private owned directory:
+       /tmp/hermex-ui-first-providers-16206-0")`
+  - ❌ **Test all targets (Windows)** 1881 run: **1880 passed (3 slow) / 1 failed** — job
+    https://github.com/Vonix-Network/Hermex/actions/runs/53092986817/job/164408592486
+    1. `ui_first_providers::provider_catalog_reports_the_real_runtime_state` — `provider anthropic
+       has no stored credential but reports "configured"` (CI exports `ANTHROPIC_API_KEY: ""` etc.
+       as empty env vars; `web_server` `env_keys` counted names, not non-empty values).
+  - ❌ **Clippy ratchet** `warnings rose 414 -> 418` (0 errors; baseline 414 recorded at
+    `a8ce03d`; last green `1accb6a` run `53058034615` was 412) — job
+    https://github.com/Vonix-Network/Hermex/actions/runs/53092986817/job/164408592493
+    Category diff `1accb6a` (412) → `a5045e5` (418): `clippy::needless_borrows_for_generic_args
+    17→19`, `clippy::redundant_closure 9→11`, `dead_code 42→43`, `unused_mut 1→2` (+6 total),
+    matching the 5 sites: `src/logging.rs:1661` unused_mut, `src/gateway.rs:6655` +
+    `src/web_server.rs:1371` needless borrows, `src/provider/siwc.rs:279` + `src/cli/auth.rs:464`
+    redundant closures.
+  - ❌ **Desktop Tauri tests (Windows)** 27 run: **24 passed / 3 failed** — job
+    https://github.com/Vonix-Network/Hermex/actions/runs/53092986817/job/164408592588
+    1. `health::tests::evaluates_boot_grace_then_stall_and_reload_limit` — `panicked at
+       src\health.rs:385:14: later stall` (test reset `last_heartbeat` directly, left
+       `budget_logged` true)
+    2. `shell::tests::updater_output_classification_is_honest` — `assertion failed:
+       unknown["message"].as_str().unwrap().contains("without replacing")` (UI-first copy is
+       `The update did not replace the installed Hermex app; nothing was changed. Try Update again
+       in the app.`)
+    3. `tests::profile_scope_matches_upstream_collection_rules` — `left:
+       "/api/profiles/sessions/active"` vs `right: "/api/profiles/sessions/active?profile=work"`
+       (not an upstream collection route)
+- **desktop `53092986851`** https://github.com/Vonix-Network/Hermex/actions/runs/53092986851 —
+  ❌ `renderer (upstream v1.1.1 React UI)` (job 164408592061): `desktop/bridge/desktop-bridge.test.mjs`
+  line 255 `TypeError: Cannot read properties of undefined (reading 'dispatchBackendEvent')`
+  (`sandbox.__hermex` undefined; `__hermex` is on `window.hermesDesktop`); 4/5 node subtests pass;
+  Tauri/agent-e2e/attach skipped.
+- **windows-install-e2e `53092986828`** — ✅ success.
+
+### `b81edc7` fix pass (Good A, committed on top of `33799cc`)
+"fix(ci): apply 8 first-p4-push CI fixes (tests, harness, env bug, clippy)" — 13 files,
++84/−26: (1) `tests/oauth_seam.rs` asserts the UI-first manual-auth copy; (2) `tests/cli_families2.rs`
+creates `profiles/alpha` 0700 on Unix for the debug-bundle test; (3) `src/web_server.rs` provider
+catalog `env_keys` counts only **non-empty** env values as configured (genuine bug) and
+`tests/ui_first_providers.rs` makes its temp root 0700 on Unix; (4) `desktop/tauri/src/health.rs`
+`heartbeat_at` helper resets `stall_logged`/`budget_logged` (used by `heartbeat()` and the test);
+(5) `desktop/tauri/src/shell.rs` updater unknown-output assertion uses the terminal-free copy;
+(6) `desktop/tauri/src/lib.rs` drops the bogus `/api/profiles/sessions/active` scope expectation;
+(7) `desktop/bridge/desktop-bridge.test.mjs` calls `desktop.__hermex.dispatchBackendEvent`;
+(8) clippy: `src/logging.rs` unused_mut, `src/gateway.rs` + `src/web_server.rs` needless borrows,
+`src/provider/siwc.rs` + `src/cli/auth.rs` redundant closures.
+Good A local verification: `cargo check --lib` PASS, `cargo check --tests` PASS, `cargo test --lib`
+**206/0**, `cargo fmt --all -- --check` PASS; focused: `ui_first_providers` 5/5, `p4_integration`
+12/12, `web_api_routes` 9/9, `oauth_seam` 1/1 (Linux-only assertion), `cli_families2` **14/15**
+(the single failure is the pre-existing fixture-binary skew test `update_check_reports_newer_and_older_on_disk_skew_for_fixture_binary`,
+SAC-blocked fixture binary on this host, passes on CI). Tauri tests + bridge `.mjs` are CI-only on
+this host (SAC blocks Tauri builds; no Node).

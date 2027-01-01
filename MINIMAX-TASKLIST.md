@@ -1634,3 +1634,70 @@ this host (SAC blocks Tauri builds; no Node).
 - **Verdict: CI is fully green** on `0f201f0` (the p4 candidate `b81edc7` + `9e81c3c`).
   Remaining: isolated-profile live verification (owner surface) and owner decisions (SIWC
   provider-id, SignPath, publish/tag) — no CI blockers.
+- **Fully-green CI evidence + local docs commit `234714b` (Jan 1, 2027 — Good B):** local
+  `main` has unpushed docs commit **`234714b`** `docs: CI fully green on 0f201f0 (CI
+  53110564451, windows-install-e2e 53110564498)` recording the green runs above; `origin/main`
+  is still `0f201f0`. Pure docs, no feature files; converges in the next single push.
+
+### RELEASE PREP — `v1.1.2-p4-rs` (Jan 1, 2027 — Good B; NOT tagged/published, await director go)
+Findings from prior releases (`v1.1.2-p3-rs` object `54b9ff34` → commit `a737639`,
+`v1.1.2-p2-rs` → `2434d0d`, `v1.1.2-p1-rs` → `c05d474`):
+- **Tags:** annotated (`git tag -a`), unsigned (no `tag.gpgSign`), tag grammar `v1.1.2-pN-rs`;
+  each tag points at the then-current `main` head (`a737639` was a docs commit). Tag message style:
+  `Hermex v1.1.2-pN-rs: <summary>`. Ruleset `30397334 protect v*-rs release tags` (created
+  2026-12-24, active; creation/update/deletion) bypassed by RepositoryRole actor_id 5 = **admin**;
+  gh account `Vonix-Network` owns the repo (admin permission) → admin tag push allowed (all tags
+  since ruleset creation were pushed by it). No GPG signing.
+- **Workflows on a `v*-rs` tag push:** ONLY `build-release` (release.yml; id 457143061) and
+  `desktop` (desktop.yml; id 458777042). `CI`, `windows-install-e2e`, `official-installer-e2e`
+  are branch-`main`-only; `GPUI Desktop` exists only on `feat/gpui-native-gui`.
+  - `release.yml` (`build` Linux+Windows with `HERMEX_BUILD_TAG=${{ github.ref_name }}`; `gate`
+    fmt/check/test; `release` → softprops/action-gh-release v2 **draft: true**,
+    `generate_release_notes: true`, static body template, files `dist/*` = 6 assets:
+    `hermex-linux-x64.tar.gz(.sha256)`, `hermes-agent-rs-linux-x64.tar.gz(.sha256)` alias,
+    `hermex-windows-x64.zip(.sha256)`). p3 durations: gate ~9m47s, Windows build ~6m45s, Linux
+    ~3m14s, release ~22s (total ~10m33s; run `52913701629`).
+  - `desktop.yml` tag run: `renderer` ~2m, `Hermex desktop (Tauri v2, Windows)` ~9m,
+    `Agent end-to-end coverage` ~4m45s, then `Attach desktop archive to release (tags)`:
+    waits for `build-release` gate success → replaces `hermex-windows-x64.zip`'s exe with the
+    unified Tauri `hermex.exe`, re-uploads `hermex-windows-x64.zip` + `.sha256`, uploads combined
+    `SHA256SUMS` (7 assets final). p3 total ~16m18s (run `52913701560`).
+  - Signing: repo vars/secrets are **empty** (`ARTIFACT_SIGNING_ENABLED=false`) → Windows builds
+    are unsigned with `::warning`; SignPath/Azure Artifact Signing is owner-pending.
+- **Publication:** p3 draft created `06:20:27Z`; desktop attach finished `06:26:12Z`; release
+  published `06:27:56Z` (`draft=false, prerelease=false`, bot author). Prior release bodies are
+  exactly the workflow template + generated `Full Changelog` link — **no manual notes edit** was
+  made for p1/p2/p3 (p2 vs p3 body diff = tag name + compare link only). Publish convention
+  (`skills/.../desktop-gateway-and-release.md`): `gh release edit <tag> --draft=false --latest`.
+- **Versions:** no bump for p4 — `src/operations.rs` `RELEASE_VERSION = "1.1.2"`, root
+  `Cargo.toml` 1.1.2, `packaging/VERSION` 1.1.2, `desktop/tauri/Cargo.toml` 1.0.7,
+  `tauri.conf.json` 1.0.8; `HERMEX_BUILD_TAG` stamps the tag into `build_version()`.
+  `Cargo.lock`/`Cargo.toml` unchanged since p3; `cargo metadata --locked` rc=0.
+- **CHANGELOG heading:** p1/p2/p3 tag commits all have `CHANGELOG.md` top heading
+  `## v1.1.2-pN-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)` with no
+  `## Unreleased` heading at tag time. Current `main` top is `## Unreleased` (p4 entries).
+  Before tagging, retitle it to
+  `## v1.1.2-p4-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)` in a
+  docs commit so the archive carries the release heading; director owns CHANGELOG reconciliation
+  (not edited in prep).
+- **Exact release command sequence (after director go; single pushes):**
+  1. `git push origin main` (pushes `234714b` + prep docs commit; expect `0f201f0..<head>`).
+  2. Optional retitle commit (CHANGELOG) then push once more before tagging if done as separate
+     commit; simplest: include retitle before step 1. Tag must sit on the final pushed main head.
+  3. `git tag -a v1.1.2-p4-rs -m "Hermex v1.1.2-p4-rs: ..."` then
+     `git push origin refs/tags/v1.1.2-p4-rs` (admin bypasses tag ruleset).
+  4. Poll `gh run list --branch v1.1.2-p4-rs --limit 5 --json ...` until `build-release` and
+     `desktop` complete (~17 min total); verify draft has 7 assets.
+  5. Optionally edit draft notes: `gh release edit v1.1.2-p4-rs --notes-file
+     target/release-body-v1.1.2-p4-rs.md` (full body incl. template + `Full Changelog` link;
+     draft ignored by git, not committed). Otherwise keep the workflow template body.
+  6. Publish: `gh release edit v1.1.2-p4-rs --draft=false --latest`.
+  7. Verify: `gh release view v1.1.2-p4-rs --json isDraft,isPrerelease,assets,url`;
+     download `SHA256SUMS` + zips; compare zip SHA-256 to sidecar/SHA256SUMS; record hashes.
+- **Release body draft:** `target/release-body-v1.1.2-p4-rs.md` (ignored; p4 highlights: Bug A/B,
+  renderer saturation, structured logging, SIWC OAuth, UI-first providers, animated update,
+  Windows block proof, CI fixes; unsigned Windows note; SIWC provider-id open decision).
+- **Blockers/owner approvals:** director go required (await isolated-profile verification); no
+  draft or tag exists yet; tag push needs admin (current gh account is admin);
+  signed Windows build requires SignPath/Artifact Signing vars+secrets (owner, absent → unsigned
+  note); SIWC provider-id sharing remains owner decision.

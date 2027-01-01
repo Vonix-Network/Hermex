@@ -100,6 +100,35 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     run on `0f201f0` by design (paths filter; tests/docs-only change) — last desktop run
     `53106426266` on `dcbbeff` was success. **CI fully green; next: isolated-profile live
     verification + owner decisions (SIWC provider-id, SignPath, publish/tag).**
+  - **Fully-green CI evidence + local docs commit `234714b` (Jan 1, 2027 — Good B):** unpushed
+    local docs commit `234714b` records the green runs (`CI 53110564451`,
+    `windows-install-e2e 53110564498`); `origin/main` remains `0f201f0`. Pure docs.
+  - **RELEASE PREP `v1.1.2-p4-rs` (Jan 1, 2027 — Good B; NOT tagged/published, await director
+    go):** prior releases confirm annotated unsigned tags `v1.1.2-pN-rs` placed on the then-
+    current `main` head (`v1.1.2-p3-rs` object `54b9ff34` → commit `a737639`), pushed by repo
+    owner/admin (ruleset `30397334 protect v*-rs release tags` bypassed by RepositoryRole id 5 =
+    admin). Tag push triggers ONLY `build-release` (release.yml: `HERMEX_BUILD_TAG` stamped,
+    Linux/Windows builds + gate, `softprops/action-gh-release` **draft** with template body +
+    generated notes + 6 assets) and `desktop` (renderer → Tauri v2 Windows → agent-e2e →
+    `Attach desktop archive to release` waits for build-release gate, swaps unified `hermex.exe`
+    into `hermex-windows-x64.zip`, re-uploads zip/`.sha256`, uploads `SHA256SUMS`; final 7
+    assets). p3 timings: build-release ~10m33s, desktop ~16m18s. Prior p1/p2/p3 release bodies
+    were workflow-template-only (no manual notes edit); publish convention:
+    `gh release edit <tag> --draft=false --latest` (p3 draft 06:20:27Z, attach 06:26:12Z,
+    published 06:27:56Z). Signing vars/secrets are empty → Windows builds unsigned (SignPath /
+    Azure Artifact Signing owner-pending; `::warning` emitted). No version bump: crates `1.1.2`/
+    `1.0.7`, `packaging/VERSION` 1.1.2, `tauri.conf.json` 1.0.8; `Cargo.lock` unchanged since p3,
+    `cargo metadata --locked` rc=0. Before tagging, retitle `CHANGELOG.md` `## Unreleased` →
+    `## v1.1.2-p4-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)` (as at
+    p1/p2/p3 tags); director owns CHANGELOG reconciliation. Proposed sequence (after go):
+    push `main` (`234714b` + this prep docs commit) → tag `git tag -a v1.1.2-p4-rs -m
+    "Hermex v1.1.2-p4-rs: …"` → `git push origin refs/tags/v1.1.2-p4-rs` → poll `build-release`
+    + `desktop` (~17m) → optional `gh release edit v1.1.2-p4-rs --notes-file
+    target/release-body-v1.1.2-p4-rs.md` → `gh release edit v1.1.2-p4-rs --draft=false
+    --latest` → verify 7 assets + SHA-256 checks. Release body draft is in ignored
+    `target/release-body-v1.1.2-p4-rs.md` (p4 highlights + unsigned Windows note + SIWC
+    provider-id open decision). No tag/local draft exists; blockers: director go after
+    isolated-profile verification; SignPath vars/secrets owner; SIWC provider-id owner decision.
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

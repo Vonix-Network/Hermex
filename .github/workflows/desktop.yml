@@ -88,6 +88,22 @@ jobs:
           grep -q 'desktop-bridge.js' repo/desktop/tauri/renderer-dist/index.html
           test -f repo/desktop/tauri/renderer-dist/desktop-bridge.js
 
+      - name: Run Hermex renderer overlay tests (vitest)
+        working-directory: upstream/apps/desktop
+        run: |
+          for f in \
+            src/app/capabilities/market/hermex-market.test.tsx \
+            src/app/chat/sidebar/use-sidebar-background-refresh.test.tsx \
+            src/app/settings/providers-settings.terminal-disconnect.test.tsx \
+            src/lib/update-progress.test.ts; do
+            test -f "$f" || { echo "::error::overlay test missing after apply: $f" >&2; exit 1; }
+          done
+          pnpm exec vitest run \
+            src/app/capabilities/market/hermex-market.test.tsx \
+            src/app/chat/sidebar/use-sidebar-background-refresh.test.tsx \
+            src/app/settings/providers-settings.terminal-disconnect.test.tsx \
+            src/lib/update-progress.test.ts
+
       - name: Upload renderer dist
         uses: actions/upload-artifact@v4
         with:

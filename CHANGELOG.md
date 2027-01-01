@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **CI coverage for renderer overlay tests + official installer-e2e triggers (G1, G3 from
+  `docs/FULL-REVIEW-AUDIT.md`)**:
+  - `.github/workflows/desktop.yml` `renderer` job: added a `Run Hermex renderer overlay tests
+    (vitest)` step (between `Embed Hermex desktop bridge` and `Upload renderer dist`) that
+    fails if any overlay test file is missing after `apply-renderer-patches.mjs`, then runs
+    `pnpm exec vitest run` on the four Hermex overlay tests: `market/hermex-market.test.tsx`,
+    `chat/sidebar/use-sidebar-background-refresh.test.tsx`,
+    `settings/providers-settings.terminal-disconnect.test.tsx`, `lib/update-progress.test.ts`.
+    The overlay copies into `upstream/apps/desktop/src/...` and upstream `pnpm` deps are
+    installed before the step; previously the renderer job only built the renderer and never
+    executed the overlay unit tests.
+  - `.github/workflows/official-installer-e2e.yml`: widened `push.paths` to `packaging/**` plus
+    `.github/workflows/official-installer-e2e.yml` (was `packaging/bootstrap/**` only, so edits
+    to `packaging/windows/install.ps1`/`packaging/linux/install.sh` or the workflow itself did not
+    trigger the e2e run on `main`) and mirrored `packaging/**` + the workflow path in
+    `pull_request.paths`. No job steps/inputs changed; `workflow_dispatch` unchanged.
+  - G5 note: `scripts/parity/docs-check.sh` needs a pinned upstream Hermes v1.1.0/v1.1.1 checkout
+    (`--upstream`/`HERMES_UPSTREAM`, default `$HOME/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0`)
+    for `drift-check.py`, `port-map.py`, `cli-coverage.py`, `reconcile-obligations.py`; no `ci.yml`
+    job checks out that snapshot, so it stays a manual/dev check rather than a CI step.
+
 - **Web server root route redirects to the dashboard instead of 404 (Windows report)**:
   on an isolated `hermex dashboard` run (`HERMEX_HOME` separate, port 19129) `GET /` returned
   `404 {"error":"not found"}` with and without bearer/cookie, and `GET /dashboard/` returned the

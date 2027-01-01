@@ -13,15 +13,14 @@ on:
         default: "https://hermex.vonix.network/installer"
   pull_request:
     paths:
-      - packaging/bootstrap/**
-      - packaging/windows/install.ps1
-      - packaging/linux/install.sh
+      - packaging/**
       - .github/workflows/official-installer-e2e.yml
   push:
     branches:
       - main
     paths:
-      - packaging/bootstrap/**
+      - packaging/**
+      - .github/workflows/official-installer-e2e.yml
 
 permissions:
   contents: read

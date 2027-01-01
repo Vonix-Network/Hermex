@@ -835,3 +835,55 @@ close the owner's Hermex/Hermes. Good B must not implement logging.
   checklist, structured-logging verification checklist, and the CI snapshot above.
 - Changelog note for director/worker A: add `docs/INTEGRATION-RUNBOOK.md` (integration/verification
   runbook) to `CHANGELOG.md`; no code change.
+
+### Worker worktree snapshot (read-only, Dec 31, 2026 — worker B / Good B)
+
+Read-only inspection; no worktree modified. Main at `442a178` at snapshot time (worker A's P0
+regression-test commits `12c2277`, `442a178` landed after `839d90c`).
+
+- **`Hermex-wt-update` / `worker/animated-update` (MiniMax 503 after ~47m; no final report):**
+  - Branch ref `worker/animated-update` = **`9cb078a`** (docs/pause commit; rebased onto main;
+    the earlier `ec0307d` checkpoint commit is no longer on the branch — it is unreachable).
+  - **No new commit was made by the worker.** The animated-update code is **staged but not
+    committed** (`git status --short` shows `M `/`A ` in the index):
+    - staged modified (exact numstat): `CHANGELOG.md` +42/−0,
+      `desktop/bridge/desktop-bridge.js` +21/−2, `desktop/bridge/desktop-bridge.test.mjs` +34/−1,
+      `desktop/renderer-patches/apps/desktop/src/components/update-status.tsx` +110/−1,
+      `desktop/tauri/src/shell.rs` +174/−9, `src/cli/update.rs` +121/−0.
+    - staged added: `desktop/renderer-patches/apps/desktop/src/components/update-progress-screen.tsx`
+      +204, `desktop/renderer-patches/apps/desktop/src/lib/update-progress.ts` +101,
+      `desktop/renderer-patches/apps/desktop/src/lib/update-progress.test.ts` +96.
+    - staged total: 9 files, +903/−13.
+  - **Unstaged (MM — modified again after staging, rustfmt only, 19:40):**
+    `desktop/tauri/src/shell.rs` +20/−5, `src/cli/update.rs` +7/−3 — 2 files, +27/−8; the diff is
+    formatting (line wraps in `parse_update_progress`/tests/`success()` and a moved
+    `#[cfg(windows)] use super::UpgradeUi;`).
+  - **Untracked:** `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/` (generated schemas, Tauri
+    build artifacts — same untracked pattern as main; not product code).
+  - Net worktree vs HEAD: 9 tracked files + 3 new renderer files (+903/−13 staged plus +27/−8
+    unstaged) — all still **uncommitted**. Worker must `git add` + commit on
+    `worker/animated-update` before merge (or director applies the worktree state).
+- **`Hermex-wt-siwc` / `worker/siwc-oauth`:**
+  - Branch ref **`a636f52`** ("docs: checkpoint SIWC OAuth plan and protocol research (paused)");
+    no new commit. **Unstaged only** (nothing staged): `CHANGELOG.md` (+41),
+    `src/agent.rs` (+7), `src/cli/auth.rs` (+53/−?), `src/provider.rs` (+1),
+    `src/provider/auth.rs` (+54/−?), `src/provider/plugin.rs` (+110),
+    `src/provider/runtime.rs` (+312/−?), `src/web_server.rs` (+160/−?) — 8 files, +717/−21;
+    **untracked:** `src/provider/siwc.rs`, `tests/provider_siwc.rs`.
+- **`Hermex-wt-ui` / `worker/ui-first-providers`:**
+  - Branch ref **`cbc4ab4`** ("docs: checkpoint UI-first providers audit (terminal/CLI reference
+    inventory)"); no new commit. **Unstaged only**: `CHANGELOG.md` (+80),
+    `MINIMAX-TASKLIST.md` (+190/−?), `desktop/bridge/desktop-bridge.js`,
+    `desktop/renderer-patches/apps/desktop/src/app/chat/sidebar/section-states.tsx`,
+    `.../app/settings/cloud-machines-copy.ts`, `.../app/settings/providers-settings.tsx`,
+    `.../components/onboarding/providers.tsx`, `.../i18n/en_onboarding.ts`,
+    `.../store/onboarding.ts`, `.../types/hermes.ts`, `desktop/tauri/src/shell.rs`,
+    `src/web_cloud.rs`, `src/web_profiles.rs`, `src/web_server.rs` — 14 files, +331/−256;
+    **untracked:** `desktop/renderer-patches/apps/desktop/src/app/settings/providers-settings.terminal-disconnect.test.tsx`,
+    `tests/ui_first_providers.rs`.
+- **Integration consequence:** none of the three lanes has committed its code yet (animated-update
+  has it staged only; SIWC and UI-first have it unstaged). The merge order SIWC → UI-first →
+  animated-update in `docs/INTEGRATION-RUNBOOK.md` still applies; the lane owner/director must
+  commit each worktree state to its branch first (animated-update: stage the 2 rustfmt-modified
+  files too so the index and worktree agree), then re-run
+  `git diff --stat 7de7b7c..<branch>` for the real committed conflict map.

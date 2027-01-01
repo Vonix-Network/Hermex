@@ -106,6 +106,25 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
 - **New doc:** `docs/INTEGRATION-RUNBOOK.md` (merge order, conflict resolution, root commands,
   CI-artifact verification, isolated live verification, post-merge gate, structured-logging
   checklist, CI snapshot). No code change.
+- **Worker worktree snapshot (read-only, Dec 31, 2026):** main at `442a178` (worker A's P0
+  regression-test commits `12c2277`, `442a178`). None of the three worker lanes has committed its
+  code yet:
+  - `worker/animated-update` (`Hermex-wt-update`, MiniMax 503 after ~47m, no final report) @
+    `9cb078a`; code **staged only** (9 files, +903/−13: `CHANGELOG.md`, `desktop/bridge/desktop-bridge.js`,
+    `desktop/bridge/desktop-bridge.test.mjs`, new `update-progress-screen.tsx` / `update-progress.ts` /
+    `update-progress.test.ts`, `update-status.tsx`, `desktop/tauri/src/shell.rs`, `src/cli/update.rs`)
+    plus unstaged rustfmt on `shell.rs` (+20/−5) and `src/cli/update.rs` (+7/−3); untracked
+    `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`.
+  - `worker/siwc-oauth` (`Hermex-wt-siwc`) @ `a636f52`; code **unstaged** (8 files, +717/−21:
+    `CHANGELOG.md`, `src/agent.rs`, `src/cli/auth.rs`, `src/provider.rs`, `src/provider/auth.rs`,
+    `src/provider/plugin.rs`, `src/provider/runtime.rs`, `src/web_server.rs`); untracked
+    `src/provider/siwc.rs`, `tests/provider_siwc.rs`.
+  - `worker/ui-first-providers` (`Hermex-wt-ui`) @ `cbc4ab4`; code **unstaged** (14 files,
+    +331/−256 incl. `CHANGELOG.md`, `MINIMAX-TASKLIST.md`, bridge, renderer settings/onboarding/
+    i18n/store/types, `desktop/tauri/src/shell.rs`, `src/web_cloud.rs`, `src/web_profiles.rs`,
+    `src/web_server.rs`); untracked `providers-settings.terminal-disconnect.test.tsx`,
+    `tests/ui_first_providers.rs`.
+  - Detail in `MINIMAX-TASKLIST.md` → "Worker worktree snapshot".
 - **Worker B (review/integration prep) — verified vs blocked:**
   - Verified: `cargo test --test web_api_routes` on `6a257c7` **PASS** 8/8 (3.14s).
   - Added `tests/p4_integration.rs` (isolated temp profile root + ephemeral `127.0.0.1:0`

@@ -40,7 +40,6 @@ impl IsolatedRoot {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private root");
         }
-        let root = root;
         let home = ProfileHome {
             root: root.clone(),
             home: root.clone(),

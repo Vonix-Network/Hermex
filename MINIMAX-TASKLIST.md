@@ -642,3 +642,165 @@ Target remains `v1.1.2-p4-rs`. No feature code was edited by this lane.
   3. Verify Tauri crate compile once `phf_macros` DLL is unblocked; run `desktop-bridge.test.mjs` where Node exists.
 - **Blockers:** Smart App Control blocking freshly built unsigned test/fixture binaries
   (`os error 4551` / policy block) and the Tauri proc-macro DLL; no Node/Python on PATH.
+
+## Resume checkpoint — review/integration prep (Dec 31, 2026 — worker B / Good B, DESKTOP-LC1H94G)
+
+Owner resumed the lanes. This lane: review/integration prep on `Hermex-OMP` branch `main`;
+owns `MINIMAX-TASKLIST.md`, `PORT_STATUS.md`, `docs/`, new non-overlapping tests under `tests/`,
+and CI workflow files (coordinate changelog with worker A). No feature code edited by this lane.
+
+### Model mapping (verified in vibe roster)
+
+- `good` = `inferdex/inferdex/deepseek-v4.1-flash-1214-1m` (high/low).
+- `fast` = `g0i/minimax-m3.1-flash:medium`.
+- The 3 fast lanes (SIWC, UI-first providers, animated update) now run **MiniMax M3.1 Flash**
+  (not DeepSeek); the 2 good lanes (Good A / Good B) run DeepSeek V4.1 Flash 1214 1M.
+- OMP config: `C:\Users\Pargon\.omp\agent\config.yml` `modelRoles` = `smol/fast/sonic:
+  g0i/minimax-m3.1-flash`, `task/good: inferdex/inferdex/deepseek-v4.1-flash-1214-1m`;
+  `task.agentModelOverrides` = `{}`.
+
+### Lane status at resume
+
+- `main` at **`9cb078a`** (worker B final pause cleanup); working tree has worker A's uncommitted
+  new unit tests in `src/cron/store.rs`, `src/persistence.rs`, `src/web_git.rs` (not this lane's).
+  `HANDOFF-MOVE.md` and `desktop/tauri/Cargo.lock` remain untracked.
+- `worker/siwc-oauth` @ `a636f52` (docs-only checkpoint commit; uncommitted code in progress:
+  `src/provider/siwc.rs` new, `src/agent.rs`, `src/cli/auth.rs`, `src/provider.rs`,
+  `src/provider/auth.rs`, `src/provider/plugin.rs`, `src/provider/runtime.rs`,
+  `src/web_server.rs`, `tests/provider_siwc.rs` new, `CHANGELOG.md`).
+- `worker/animated-update` @ `ec0307d` (docs-only checkpoint commit; note the branch ref was
+  rebased onto `9cb078a` so it now points at `9cb078a`; uncommitted code in progress:
+  `desktop/bridge/desktop-bridge.js`, `desktop/bridge/desktop-bridge.test.mjs`,
+  `desktop/tauri/src/shell.rs`, `src/cli/update.rs`,
+  `desktop/renderer-patches/apps/desktop/src/components/update-status.tsx` + new
+  `update-progress-screen.tsx` / `update-progress.ts` / `update-progress.test.ts`).
+- `worker/ui-first-providers` @ `cbc4ab4` (checkpoint docs committed; uncommitted code in
+  progress: `desktop/bridge/desktop-bridge.js`, renderer patches under
+  `desktop/renderer-patches/apps/desktop/src/{app/settings,components/onboarding,i18n,store,types}`
+  incl. new `providers-settings.terminal-disconnect.test.tsx`, `desktop/tauri/src/shell.rs`,
+  `src/web_cloud.rs`, `src/web_profiles.rs`, `src/web_server.rs`, new `tests/ui_first_providers.rs`,
+  `CHANGELOG.md`, `MINIMAX-TASKLIST.md`).
+- All 5 workers resumed concurrently (Good A P0 core on main, Good B review/integration prep on
+  main, fast SIWC, fast UI-first, fast animated-update). Snapshot above is point-in-time; re-check
+  `git -C <worktree> status/log` before merging.
+
+### Testing rule from owner (SAC stays ON)
+
+- Smart App Control stays **ON**; do NOT disable it and do NOT fight SAC blocks with retry loops.
+- Locally run only root `cargo check` / `cargo test` (root crate).
+- Tauri build/test and full app verification go through GitHub CI; test from CI artifacts in
+  isolation. SignPath signing is pending, so unsigned local Tauri binaries being SAC-blocked is
+  expected until signing lands — route around via CI, not a code failure.
+- Never close/kill the owner's running Hermex/Hermes.
+- Keep legacy `openai-codex` device-flow working; SIWC provider-id sharing remains an owner
+  decision (proceed non-conflicting, flag the decision).
+- Root `cargo test` compiles `tests/p4_integration.rs`; local execution of freshly built test
+  binaries may still be SAC-blocked (`os error 4551`) — expected, rely on CI.
+
+### CI workflow findings (reviewed, no edit needed)
+
+- `.github/workflows/ci.yml`: `test-linux` runs `cargo nextest run --all-targets --locked
+  --no-fail-fast` (plus `scripts/parity/test-count.py` ratchet, baseline `passed: 1844`),
+  `test-windows` runs `cargo nextest run --all-targets --locked --no-fail-fast`, and
+  `desktop-tauri-test` (windows-latest) runs `cargo test --manifest-path desktop/tauri/Cargo.toml`.
+  `--all-targets` auto-discovers `tests/p4_integration.rs` on both OSes — no workflow edit needed
+  to cover the new harness; adding tests only raises the passed count, so the ratchet baseline
+  stays valid.
+- `.github/workflows/desktop.yml` (triggered on `desktop/**`/`packaging/**`/harness paths and
+  tags `v*-rs`) builds the Tauri app (`tauri build --no-bundle`), runs the Node bridge/harness
+  tests (`node --test ... desktop/bridge/desktop-bridge.test.mjs`), and runs `agent-e2e` from
+  artifacts. `.github/workflows/release.yml` also runs `cargo check --all-targets --locked` and
+  `cargo test --all-targets --locked`.
+- Note: `desktop/tauri/Cargo.lock` is untracked on main, so CI's `desktop-tauri-test` resolves
+  without a committed lockfile; if worker lanes add Tauri deps, CI is the authority.
+- **CI fmt risk to flag to worker A/director:** `cargo fmt --all -- --check` fails locally on
+  `src/bundled_skills.rs`, `src/persistence.rs`, `src/web_profiles.rs`, `src/web_server.rs`
+  (committed in `6a257c7`) and on worker A's uncommitted `src/cron/store.rs` test module — the CI
+  `fmt` job will fail unless formatted before push.
+
+### Conflict / merge map — actual worker diffs (snapshot while code is in flight)
+
+Apply-check of each worktree's `git diff` against `main` @ `9cb078a` was clean at snapshot time;
+all three lanes are still editing, so re-run before merge.
+
+- `worker/siwc-oauth` worktree: 8 files, +717/−21 (+ untracked `src/provider/siwc.rs`,
+  `tests/provider_siwc.rs`). Files: `src/agent.rs`, `src/cli/auth.rs`, `src/provider.rs`,
+  `src/provider/auth.rs`, `src/provider/plugin.rs`, `src/provider/runtime.rs`,
+  `src/web_server.rs`, `CHANGELOG.md`.
+- `worker/ui-first-providers` worktree: 14 files, +273/−251 (+ untracked
+  `providers-settings.terminal-disconnect.test.tsx`, `tests/ui_first_providers.rs`). Files:
+  `desktop/bridge/desktop-bridge.js`, renderer patches (settings/onboarding/i18n/store/types,
+  `section-states.tsx`), `desktop/tauri/src/shell.rs`, `src/web_cloud.rs`,
+  `src/web_profiles.rs`, `src/web_server.rs`, `CHANGELOG.md`, `MINIMAX-TASKLIST.md`.
+- `worker/animated-update` worktree: 5 files, +362/−12 (+ untracked `update-progress-screen.tsx`,
+  `update-progress.ts`, `update-progress.test.ts`, `desktop/tauri/Cargo.lock`). Files:
+  `desktop/bridge/desktop-bridge.js`, `desktop/bridge/desktop-bridge.test.mjs`,
+  `desktop/renderer-patches/apps/desktop/src/components/update-status.tsx`,
+  `desktop/tauri/src/shell.rs`, `src/cli/update.rs`.
+- **Overlap (likely conflicts):**
+  - `desktop/bridge/desktop-bridge.js` — UI-first + animated-update + `main` (profile scope/skew).
+  - `desktop/tauri/src/shell.rs` — UI-first + animated-update + `main` (skew attachment/copy).
+  - `src/web_server.rs` — SIWC + UI-first + `main` (`profile_for`, oauth catalog copy).
+  - `CHANGELOG.md` — all lanes (guaranteed top-of-Unreleased conflict).
+  - `MINIMAX-TASKLIST.md` — UI-first + `main` (docs).
+  - `src/provider/*` — SIWC only (no other lane); `src/cli/update.rs` — animated-update only
+    (on top of `main` Bug B skew).
+- **Integration order unchanged:** SIWC → UI-first → animated-update → director reconciles
+  `CHANGELOG.md`, runs root `cargo check`/tests, Tauri/CI, p4 bump/publish.
+
+### New owner requirement — PROPER STRUCTURED LOGGING end to end (assigned to Good A only)
+
+Assigned to ONE exclusive lane: **Good A (`good-p0-core`)**, in main tree, **AFTER P0 core
+completes** (no overlap with Good B docs/tests-only lane; Good A owns `src/logging*`,
+desktop/tauri/src logging forwarding, desktop/bridge logging, renderer error forwarding files,
+logging tests, and CHANGELOG entries for logging). Requirements (verbatim from owner):
+
+1. structured logs (JSON lines plus human-readable mode) with timestamp, level, component/module,
+   and correlation IDs for session/request/provider/tool-call so one run can be traced across
+   backend, gateway, and Tauri frontend;
+2. frontend renderer errors, heartbeat stalls, and unhandled rejections forwarded into the same
+   log stream;
+3. panic/crash capture with backtrace written to log before exit;
+4. log rotation by size and age with a hard retention cap so logs never grow unbounded, correct
+   Windows and Linux paths under the Hermex home;
+5. REDACTION by default: API keys, OAuth tokens, Authorization headers, cookies, and
+   prompt/message content must never land in logs (hash or truncate IDs, opt-in verbose only);
+6. config for level and path, sane defaults, no terminal-only setup;
+7. one-click/CLI diagnostics export bundle: redacted recent logs, app/backend/frontend versions,
+   OS, config summary with secrets stripped, provider/model names only — so a user can attach it
+   to a bug report;
+8. bounded async writer with a drop policy so logging can never stall the renderer or gateway
+   (remember the saturation bug);
+9. tests: redaction, rotation/retention, correlation propagation, diagnostics bundle contents,
+   panic capture;
+10. changelog entry and docs update.
+
+Constraints: SAC stays ON, local root cargo only, Tauri/full verification via CI artifacts, never
+close the owner's Hermex/Hermes. Good B must not implement logging.
+
+### This lane's verification (resume session)
+
+- `cargo check --lib` (root, main tree): **PASS** (33.27s).
+- `cargo test --lib`: first run **192 passed / 0 failed**; after worker A's uncommitted new tests
+  landed, **195 passed / 1 failed** — the failure is worker A's in-progress
+  `persistence::validation_cache_tests::fresh_store_validates_and_populates_cache_then_corruption_is_refused`
+  (`src/persistence.rs:5736` "fresh store validation is cached under its own metadata stamp").
+  Not this lane's file; reported for worker A.
+- `cargo test --test p4_integration --no-run`: **PASS** (compiled; 12 tests). Execution locally
+  remains SAC-blocked (`os error 4551`) — expected under the SAC-stays-ON rule; CI `test-linux` /
+  `test-windows` (`--all-targets`) execute it.
+- `rustfmt --edition 2021 --check tests/p4_integration.rs`: **PASS** (file formatted this session;
+  fixed one clippy `redundant redefinition of a binding` warning, clippy clean for the file).
+- `cargo test --test web_api_routes`: PASS 8/8 earlier on `6a257c7`; not re-run after worker A's
+  uncommitted changes.
+
+### Next step
+
+1. Re-check worker worktrees for commits; replace the in-flight diff snapshot with committed
+   `git diff --stat 7de7b7c..<branch>` once lanes commit.
+2. On CI: confirm `p4_integration` results in `test-linux`/`test-windows` logs and that the `fmt`
+   job is green after worker A formats (flag if not).
+3. No workflow edit required for coverage; if a job needs `HERMEX_BUILD_TAG`/artifact changes for
+   p4, coordinate with worker A and report the changelog note.
+4. Changelog note for director/worker A (this lane does not edit `CHANGELOG.md`): resume checkpoint
+   doc update + `tests/p4_integration.rs` rustfmt/clippy cleanup; no behavior change.

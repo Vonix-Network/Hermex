@@ -29,6 +29,14 @@ fn which(cmd: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Milliseconds since the Unix epoch, for progress event timestamps.
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn run_with_stdin(cmd: &str, args: &[&str], input: &[u8]) -> bool {
     let Ok(mut child) = crate::util::hidden_command(cmd)
         .args(args)
@@ -491,6 +499,10 @@ fn classify_updater_run(success: bool, status_label: &str, combined: &str) -> Va
 /// desktop update overlay. The same executable carries both client and
 /// embedded backend, so replacing it updates both halves together; the user
 /// restarts Hermex to load the replaced binary.
+///
+/// The updater child runs with `HERMEX_UPDATE_PROGRESS=1`, so it writes one JSON
+/// progress line per real milestone. Those lines are forwarded to the renderer as they
+/// arrive — the update screen's progress is the updater's own, never a timer.
 pub fn updates_apply() -> Value {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
@@ -504,11 +516,14 @@ pub fn updates_apply() -> Value {
             });
         }
     };
-    let output = match crate::util::hidden_command(&exe)
+    let mut child = match crate::util::hidden_command(&exe)
         .args(["update", "--yes", "--no-gateway-restart"])
-        .output()
+        .env("HERMEX_UPDATE_PROGRESS", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
     {
-        Ok(output) => output,
+        Ok(child) => child,
         Err(error) => {
             return json!({
                 "ok": false,
@@ -519,25 +534,116 @@ pub fn updates_apply() -> Value {
             });
         }
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = format!("{stdout}\n{stderr}");
-    let status_label = output
-        .status
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let progress_reader = std::thread::spawn(move || {
+        let Some(stdout) = stdout else {
+            return String::new();
+        };
+        let mut collected = String::new();
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match std::io::BufRead::read_line(&mut reader, &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let text = line.trim_end_matches(['\r', '\n']);
+            if text.is_empty() {
+                continue;
+            }
+            collected.push_str(text);
+            collected.push('\n');
+            if let Some(progress) = parse_update_progress(text) {
+                crate::events::push("update-progress", progress);
+            }
+        }
+        collected
+    });
+    let stderr_text = match stderr {
+        Some(mut stderr) => {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+            text
+        }
+        None => String::new(),
+    };
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(error) => {
+            return json!({
+                "ok": false,
+                "manual": true,
+                "command": "hermex update --yes",
+                "error": format!("could not wait for updater: {error}"),
+                "message": format!("Could not wait for the updater: {error}. Run `hermex update --yes` in a terminal."),
+            });
+        }
+    };
+    let stdout = progress_reader.join().unwrap_or_default();
+    let combined = format!("{stdout}\n{stderr_text}");
+    let status_label = status
         .code()
         .map(|code| code.to_string())
         .unwrap_or_else(|| "signal".to_owned());
-    let result = classify_updater_run(output.status.success(), &status_label, &combined);
+    let result = classify_updater_run(status.success(), &status_label, &combined);
     attach_skew_to_updater_result(
         result,
         &hermes_agent_rs::operations::current_version_skew_refreshed(),
     )
 }
 
+/// Turn one updater progress line into the event payload the renderer consumes.
+///
+/// Only the updater's own tagged lines are accepted, and only their real stage/message/percent
+/// survive — an unrecognized line is ignored rather than shown as progress.
+fn parse_update_progress(line: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value.get("hermexUpdateProgress").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let stage = value
+        .get("stage")
+        .and_then(Value::as_str)?
+        .trim()
+        .to_owned();
+    if stage.is_empty() {
+        return None;
+    }
+    let message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let percent = value
+        .get("percent")
+        .and_then(Value::as_u64)
+        .map(|percent| percent.min(100) as u32);
+    // A failed stage carries the updater's real error text in `error`, so the update screen can
+    // show the error itself rather than a generic message.
+    let error = if stage == "error" && !message.is_empty() {
+        Some(message.clone())
+    } else {
+        None
+    };
+    Some(json!({
+        "stage": stage,
+        "message": message,
+        "percent": percent,
+        "error": error,
+        "at": now_millis(),
+    }))
+}
+
 /// Add running-vs-on-disk skew fields and guidance to an updater apply result. A swap-pending
 /// install is still reported as updated (the user only needs a restart); an out-of-sync install
 /// keeps the updater result but gets the repair guidance in its message.
-fn attach_skew_to_updater_result(mut result: Value, skew: &hermes_agent_rs::operations::VersionSkew) -> Value {
+fn attach_skew_to_updater_result(
+    mut result: Value,
+    skew: &hermes_agent_rs::operations::VersionSkew,
+) -> Value {
     let Some(object) = result.as_object_mut() else {
         return result;
     };
@@ -997,6 +1103,80 @@ pub fn save_gateway_file(payload: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updater_progress_lines_carry_only_real_stage_and_percent() {
+        let progress = parse_update_progress(
+            r#"{"hermexUpdateProgress":true,"stage":"fetch","message":"archive downloaded, SHA-256 matched","percent":60}"#,
+        )
+        .expect("an updater progress line must parse");
+        assert_eq!(progress.get("stage").and_then(Value::as_str), Some("fetch"));
+        assert_eq!(
+            progress.get("message").and_then(Value::as_str),
+            Some("archive downloaded, SHA-256 matched")
+        );
+        assert_eq!(progress.get("percent").and_then(Value::as_u64), Some(60));
+        assert!(progress.get("at").and_then(Value::as_u64).is_some());
+
+        // A step with no measurable progress reports no percent rather than a made-up one.
+        let installing = parse_update_progress(
+            r#"{"hermexUpdateProgress":true,"stage":"update","message":"Checking staged binary --version before swap...","percent":null}"#,
+        )
+        .expect("a progress line without a percent must still parse");
+        assert_eq!(
+            installing.get("stage").and_then(Value::as_str),
+            Some("update")
+        );
+        assert!(
+            installing.get("percent").is_none() || installing.get("percent").unwrap().is_null()
+        );
+
+        // A failure carries the real error text.
+        let failed = parse_update_progress(
+            r#"{"hermexUpdateProgress":true,"stage":"error","message":"staged binary failed `--version`; nothing was swapped","percent":null}"#,
+        )
+        .expect("a failure progress line must parse");
+        assert_eq!(failed.get("stage").and_then(Value::as_str), Some("error"));
+        assert_eq!(
+            failed.get("message").and_then(Value::as_str),
+            Some("staged binary failed `--version`; nothing was swapped")
+        );
+        // A failure carries the real error text in `error` too, so the screen can show it.
+        assert_eq!(
+            failed.get("error").and_then(Value::as_str),
+            Some("staged binary failed `--version`; nothing was swapped")
+        );
+
+        // A successful stage has no error text.
+        let fetched = parse_update_progress(
+            r#"{"hermexUpdateProgress":true,"stage":"fetch","message":"archive downloaded, SHA-256 matched","percent":60}"#,
+        )
+        .expect("a progress line must parse");
+        assert!(fetched.get("error").unwrap().is_null());
+    }
+
+    #[test]
+    fn unrelated_updater_output_is_never_treated_as_progress() {
+        // Plain updater chatter, JSON without the tag, and garbage must all be ignored:
+        // only the updater's own tagged lines may drive the update screen's progress.
+        assert!(parse_update_progress("→ Check latest release").is_none());
+        assert!(parse_update_progress(r#"{"stage":"fetch","percent":50}"#).is_none());
+        assert!(parse_update_progress("not json at all").is_none());
+        assert!(
+            parse_update_progress(r#"{"hermexUpdateProgress":true,"stage":"","message":"x"}"#)
+                .is_none()
+        );
+        assert!(parse_update_progress(r#"{"hermexUpdateProgress":true,"message":"x"}"#).is_none());
+    }
+
+    #[test]
+    fn updater_progress_percent_is_capped_at_one_hundred() {
+        let progress = parse_update_progress(
+            r#"{"hermexUpdateProgress":true,"stage":"done","message":"Hermex upgraded: 1.1.2-p3-rs → 1.1.2-p4-rs","percent":140}"#,
+        )
+        .expect("an oversized percent must still parse");
+        assert_eq!(progress.get("percent").and_then(Value::as_u64), Some(100));
+    }
 
     #[test]
     fn version_gt_orders_patch_tags_numerically() {

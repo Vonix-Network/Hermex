@@ -1760,3 +1760,18 @@ Findings from prior releases (`v1.1.2-p3-rs` object `54b9ff34` → commit `a7376
   alias point `siwc::SIWC_PROVIDER_ALIASES` / `HERMEX_SIWC_PROVIDER`), and SignPath / Azure
   Artifact Signing configuration for signed Windows builds (repo vars/secrets empty; current
   release is unsigned — body carries the unsigned Windows note).
+
+### Post-release docs push (`1bb28cf`) and green CI (Jan 1, 2027 — Good B)
+- Pushed `7891718..1bb28cf` (single push, no force, no tag re-push; `1bb28cf` = `docs: record
+  v1.1.2-p4-rs published release — tag 78fc8055, runs 53118776709/53118776685, verified asset
+  hashes`). Remote `origin/main` = local HEAD `1bb28cff8bda86b37a503635362ee539be2bb853`;
+  worktree clean except the 3 intentionally-untracked files.
+- Runs on `1bb28cf`: **CI `53123103491` SUCCESS**
+  https://github.com/Vonix-Network/Hermex/actions/runs/53123103491 — all 10 jobs success (Rust
+  fmt, Cargo deny, Brand audit, Clippy ratchet, Test all targets Linux, Test all targets Windows,
+  Desktop Tauri tests Windows, Linux runtime harness, Latency benchmarks, All required checks
+  pass); **windows-install-e2e `53123103529` SUCCESS**
+  https://github.com/Vonix-Network/Hermex/actions/runs/53123103529. **No desktop run on
+  `1bb28cf`** by design (`desktop.yml` paths filter; docs-only commit; last desktop run
+  `53106426266` on `dcbbeff` success).
+- Docs-only change; the release tag `v1.1.2-p4-rs` remains on `7891718` (unchanged).

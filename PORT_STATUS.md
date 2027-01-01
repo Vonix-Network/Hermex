@@ -159,6 +159,13 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     `65b10c20a3c2f5ba1bb3b92973b33796dd88c8492ccc0b7a48959fc0f9daa2ec`) + installer scripts +
     skills; tar lists `hermex` + `hermes-agent-rs`. Remaining owner decisions: SIWC provider-id
     sharing and SignPath/Azure Artifact Signing (current Windows build unsigned, noted in body).
+  - **Post-release docs push `1bb28cf` — CI green (Jan 1, 2027 — Good B):** pushed
+    `7891718..1bb28cf` (single push, no force, no tag re-push; release tag `v1.1.2-p4-rs`
+    remains on `7891718`); remote `origin/main` = `1bb28cff8bda86b37a503635362ee539be2bb853`.
+    **CI `53123103491` SUCCESS** (all 10 jobs: fmt, deny, brand-audit, clippy, Linux tests,
+    Windows tests, Tauri tests, runtime harness, latency, gate);
+    **windows-install-e2e `53123103529` SUCCESS**. No desktop run on `1bb28cf` by design
+    (paths filter, docs-only).
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

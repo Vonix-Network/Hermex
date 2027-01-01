@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- **Sign in with ChatGPT (SIWC): the ChatGPT plan OAuth lane, end to end**
+  (`src/provider/siwc.rs` (new), `src/provider/auth.rs`, `src/provider/runtime.rs`,
+  `src/provider/plugin.rs`, `src/cli/auth.rs`, `src/web_server.rs`, `src/agent.rs`,
+  `tests/provider_siwc.rs` (new)): the ChatGPT plan lane now works without any bundled or
+  caller-supplied OAuth client id, without a client secret, and without ever falling back to an
+  OpenAI API key. A first-time registration sends `client_id=dynamic_agent_client`,
+  `agent_name_hint=Hermex` and this host's stable `ext_agent_host_id` (`urn:uuid:<uuidv4>`, written
+  once to `~/.hermex/siwc_host.json` and reused for every later sign-in) to
+  `https://auth.openai.com/api/accounts/authorize`, with PKCE `S256`, a fresh `state` and
+  `nonce`, and a loopback redirect `http://127.0.0.1:<ephemeral-port>/auth/callback` reused
+  verbatim in the authorization request and the exchange. The callback's ISSUED client id
+  (`oaiapp_...`) is saved per ChatGPT account and reused on later sign-ins; a registration
+  callback without an issued client id is rejected as an incomplete registration *before* the
+  exchange, a callback whose client id differs from the stored one is rejected, `error=
+  access_denied` stops the attempt without exchanging, and the callback's `state` is validated.
+  The token exchange (`https://auth.openai.com/api/accounts/oauth/token`) sends the issued client
+  id, the code, the verifier, the same redirect URI and the resource `https://api.openai.com/v1`
+  with no client secret; the granted scopes must include `chatgpt.tokens.use.direct`, and a
+  refresh sends the issued client id plus the resource (the scope is omitted so the grant is
+  retained). An unusable refresh token (`invalid_grant`, `invalid_refresh_token`, `token_expired`,
+  `refresh_token_expired`, `refresh_token_invalidated`, `refresh_token_reused`) clears the stored
+  tokens and reports a clear signed-out message instead of substituting another credential. The
+  plan model list is read from `GET https://api.openai.com/v1/models` with the account's bearer
+  token, filtered to `visibility == "list"` and kept in the server's order, with the curated
+  fallback list used only when the fetch fails; inference uses the public Responses endpoint
+  `POST https://api.openai.com/v1/responses` with `store: false` and `stream: true` (the legacy
+  ChatGPT backend path override now applies only to that backend, so the plan route no longer
+  carries a duplicate `/v1` segment). Credentials live in Hermex's own store
+  (`~/.hermex/auth.json` → `providers.openai-codex`), separate from `~/.hermes`, and the lane
+  never reads an OpenAI API key. The legacy `openai-codex` device flow is preserved: it keeps
+  its own entrypoint and its own client-id gate, `hermex auth add openai-codex --type oauth`
+  still uses it by default, and the plan flow is opt-in via `--browser` (CLI) or
+  `{"flow": "siwc"}` (web). The provider-id choice stays an explicit, documented alias point
+  (`siwc::SIWC_PROVIDER_ALIASES`, `siwc::SIWC_PROVIDER_ENV`) rather than a silent decision.
+  Tests: `tests/provider_siwc.rs` (new) covers the registration parameters, the reauthorization
+  without the agent name hint, the stable host id, the callback parser, the exchange/refresh
+  parameter sets, the missing plan scope, the declined/incomplete/mismatched/state-invalid
+  callbacks, the credential store, the API-key isolation, the refusal to substitute an API key,
+  the unusable-refresh codes, the model-list filter and order, the plan route, the legacy device
+  flow, and the provider-id alias point.
+
 - **Paused checkpoint — Sign in with ChatGPT (SIWC) OAuth plan (docs only; no code written)**
   (`MINIMAX-TASKLIST.md` → "Paused checkpoint — SIWC OAuth"): records the worktree/branch
   (`worker/siwc-oauth` @ `C:\Users\Pargon\Desktop\Hermex-wt-siwc`, base `7de7b7c`), the fact that

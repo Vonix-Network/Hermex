@@ -448,7 +448,7 @@ pub struct OAuthError {
 }
 
 impl OAuthError {
-    fn new(message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             code: None,
@@ -670,6 +670,22 @@ pub trait OAuthHttp {
         form: &[(&str, &str)],
         timeout: Duration,
     ) -> Result<HttpResponse, OAuthError>;
+
+    /// GET a JSON document, optionally with a bearer credential.
+    ///
+    /// The SIWC plan model list uses this to read the account's catalog.
+    fn get(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        timeout: Duration,
+    ) -> Result<HttpResponse, OAuthError> {
+        let _ = (url, bearer, timeout);
+        Err(OAuthError::with_code(
+            "This OAuth transport does not support GET requests.",
+            "unsupported_transport",
+        ))
+    }
 }
 
 /// The real transport: HTTP/1.1 over the scheme-aware [`HttpStream`] (plain
@@ -1511,6 +1527,22 @@ fn parse_oauth_tokens(
     fallback_refresh: Option<&Secret>,
     now_epoch: i64,
 ) -> Result<OAuthTokens, OAuthError> {
+    parse_token_response_payload_at(payload, fallback_refresh, now_epoch)
+}
+
+/// Parse a token-endpoint payload into tokens. Shared with the SIWC lane, which
+/// also needs the granted scopes and the identity token from the same response.
+pub(crate) fn parse_token_response_payload(
+    payload: &serde_json::Value,
+) -> Result<OAuthTokens, OAuthError> {
+    parse_token_response_payload_at(payload, None, now_epoch())
+}
+
+fn parse_token_response_payload_at(
+    payload: &serde_json::Value,
+    fallback_refresh: Option<&Secret>,
+    now_epoch: i64,
+) -> Result<OAuthTokens, OAuthError> {
     let access_token = payload
         .get("access_token")
         .and_then(|value| value.as_str())
@@ -1639,6 +1671,24 @@ pub(crate) fn now_epoch() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// OAuth error codes that mean the stored refresh token can no longer be used.
+///
+/// The caller must clear the unusable tokens and ask the user to sign in again;
+/// no other credential may be substituted.
+pub fn is_unusable_refresh_code(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "invalid_grant"
+                | "invalid_refresh_token"
+                | "token_expired"
+                | "refresh_token_expired"
+                | "refresh_token_invalidated"
+                | "refresh_token_reused"
+        )
+    )
 }
 
 // ── Token store ───────────────────────────────────────────────────────────────
@@ -1863,7 +1913,7 @@ fn rfc3339_from_epoch(epoch: i64) -> String {
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".into())
 }
 
-fn jwt_expiry(access_token: &str) -> Option<i64> {
+pub(crate) fn jwt_expiry(access_token: &str) -> Option<i64> {
     let payload = access_token.split('.').nth(1)?;
     let padded = format!("{payload}{}", "=".repeat((4 - payload.len() % 4) % 4));
     let decoded = base64::engine::general_purpose::URL_SAFE

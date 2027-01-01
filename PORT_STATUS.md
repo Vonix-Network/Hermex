@@ -93,6 +93,19 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
   PASS (12 tests; local execution SAC-blocked, expected; CI executes it);
   `rustfmt --edition 2021 --check tests/p4_integration.rs` PASS (clippy clean for the file).
   Full conflict map: `MINIMAX-TASKLIST.md` → "Resume checkpoint — review/integration prep".
+- **CI poll (Dec 31, 2026, worker B):** `gh auth status` = not logged in; public GitHub REST API
+  queried anonymously. Remote `origin/main` = `1accb6a` (privacy policy + SignPath docs) is 1 ahead
+  / 7 behind local `main` `f7ddbd3` (local P0 commits not pushed). CI has **not run on the P0
+  commits**. Latest remote runs: `53058034615` (CI `1accb6a`) **failure** — Brand audit ratchet
+  (`hermes_capital 233 -> 247; hermes_lower 233 -> 235`), all other jobs success;
+  `52955146651` (CI `7de7b7c`) **failure** — Windows all-targets tests + Brand audit; `52953525230`
+  (CI `7de7b7c`) **failure** — Brand audit only (Windows passed → flake); `windows-install-e2e`
+  `53058034570`/`52953525219` success; last fully green CI `52919722204` on `57f5869`.
+  Action: brand-audit red on remote `main` already (`MINIMAX-TASKLIST.md` tracked at `7de7b7c` not
+  in allowlist; `PRIVACY.md` 1 `Hermes` at `1accb6a`) — raise baseline (owner-reviewed) or reword.
+- **New doc:** `docs/INTEGRATION-RUNBOOK.md` (merge order, conflict resolution, root commands,
+  CI-artifact verification, isolated live verification, post-merge gate, structured-logging
+  checklist, CI snapshot). No code change.
 - **Worker B (review/integration prep) — verified vs blocked:**
   - Verified: `cargo test --test web_api_routes` on `6a257c7` **PASS** 8/8 (3.14s).
   - Added `tests/p4_integration.rs` (isolated temp profile root + ephemeral `127.0.0.1:0`

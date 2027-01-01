@@ -804,3 +804,34 @@ close the owner's Hermex/Hermes. Good B must not implement logging.
    p4, coordinate with worker A and report the changelog note.
 4. Changelog note for director/worker A (this lane does not edit `CHANGELOG.md`): resume checkpoint
    doc update + `tests/p4_integration.rs` rustfmt/clippy cleanup; no behavior change.
+
+### CI poll + runbook (Dec 31, 2026 — worker B / Good B)
+
+- `gh auth status`: **not logged into any GitHub hosts**. Public REST API works anonymously
+  (`curl https://api.github.com/repos/Vonix-Network/Hermex/actions/runs?...`); job logs need
+  admin (403), annotations are public. `git fetch origin` works; **remote `origin/main` = `1accb6a`
+  (privacy policy + SignPath docs) is 1 ahead / 7 behind local `main` `f7ddbd3`** (merge-base
+  `7de7b7c`) — local P0 commits `6a257c7..f7ddbd3` are not pushed yet; `CHANGELOG.md` is LF
+  remotely vs CRLF locally, so the director must reconcile content (privacy bullet + local
+  entries) and line endings when pushing.
+- CI has **not run on the P0 commits** yet. Latest remote runs (pre-P0):
+  - `53058034615` CI `main` `1accb6a` — failure: **Brand audit ratchet** failure
+    (`hermes_capital 233 -> 247; hermes_lower 233 -> 235`), all other jobs success (Linux/Windows
+    tests, Tauri tests, fmt, clippy, deny, latency, harness); `all-checks-pass` failure.
+  - `52955146651` CI `main` `7de7b7c` — failure: **Test all targets (Windows)** failure +
+    Brand audit failure (233 -> 246; 235); all other jobs success.
+  - `52953525230` CI `main` `7de7b7c` — failure: Brand audit failure only; Windows tests passed
+    (same sha) → Windows job flake at `7de7b7c`.
+  - `windows-install-e2e` `53058034570` (`1accb6a`) and `52953525219` (`7de7b7c`) success.
+  - Last fully green CI on `main`: `52919722204` on `57f5869` (p3 docs).
+- Action for director/worker A: brand-audit is red on remote `main` already (`MINIMAX-TASKLIST.md`
+  is tracked at `7de7b7c` and not in the brand-audit allowlist; `PRIVACY.md` adds 1 `Hermes` at
+  `1accb6a`) — raise `parity/brand-baseline.json` (owner-reviewed) or reword before p4 publish.
+  `docs/**` is allowlisted so worker B docs do not affect the ratchet.
+- New `docs/INTEGRATION-RUNBOOK.md` (worker B owned): merge order SIWC → UI-first →
+  animated-update, conflict resolution points (bridge, shell.rs, lib.rs/native.rs, web_server.rs,
+  CHANGELOG, tasklist, tests), root cargo check/test/fmt commands, CI-artifact verification,
+  isolated live app verification without touching owner's Hermex/Hermes, post-merge gate
+  checklist, structured-logging verification checklist, and the CI snapshot above.
+- Changelog note for director/worker A: add `docs/INTEGRATION-RUNBOOK.md` (integration/verification
+  runbook) to `CHANGELOG.md`; no code change.

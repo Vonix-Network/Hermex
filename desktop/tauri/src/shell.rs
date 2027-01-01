@@ -577,7 +577,7 @@ pub fn updates_apply() -> Value {
                 "manual": true,
                 "command": "hermex update --yes",
                 "error": format!("could not wait for updater: {error}"),
-                "message": format!("Could not wait for the updater: {error}. Run `hermex update --yes` in a terminal."),
+                "message": format!("The update could not finish: {error}. Try Update again in the app."),
             });
         }
     };

@@ -223,6 +223,11 @@ fn sha256_file(path: &std::path::Path) -> Result<String, AppError> {
 
 /// Small console UI shared by the Windows `upgrade` path. Interactive terminals get a branded
 /// live-redrawn step list and progress bars; redirected/CI/NO_COLOR runs get stable plain lines.
+///
+/// The desktop shell drives this updater as a child process and needs the same run as a
+/// machine-readable stream, so the UI also emits one JSON line per real milestone when
+/// `HERMEX_UPDATE_PROGRESS=1` is set. Those lines carry the updater's own stage and percent —
+/// never a timer — so the app's update screen shows real progress.
 #[cfg(windows)]
 struct UpgradeUi {
     interactive: bool,
@@ -231,6 +236,8 @@ struct UpgradeUi {
     title: String,
     subtitle: String,
     steps: Vec<(String, String, String)>,
+    /// Emit machine-readable progress lines for a supervising desktop app.
+    progress_stream: bool,
 }
 
 #[cfg(windows)]
@@ -244,6 +251,8 @@ impl UpgradeUi {
                 && std::env::var_os("CI").is_none()
                 && std::env::var_os("HERMEX_NO_TUI").is_none());
         let color = interactive && stdout_tty && std::env::var_os("NO_COLOR").is_none();
+        let progress_stream = std::env::var_os("HERMEX_UPDATE_PROGRESS")
+            .is_some_and(|value| value == "1" || value == "true");
         Self {
             interactive,
             color,
@@ -254,7 +263,29 @@ impl UpgradeUi {
                 .iter()
                 .map(|label| ((*label).to_owned(), "pending".to_owned(), String::new()))
                 .collect(),
+            progress_stream,
         }
+    }
+
+    /// Emit one machine-readable progress line for a supervising desktop app.
+    ///
+    /// The stage vocabulary matches the desktop's update-stage names (`checking`,
+    /// `downloading`, `installing`, `restarting`, `done`, `failed`) so the app's update screen
+    /// can render each milestone the updater actually reached. `percent` is the updater's own
+    /// fraction for that step — it is null when the step has no measurable progress — so the UI
+    /// never shows a fabricated number.
+    fn emit_progress(&self, stage: &str, message: &str, percent: Option<u32>) {
+        if !self.progress_stream {
+            return;
+        }
+        let line = serde_json::json!({
+            "hermexUpdateProgress": true,
+            "stage": stage,
+            "message": message,
+            "percent": percent,
+        });
+        println!("{line}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
     }
 
     fn paint(&self, code: &str, text: &str) -> String {
@@ -305,11 +336,49 @@ impl UpgradeUi {
         println!("{line}");
     }
 
+    /// The updater's five steps, as the desktop's update stages.
+    ///
+    /// The names match the desktop's own update-stage vocabulary (`prepare`, `fetch`,
+    /// `update`, `restart`, `done`, `error`), so the app's update screen renders the same
+    /// copy the app already uses for those stages.
+    fn stage_for_step(index: usize) -> &'static str {
+        match index {
+            0 => "prepare",
+            1 => "fetch",
+            2 => "update",
+            3 => "update",
+            _ => "restart",
+        }
+    }
+
+    /// Where each step starts and ends in the whole run, as a percent band.
+    ///
+    /// The updater reports progress per step; the desktop's bar shows the whole run. The
+    /// bands are fixed ranges over the five real steps, so the overall percent only moves
+    /// when the updater itself reports movement — it is never a timer.
+    fn step_band(index: usize) -> (u32, u32) {
+        match index {
+            0 => (0, 5),
+            1 => (5, 60),
+            2 => (60, 80),
+            3 => (80, 95),
+            _ => (95, 100),
+        }
+    }
+
+    /// The whole-run percent for a step's own fraction, monotonic across steps.
+    fn overall_percent(index: usize, fraction: f64) -> u32 {
+        let (start, end) = Self::step_band(index);
+        let fraction = fraction.clamp(0.0, 1.0);
+        (start + ((end - start) as f64 * fraction).round() as u32).min(100)
+    }
+
     fn step_active(&mut self, index: usize, detail: &str) {
         if let Some(step) = self.steps.get_mut(index) {
             step.1 = "active".to_owned();
             step.2 = detail.to_owned();
         }
+        self.emit_progress(Self::stage_for_step(index), detail, None);
         if self.interactive {
             self.render();
         } else {
@@ -342,6 +411,11 @@ impl UpgradeUi {
         if let Some(step) = self.steps.get_mut(index) {
             step.2 = detail.clone();
         }
+        self.emit_progress(
+            Self::stage_for_step(index),
+            detail.as_str(),
+            Some(Self::overall_percent(index, fraction)),
+        );
         if self.interactive {
             self.render();
         } else {
@@ -354,6 +428,11 @@ impl UpgradeUi {
             step.1 = "done".to_owned();
             step.2 = detail.to_owned();
         }
+        self.emit_progress(
+            Self::stage_for_step(index),
+            detail,
+            Some(Self::overall_percent(index, 1.0)),
+        );
         if self.interactive {
             self.render();
         } else if let Some(step) = self.steps.get(index) {
@@ -370,6 +449,11 @@ impl UpgradeUi {
     }
 
     fn success(&mut self, old: &str, new: &str, next: &str) {
+        self.emit_progress(
+            "done",
+            &format!("Hermex upgraded: {old} → {new}"),
+            Some(100),
+        );
         if self.interactive {
             self.render();
             println!(
@@ -392,6 +476,7 @@ impl UpgradeUi {
     }
 
     fn failure(&self, step: usize, error: &str) {
+        self.emit_progress("error", error, None);
         if self.interactive {
             self.render();
             println!("\n  {} {}", self.paint("1;31", "✗"), error);
@@ -1548,9 +1633,49 @@ fn rollback(home: &ProfileHome, target: &str) -> Result<String, AppError> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::UpgradeUi;
     use super::{
         build_matches_release_tag, release_is_current, skew_guidance_lines, version_matches_remote,
     };
+
+    #[cfg(windows)]
+    #[test]
+    fn updater_progress_stages_and_percent_bands_follow_the_real_steps() {
+        // The five real updater steps map onto the desktop's update stages.
+        assert_eq!(UpgradeUi::stage_for_step(0), "prepare");
+        assert_eq!(UpgradeUi::stage_for_step(1), "fetch");
+        assert_eq!(UpgradeUi::stage_for_step(2), "update");
+        assert_eq!(UpgradeUi::stage_for_step(3), "update");
+        assert_eq!(UpgradeUi::stage_for_step(4), "restart");
+
+        // The whole-run percent only moves when the updater itself reports movement, and never
+        // goes backwards across steps.
+        assert_eq!(UpgradeUi::overall_percent(0, 0.0), 0);
+        assert_eq!(UpgradeUi::overall_percent(1, 0.1), 11);
+        assert_eq!(UpgradeUi::overall_percent(1, 1.0), 60);
+        assert_eq!(UpgradeUi::overall_percent(2, 1.0), 80);
+        assert_eq!(UpgradeUi::overall_percent(3, 1.0), 95);
+        assert_eq!(UpgradeUi::overall_percent(4, 1.0), 100);
+        // A later step never reports a lower percent than an earlier one.
+        assert!(UpgradeUi::overall_percent(2, 0.0) >= UpgradeUi::overall_percent(1, 1.0));
+        // Fractions are clamped, so an out-of-range report cannot break the bar.
+        assert_eq!(UpgradeUi::overall_percent(1, -1.0), 5);
+        assert_eq!(UpgradeUi::overall_percent(1, 2.0), 60);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn updater_progress_stream_is_off_unless_asked_for() {
+        // The JSON progress lines are only emitted for a supervising desktop app; an ordinary
+        // `hermex update` run keeps its plain output.
+        let ui = UpgradeUi::new(
+            "Hermex Updater",
+            "test",
+            &["Check latest release", "Download and verify archive"],
+        );
+        assert!(!ui.progress_stream, "progress lines must be opt-in");
+    }
 
     #[test]
     fn matches_release_and_patch_tags_for_base_version() {

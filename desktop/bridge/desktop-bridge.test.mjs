@@ -58,7 +58,7 @@ function loadBridge(invokeImpl) {
   return { desktop: sandbox.hermesDesktop, storage, sandbox, calls, requests }
 }
 
-const { desktop, calls, requests } = loadBridge(async (cmd, args) => {
+const { desktop, calls, requests, sandbox } = loadBridge(async (cmd, args) => {
   assert.equal(cmd, 'hermes_bridge')
   const { channel, payload } = args
   switch (channel) {
@@ -245,6 +245,39 @@ assert.equal(applied.ok, true)
 assert.equal(applied.updateAvailable, true)
 assert.match(applied.message, /restart Hermex/i)
 assert.ok(calls.includes('hermes:updates:apply'), 'updates.apply must route through the Tauri updater channel')
+
+// The update screen's progress comes from the updater's own milestones, streamed over the
+// bridge: the real stage, the real message and the real percent, and nothing invented.
+const progressEvents = []
+const stopProgress = desktop.updates.onProgress(payload => progressEvents.push(payload))
+sandbox.__hermex.dispatchBackendEvent({
+  channel: 'update-progress',
+  payload: { stage: 'prepare', message: 'Querying release metadata (3 attempts)...', percent: null, at: 1 }
+})
+sandbox.__hermex.dispatchBackendEvent({
+  channel: 'update-progress',
+  payload: { stage: 'fetch', message: 'archive downloaded, SHA-256 matched', percent: 60, at: 2 }
+})
+sandbox.__hermex.dispatchBackendEvent({
+  channel: 'update-progress',
+  payload: { stage: 'error', message: 'staged binary failed `--version`; nothing was swapped', percent: null, at: 3 }
+})
+// A payload without a stage is not progress and must not reach the screen.
+sandbox.__hermex.dispatchBackendEvent({ channel: 'update-progress', payload: { message: 'noise' } })
+// Another channel must not reach the progress listener either.
+sandbox.__hermex.dispatchBackendEvent({ channel: 'update-status', payload: { stage: 'done', percent: 100 } })
+stopProgress()
+
+assert.equal(progressEvents.length, 3)
+assert.equal(progressEvents[0].stage, 'prepare')
+assert.equal(progressEvents[0].message, 'Querying release metadata (3 attempts)...')
+assert.equal(progressEvents[0].percent, null)
+assert.equal(progressEvents[1].stage, 'fetch')
+assert.equal(progressEvents[1].percent, 60)
+assert.equal(progressEvents[2].stage, 'error')
+assert.equal(progressEvents[2].message, 'staged binary failed `--version`; nothing was swapped')
+assert.equal(progressEvents[2].percent, null)
+assert.equal(progressEvents[2].error, null)
 
 // A remote-scoped API call must never be answered with local profiles (local agents under remote).
 const remoteProfiles = await desktop.api({ path: '/api/profiles', method: 'GET', connectionId: 'conn-2' })

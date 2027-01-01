@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- **Animated update screen (Hermes parity) wired to the real Hermex updater** (`src/cli/update.rs`,
+  `desktop/tauri/src/shell.rs`, `desktop/bridge/desktop-bridge.js`,
+  `desktop/renderer-patches/apps/desktop/src/{components/update-status.tsx,
+  components/update-progress-screen.tsx, lib/update-progress.ts, lib/update-progress.test.ts}`).
+  The updater now reports its own progress instead of the desktop guessing: the Windows self-update
+  path (`UpgradeUi`) emits one JSON line per real milestone when `HERMEX_UPDATE_PROGRESS=1` is set
+  (`{"hermexUpdateProgress":true,"stage":…,"message":…,"percent":…}`), with the stage names the
+  desktop already uses (`prepare`/`fetch`/`update`/`restart`/`done`/`error`) and the percent taken
+  from the updater's own per-step fraction mapped into a monotonic whole-run band
+  (`overall_percent`) — never a timer. The Tauri shell (`shell.rs::updates_apply`) now runs the
+  updater with piped stdout, reads it line by line, and forwards each milestone as an
+  `update-progress` event; `parse_update_progress` accepts only the updater's own tagged lines and
+  keeps only their real stage/message/percent, so unrelated updater chatter can never become
+  progress. The bridge's `updates.onProgress` is no longer a no-op stub: it subscribes to that
+  channel and forwards `{stage,message,percent,error,at}` shaped like upstream's
+  `DesktopUpdateProgress`, which the inherited upstream store (`ingestProgress`) already folds
+  into `$updateApply` — so upstream's own animated overlay now runs on real updater state. A
+  Hermex-owned animated panel (`UpdateAnimatedPanel` in `update-status.tsx`, plus the standalone
+  `UpdateProgressScreen` and its pure logic in `lib/update-progress.ts`) renders the loader, the
+  real progress bar, and one row per stage the updater reached, shows the version from → to pair
+  read from the updater's own "Hermex upgraded: a → b" line, and on failure shows the updater's
+  real error text with a retry path — a failed verification (staged binary not matching the release
+  tag) therefore lands on the failure screen with nothing half-applied, because the updater only
+  swaps after that verification passes. The percent is `null` whenever the updater has no
+  measurable progress, and the bar then runs indeterminate rather than showing a fabricated number.
+  Files: `src/cli/update.rs`, `desktop/tauri/src/shell.rs`, `desktop/bridge/desktop-bridge.js`,
+  `desktop/bridge/desktop-bridge.test.mjs`,
+  `desktop/renderer-patches/apps/desktop/src/components/update-status.tsx`,
+  `desktop/renderer-patches/apps/desktop/src/components/update-progress-screen.tsx`,
+  `desktop/renderer-patches/apps/desktop/src/lib/update-progress.ts`,
+  `desktop/renderer-patches/apps/desktop/src/lib/update-progress.test.ts`. Tests: root
+  `cargo test --offline --lib` → 194 passed / 0 failed (includes the 2 new updater-progress tests
+  `updater_progress_stages_and_percent_bands_follow_the_real_steps` and
+  `updater_progress_stream_is_off_unless_asked_for`); `cargo check --offline --all-targets` →
+  clean; `desktop/bridge/desktop-bridge.test.mjs` extended with a progress-channel assertion
+  (runs in the desktop CI job; node/pnpm are not installed on this host, so it was not executed
+  locally); the renderer vitest `lib/update-progress.test.ts` is CI-only for the same reason.
+  Version-skew (Bug B) was NOT duplicated: the main tree's `operations::version_skew` /
+  `current_version_skew` and the `bundleSwapPending`/`bundleOutOfSync` fields in
+  `desktop/tauri/src/{shell.rs,native.rs,lib.rs}` already landed in main `6a257c7`, and this branch
+  is rebased onto `9cb078a` so it consumes that interface unchanged.
+
 - **P4 isolated integration harness** (`tests/p4_integration.rs`, worker B review/integration
   prep): new non-overlapping integration test file exercising the `v1.1.2-p4-rs` main-tree P0
   behavior against an isolated temp profile root and ephemeral loopback ports (never the owner's

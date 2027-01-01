@@ -203,6 +203,8 @@ const { desktop, calls, requests } = loadBridge(async (cmd, args) => {
       return { hermesIpc: 'ok', value: {} }
     case 'hermes:log-error':
       return null
+    case 'hermes:diagnostics:export':
+      return { ok: true, path: '/tmp/hermex-diagnostics.zip', requested: payload || null }
     default:
       return null
   }
@@ -415,6 +417,17 @@ assert.equal(skewed.installedVersion, '1.1.2-p3-rs')
 assert.equal(skewed.bundleSwapPending, true)
 assert.equal(skewed.bundleOutOfSync, false)
 assert.match(skewed.versionSkewMessage, /Restart Hermex/)
+
+// Renderer errors and diagnostics export route through the native bridge into the shared log.
+await desktop.logLine('renderer diagnostic')
+assert.ok(
+  requests.some(request => request && request.channel === 'hermes:log-error' && request.payload && request.payload.kind === 'log'),
+  'logLine forwards to hermes:log-error'
+)
+const exported = await desktop.exportDiagnostics({ frontend_version: '1.1.2-p4-rs' })
+assert.equal(exported.ok, true)
+assert.ok(calls.includes('hermes:diagnostics:export'), 'exportDiagnostics calls native channel')
+assert.equal(exported.requested.frontend_version, '1.1.2-p4-rs')
 
 // No invoke (or a failed app:version call) must report an honest unavailable version, never a stale 1.1.1.
 const fallbackBridge = loadBridge(async (cmd, args) => {

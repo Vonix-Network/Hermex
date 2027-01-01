@@ -33,6 +33,7 @@ pub mod foreign_sessions;
 pub mod gateway;
 pub mod goal;
 pub mod home;
+pub mod logging;
 pub mod machines;
 pub mod mcp;
 pub mod mcp_runtime;

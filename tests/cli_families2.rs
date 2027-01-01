@@ -598,3 +598,41 @@ fn skin_and_desktop_commands_are_wired() {
     let gui = home.run(&["gui", "--skip-build"]);
     assert_eq!(gui.status.code(), desktop.status.code());
 }
+
+#[test]
+fn debug_bundle_exports_redacted_diagnostics_zip() {
+    let _guard = serial();
+    let home = TempHome::new("debug-bundle");
+    fs::create_dir_all(home.profile_home()).unwrap();
+    fs::write(
+        home.profile_home().join("config.yaml"),
+        "model:\n  default: gpt-5.6-luna\n  provider: openai\napi_key: sk-config-secret-planted\nproviders:\n  openai:\n    api_key: sk-provider-secret-planted\nlogging:\n  level: INFO\n",
+    )
+    .unwrap();
+    let chat = home.run(&["chat", "-q", "hello bundle", "--provider", "mock", "-Q"]);
+    assert_eq!(success(&chat), "mock: hello bundle\n");
+    let log_text = fs::read_to_string(home.profile_home().join("logs/hermex.log"))
+        .expect("CLI chat writes structured log");
+    assert!(log_text.contains("\"component\":\"cli\""), "{log_text}");
+    assert!(
+        !log_text.contains("hello bundle"),
+        "prompt content leaked into log"
+    );
+
+    let out = home.root.join("diag.zip");
+    let exported = home.run(&["debug", "bundle", "--out", out.to_str().unwrap(), "--json"]);
+    let payload: Value = serde_json::from_str(&success(&exported)).expect("bundle json");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["path"], out.to_string_lossy().as_ref());
+    assert!(payload["bytes"].as_u64().unwrap_or(0) > 100);
+    let bytes = fs::read(&out).expect("bundle zip");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("PK\x03\x04"), "not a zip");
+    assert!(text.contains("summary.json"), "missing summary");
+    assert!(text.contains("logs/hermex.log"), "missing structured log");
+    assert!(text.contains("frontend_version"));
+    assert!(text.contains("\"os\""));
+    for secret in ["sk-config-secret-planted", "sk-provider-secret-planted"] {
+        assert!(!text.contains(secret), "bundle leaked {secret}");
+    }
+}

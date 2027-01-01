@@ -5917,6 +5917,21 @@ fn dispatch_request(
     if target_profile == state.config.profile_id {
         connection.grant.profile_id = target_profile;
     }
+    let log_request_id = crate::logging::new_request_id();
+    let log_session_id = request
+        .params
+        .as_ref()
+        .and_then(|params| {
+            params
+                .get("session_id")
+                .or_else(|| params.get("sessionId"))
+                .or_else(|| params.get("session"))
+        })
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let log_method = request.method.clone();
+    let log_started = std::time::Instant::now();
     let result = match request.method.as_str() {
         "ping" => match typed_params::<RuntimeDescribeParams>(&id, request.params) {
             Ok(_) => Ok((success_response(id, json!({"pong": true})), Vec::new())),
@@ -6615,7 +6630,7 @@ fn dispatch_request(
         )),
     };
     state.sync_connection(connection);
-    match result {
+    let outcome = match result {
         Ok((response, events)) => DispatchOutcome {
             response: Some(response),
             events,
@@ -6624,7 +6639,33 @@ fn dispatch_request(
             response: Some(response),
             events: Vec::new(),
         },
-    }
+    };
+    let (level, status) = match outcome.response.as_ref() {
+        Some(response) if response.error.is_some() => (crate::logging::LogLevel::Warn, "error"),
+        Some(_) => (crate::logging::LogLevel::Debug, "ok"),
+        None => (crate::logging::LogLevel::Info, "notification"),
+    };
+    let correlation = crate::logging::Correlation::new()
+        .request(log_request_id)
+        .session(log_session_id);
+    crate::logging::log_with_correlation(
+        &correlation,
+        "gateway",
+        level,
+        &format!("rpc {log_method}"),
+        &[
+            ("status", serde_json::json!(status)),
+            (
+                "duration_ms",
+                serde_json::json!(log_started.elapsed().as_millis() as u64),
+            ),
+            (
+                "profile",
+                serde_json::json!(state.config.profile_id.clone()),
+            ),
+        ],
+    );
+    outcome
 }
 
 fn client_capabilities_result() -> ClientCapabilitiesResult {

@@ -2723,10 +2723,16 @@ impl Agent {
         let mut seen_call_ids = BTreeSet::new();
         let mut total_calls = 0u32;
         let mut rounds = 0u32;
+        let log_request_id = crate::logging::new_request_id();
+        let log_correlation = crate::logging::Correlation::new()
+            .session(session.to_owned())
+            .request(log_request_id)
+            .provider(route.provider.clone());
 
         loop {
             check_turn_stop(options)?;
             self.begin_miss_request(session, route, &definitions, system, &messages);
+            let provider_started = std::time::Instant::now();
             let request = ProviderToolCallingRequest {
                 model: &route.model,
                 messages: &messages,
@@ -2755,6 +2761,29 @@ impl Agent {
                 (response, false)
             };
             self.observe_miss_response(&response.usage);
+            crate::logging::log_with_correlation(
+                &log_correlation,
+                "provider",
+                crate::logging::LogLevel::Info,
+                "provider response",
+                &[
+                    ("model", serde_json::json!(route.model)),
+                    ("finish_reason", serde_json::json!(response.finish_reason)),
+                    ("tool_calls", serde_json::json!(response.tool_calls.len())),
+                    (
+                        "duration_ms",
+                        serde_json::json!(provider_started.elapsed().as_millis() as u64),
+                    ),
+                    (
+                        "prompt_tokens",
+                        serde_json::json!(response.usage.prompt_tokens),
+                    ),
+                    (
+                        "completion_tokens",
+                        serde_json::json!(response.usage.completion_tokens),
+                    ),
+                ],
+            );
             self.api_timing.mark("headers");
             crate::stream_diag::turn_trace_begin("received", session);
             if saw_text_delta {
@@ -2858,11 +2887,37 @@ impl Agent {
                 grants: &self.approval_grants,
                 session,
             });
+            let tool_started = std::time::Instant::now();
             let entries = self.tools.dispatch_batch(
                 &batch_calls,
                 &batch_options,
                 gate.as_ref().map(|gate| gate as &dyn ToolCallAuthorizer),
             );
+            for entry in &entries {
+                let call_correlation = crate::logging::Correlation::new()
+                    .session(session.to_owned())
+                    .request(log_correlation.request_id.clone().unwrap_or_default())
+                    .provider(route.provider.clone())
+                    .tool_call(entry.call_id.clone());
+                crate::logging::log_with_correlation(
+                    &call_correlation,
+                    "tools",
+                    if entry.outcome.status == DispatchStatus::Ok {
+                        crate::logging::LogLevel::Info
+                    } else {
+                        crate::logging::LogLevel::Warn
+                    },
+                    "tool call completed",
+                    &[
+                        ("tool", serde_json::json!(entry.outcome.tool)),
+                        ("status", serde_json::json!(entry.outcome.status.as_str())),
+                        (
+                            "duration_ms",
+                            serde_json::json!(tool_started.elapsed().as_millis() as u64),
+                        ),
+                    ],
+                );
+            }
             let mut cancelled = false;
             let mut deadline_hit = false;
             let mut results = Vec::with_capacity(entries.len());

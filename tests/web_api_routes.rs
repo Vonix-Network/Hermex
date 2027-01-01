@@ -1213,3 +1213,72 @@ async fn custom_endpoint_persists_into_providers_model_options_and_activation() 
     drop(runtime);
     let _ = fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn logs_route_reads_structured_log_and_diagnostics_bundle_redacts() {
+    let (home, root) = temp_home("logging-routes");
+    let logger = hermes_agent_rs::logging::init(&home.home).expect("init logger");
+    logger.log(
+        "web",
+        hermes_agent_rs::logging::LogLevel::Error,
+        "test event Authorization: Bearer sk-planted-route-token-123456",
+        &[("api_key", json!("sk-other-planted-route-secret"))],
+    );
+    logger.flush();
+    fs::write(
+        root.join("config.yaml"),
+        "model:\n  default: gpt-5.6-luna\n  provider: openai\nproviders:\n  openai:\n    api_key: sk-provider-planted-secret\nlogging:\n  level: DEBUG\n",
+    )
+    .expect("config");
+
+    let runtime = WebServer::new(config(&home)).bind().await.unwrap();
+    let api = runtime.desktop_api();
+
+    let logs = api
+        .request("GET", "/api/logs?lines=50", None)
+        .await
+        .unwrap();
+    assert_eq!(logs["hermesIpc"], "ok", "{logs}");
+    let lines = logs["value"]["lines"].as_array().unwrap();
+    assert!(lines
+        .iter()
+        .any(|line| line.as_str().unwrap_or("").contains("test event")));
+    for line in lines {
+        let text = line.as_str().unwrap_or("");
+        assert!(!text.contains("sk-planted-route-token-123456"), "{text}");
+        assert!(!text.contains("sk-other-planted-route-secret"), "{text}");
+    }
+    assert!(logs["value"]["file"]
+        .as_str()
+        .unwrap()
+        .ends_with("hermex.log"));
+
+    let out = root.join("diag.zip");
+    let export = api
+        .request(
+            "POST",
+            "/api/diagnostics/export",
+            Some(&json!({"path": out.to_string_lossy(), "frontend_version": "1.1.2-p4-rs"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(export["hermesIpc"], "ok", "{export}");
+    assert_eq!(export["value"]["ok"], true);
+    assert_eq!(export["value"]["path"], out.to_string_lossy().as_ref());
+    let bytes = fs::read(&out).expect("bundle zip");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("PK\x03\x04"), "not a zip");
+    assert!(text.contains("summary.json"), "missing summary");
+    assert!(text.contains("logs/hermex.log"), "missing logs");
+    assert!(text.contains("1.1.2-p4-rs"), "frontend version missing");
+    for secret in [
+        "sk-planted-route-token-123456",
+        "sk-other-planted-route-secret",
+        "sk-provider-planted-secret",
+    ] {
+        assert!(!text.contains(secret), "bundle leaked {secret}");
+    }
+    drop(runtime);
+    hermes_agent_rs::logging::replace_global(None);
+    let _ = fs::remove_dir_all(root);
+}

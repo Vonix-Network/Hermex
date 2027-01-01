@@ -1114,6 +1114,7 @@
   const gapStubs = {
     minimizeToTray,
     revealLogs: () => call('hermes:logs:reveal'),
+    exportDiagnostics: options => call('hermes:diagnostics:export', options || {}),
     connections: connectionsBridge,
     gatewayService: {
       get: async () => ({ enabled: false, supported: false, running: false, state: 'embedded' }),
@@ -1346,6 +1347,7 @@
       poll: async () => ({ ok: false, status: 'idle' })
     },
     getRecentLogs: () => call('hermes:logs:recent'),
+    exportDiagnostics: options => call('hermes:diagnostics:export', options || {}),
     takeCrashRecoveryNotices: safeArray,
     launchId: 'hermex-desktop-local',
     userDevice: (() => {

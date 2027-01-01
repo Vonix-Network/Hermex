@@ -1321,7 +1321,42 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
             return;
         }
 
+        let request_id = crate::logging::new_request_id();
+        let started = Instant::now();
+        let profile = crate::web_common::profile_for(&state.config.profile, &request)
+            .map(|profile| profile.name)
+            .unwrap_or_else(|_| state.config.profile.name.clone());
+        let correlation = crate::logging::Correlation::new()
+            .request(request_id.clone())
+            .session(
+                request
+                    .query_param("session")
+                    .or_else(|| request.query_param("session_id"))
+                    .unwrap_or("")
+                    .to_owned(),
+            );
+        // Async dispatch may hop worker threads, so the thread-local correlation scope is not
+        // used here; the request/session ids are passed explicitly to the log record.
         let response = dispatch(&state, &request, authentication).await;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let level = if response.status >= 500 {
+            crate::logging::LogLevel::Error
+        } else if response.status >= 400 || elapsed_ms >= 1000 {
+            crate::logging::LogLevel::Warn
+        } else {
+            crate::logging::LogLevel::Debug
+        };
+        crate::logging::log_with_correlation(
+            &correlation,
+            "web",
+            level,
+            &format!("{} {}", request.method, request.path),
+            &[
+                ("status", serde_json::json!(response.status)),
+                ("duration_ms", serde_json::json!(elapsed_ms)),
+                ("profile", serde_json::json!(profile)),
+            ],
+        );
         let keep_alive = remaining > 0
             && request.keep_alive
             && !response.close_connection
@@ -2978,13 +3013,56 @@ fn logs_route(state: &Arc<ServerState>, request: &Request) -> Response {
         Ok(profile) => profile,
         Err(response) => return response,
     };
+    let config = crate::logging::LogConfig::load(&profile.home);
+    let limit = request
+        .query_param("lines")
+        .and_then(|raw| raw.parse::<usize>().ok())
+        .unwrap_or(200)
+        .clamp(1, 2000);
     Response::json(
         200,
         &json!({
-            "file": profile.home.join("logs").to_string_lossy(),
-            "lines": [],
+            "file": config.path.to_string_lossy(),
+            "lines": crate::logging::recent_lines(&profile.home, limit),
+            "log_dropped": crate::logging::global().map(|logger| logger.dropped()).unwrap_or(0),
         }),
     )
+}
+
+fn diagnostics_export_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "POST" {
+        return method_not_allowed(&request.method, "POST");
+    }
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
+    let body: Value = if request.body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(&request.body) {
+            Ok(value) => value,
+            Err(_) => json!({}),
+        }
+    };
+    let out = body
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from);
+    let frontend_version = body
+        .get("frontend_version")
+        .or_else(|| body.get("frontendVersion"))
+        .and_then(Value::as_str);
+    match crate::logging::diagnostics::export_for_profile(
+        &profile,
+        out.as_deref(),
+        frontend_version,
+    ) {
+        Ok(path) => Response::json(200, &json!({"ok": true, "path": path.to_string_lossy()})),
+        Err(error) => Response::error(500, &error.to_string()),
+    }
 }
 
 fn analytics_route(request: &Request) -> Response {
@@ -4024,6 +4102,7 @@ const IMPLEMENTED_DESKTOP_ROUTE_TEMPLATES: &[&str] = &[
     "/api/messaging/relay/{param}/accounts/{param}",
     "/api/messaging/relay/{param}/link",
     "/api/messaging/telegram/onboarding/start",
+    "/api/diagnostics/export",
     "/api/messaging/telegram/onboarding/{param}",
     "/api/messaging/telegram/onboarding/{param}/apply",
     "/api/ops/backup",
@@ -4173,6 +4252,9 @@ fn dispatch_blocking(state: &Arc<ServerState>, request: &Request) -> Option<Resp
     }
     if request.path == "/api/logs" {
         return Some(logs_route(state, request));
+    }
+    if request.path == "/api/diagnostics/export" || request.path == "/api/ops/diagnostics/export" {
+        return Some(diagnostics_export_route(state, request));
     }
     if request.path == "/api/analytics/usage" {
         return Some(analytics_route(request));

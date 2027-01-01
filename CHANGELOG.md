@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- **Structured logging, redaction, panic capture and diagnostics bundle (v1.1.2-p4-rs
+  candidate)**: added `src/logging.rs` and wired it end to end. One stream per profile
+  (`<home>/logs/hermex.log`, Windows and Linux/macOS) with JSON-lines records (or
+  `logging.format: human`) carrying timestamp, level, component and correlation ids
+  (`session_id`/`tool_call_id` hashed by default, `request_id` minted per web request, gateway
+  RPC and agent turn, `provider` name). Writers: CLI command start, web requests
+  (`web`: method/path/status/duration/profile), gateway JSON-RPC (`gateway`), provider calls and
+  tool calls (`provider`, `tools`), Tauri native events/watchdog stalls (`desktop`) and renderer
+  `error`/`unhandledrejection`/`console.error`/`slow-api` via `hermes:log-error` (`frontend`,
+  alongside the legacy `desktop-bridge.log`). Redaction by default: API keys, OAuth/Bearer/JWT
+  tokens, `Authorization` headers, `Cookie`/`Set-Cookie`, URL credentials, private keys and
+  secret assignments become `[REDACTED]`; secret-named fields are always redacted; prompt/message
+  content (`content`, `prompt`, `messages`, `text`, `body`, `arguments`, `*_content`) is replaced
+  with a length marker unless `logging.verbose: true`; session/tool-call ids are hashed or
+  (verbose) truncated. Bounded async writer (bounded `sync_channel` + background thread,
+  `try_send` drop policy with a `log_dropped` counter; logging can never stall the renderer or
+  gateway), rotation by size, age and a hard total-bytes cap (`logging.max_size_mb`,
+  `backup_count`, `max_age_days`, `max_total_mb`; defaults 5 MB / 5 / 7 days / 25 MB), config
+  from `config.yaml` `logging:` plus `HERMEX_LOG_LEVEL/FORMAT/PATH/VERBOSE`, sane defaults and no
+  terminal setup. Panic hook writes payload + location + captured backtrace synchronously to the
+  log before the previous hook runs. Diagnostics bundle: `hermex debug bundle [--out] [--json]`,
+  `POST /api/diagnostics/export`, bridge `exportDiagnostics` → Tauri `hermes:diagnostics:export`
+  produce a zip with `summary.json` (app/backend/frontend versions, OS, logging summary,
+  secrets-stripped config summary with provider/model/custom-endpoint/MCP names only) and
+  re-redacted recent logs. `GET /api/logs?lines=N` now returns recent structured lines. Docs:
+  `docs/logging.md`. Tests: 8 logging unit tests (redaction, JSON/human + correlation,
+  correlation scope propagation/hashing, rotation/retention caps, bounded queue drop policy,
+  panic capture, diagnostics bundle contents/redaction, config loading) plus
+  `debug_bundle_exports_redacted_diagnostics_zip` in `tests/cli_families2.rs`,
+  `logs_route_reads_structured_log_and_diagnostics_bundle_redacts` in
+  `tests/web_api_routes.rs` and bridge `exportDiagnostics`/`logLine` assertions. Verified locally
+  on `main`: `cargo check --lib` PASS, `cargo check --tests` PASS, `cargo test --lib` 204
+  passed / 0 failed, `cli_families2` debug-bundle test PASS, `cargo fmt --all -- --check` PASS.
+  Tauri/renderer compilation and the full bridge `.mjs` run remain CI-only (Smart App Control
+  blocks the unsigned Tauri proc-macro DLL and no Node on this host). Legacy `openai-codex`
+  device flow untouched; SIWC provider-id sharing left as an owner decision; no release
+  published; target tag remains `v1.1.2-p4-rs`.
+
 - **P0 renderer-saturation regression tests + rustfmt (v1.1.2-p4-rs candidate)**: added unit
   tests in owned modules for the saturation mitigations that lacked them — `web_git` status cache
   invalidation (`status_cache_is_invalidated_by_stage_unstage_and_commit`: TTL reuse, fresh read,

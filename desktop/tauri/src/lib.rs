@@ -400,6 +400,37 @@ fn version_payload() -> Value {
 fn log_error(payload: &Value) -> Value {
     let home = std::path::PathBuf::from(profile_home());
     let _ = std::fs::create_dir_all(&home);
+    let kind = payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("log");
+    let message = payload
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let at = payload.get("at").and_then(Value::as_str);
+    if let Ok(logger) = hermes_agent_rs::logging::init(&home) {
+        let correlation = hermes_agent_rs::logging::Correlation::new().request(
+            payload
+                .get("request_id")
+                .or_else(|| payload.get("requestId"))
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        let level = match kind {
+            "error" | "rejection" | "console.error" | "panic" => {
+                hermes_agent_rs::logging::LogLevel::Error
+            }
+            "slow-api" => hermes_agent_rs::logging::LogLevel::Warn,
+            _ => hermes_agent_rs::logging::LogLevel::Info,
+        };
+        let fields = vec![
+            ("kind", json!(kind)),
+            ("at", json!(at.unwrap_or(""))),
+            ("source", json!("renderer")),
+        ];
+        logger.log_with("frontend", level, message, &fields, &correlation);
+    }
     let log = home.join("desktop-bridge.log");
     // Bounded log: rotate once past 512 KiB so long-running installs cannot grow unbounded.
     if let Ok(metadata) = std::fs::metadata(&log) {
@@ -604,6 +635,31 @@ async fn hermes_bridge(
         "hermes:updates:status" => blocking_bridge(move || Ok(native::updates_status())).await,
         "hermes:logs:recent" => blocking_bridge(move || Ok(native::logs_recent())).await,
         "hermes:logs:reveal" => blocking_bridge(move || Ok(native::logs_reveal())).await,
+        "hermes:diagnostics:export" => {
+            let payload = payload.clone();
+            blocking_bridge(move || {
+                let home = std::path::PathBuf::from(profile_home());
+                let out = payload
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .map(std::path::PathBuf::from);
+                let frontend_version = payload
+                    .get("frontend_version")
+                    .or_else(|| payload.get("frontendVersion"))
+                    .and_then(Value::as_str);
+                match hermes_agent_rs::logging::diagnostics::export_bundle(
+                    &home,
+                    out.as_deref(),
+                    frontend_version,
+                ) {
+                    Ok(path) => Ok(json!({"ok": true, "path": path.to_string_lossy()})),
+                    Err(error) => Err(error.to_string()),
+                }
+            })
+            .await
+        }
         "hermes:setting:defaultProjectDir:get" => {
             blocking_bridge(move || Ok(native::default_project_dir_get())).await
         }

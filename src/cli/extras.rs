@@ -3529,6 +3529,15 @@ pub enum DebugCommand {
     },
     /// Delete a paste uploaded by 'hermex debug share'
     Delete { urls: Vec<String> },
+    /// Export a redacted diagnostics bundle (logs, versions, OS, config summary) to a zip
+    Bundle {
+        /// Output zip path (default: <profile>/logs/hermex-diagnostics-<time>.zip)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Print the bundle path / summary as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 const DEBUG_PUBLIC_BANNER: &str = "[hermex debug share: PUBLIC SUMMARY. Allowlisted fields only (versions, config key shape, error counts); no log lines or message text.]\n";
@@ -3961,6 +3970,29 @@ pub fn debug_command(
                 ));
             }
             Ok(output)
+        }
+        DebugCommand::Bundle { out, json } => {
+            let bundle =
+                crate::logging::diagnostics::export_for_profile(home, out.as_deref(), None)?;
+            crate::logging::info(
+                "cli",
+                "diagnostics bundle exported",
+                &[("path", serde_json::json!(bundle.to_string_lossy()))],
+            );
+            if json {
+                Ok(serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "path": bundle.to_string_lossy(),
+                    "bytes": std::fs::metadata(&bundle).map(|m| m.len()).unwrap_or(0),
+                }))
+                .unwrap_or_else(|_| "{}".to_owned())
+                    + "\n")
+            } else {
+                Ok(format!(
+                    "Diagnostics bundle written to {}\nAttach this zip to a bug report (logs are redacted; no prompt/message content is included).\n",
+                    bundle.display()
+                ))
+            }
         }
         DebugCommand::Delete { urls } => {
             if urls.is_empty() {

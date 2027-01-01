@@ -1219,6 +1219,20 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
     // Resolve once, then establish the selected profile's private tree before any command reads
     // or writes config, state, profile metadata, or gateway paths.
     home.ensure()?;
+    // Structured logging: JSON lines (or human format) under `<home>/logs/hermex.log` plus the
+    // panic hook. Best-effort: a logging setup failure must never block a command.
+    let _ = crate::logging::init_profile(&home);
+    crate::logging::info(
+        "cli",
+        "command start",
+        &[
+            (
+                "version",
+                serde_json::json!(crate::operations::build_version()),
+            ),
+            ("os", serde_json::json!(std::env::consts::OS)),
+        ],
+    );
     // Upstream exports the flag as HERMES_IGNORE_USER_CONFIG=1 and its
     // loaders honour that variable too (`config_backend.user_config_ignored`).
     let ignore_user_config = cli.ignore_user_config

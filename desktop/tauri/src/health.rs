@@ -96,6 +96,17 @@ fn now_ms() -> u64 {
 pub fn append_log(kind: &str, message: &str) {
     let home = PathBuf::from(crate::profile_home());
     let _ = std::fs::create_dir_all(&home);
+    if let Ok(logger) = hermes_agent_rs::logging::init(&home) {
+        let level = match kind {
+            "watchdog" | "watchdog-status" | "remote" | "update" => {
+                hermes_agent_rs::logging::LogLevel::Warn
+            }
+            "provider" | "backend" | "gateway" => hermes_agent_rs::logging::LogLevel::Error,
+            _ => hermes_agent_rs::logging::LogLevel::Info,
+        };
+        let fields = vec![("kind", serde_json::json!(kind))];
+        logger.log("desktop", level, message, &fields);
+    }
     let log = home.join("desktop-bridge.log");
     if let Ok(metadata) = std::fs::metadata(&log) {
         if metadata.len() > 512 * 1024 {

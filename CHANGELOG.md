@@ -1,6 +1,39 @@
 # Changelog
 
 ## Unreleased
+- **Paused checkpoint — UI-first providers (worker 2, `worker/ui-first-providers`; docs only)**
+  (`MINIMAX-TASKLIST.md` §"Paused checkpoint — UI-first providers"): the audit of user-visible
+  terminal/CLI instructions across the shipped UI is complete and recorded; **no code changed** (no
+  terminal reference was removed yet — the count below is the remaining work list, not a claim).
+  Audited `desktop/renderer-patches/**` (onboarding, providers settings, cloud-machines copy, i18n,
+  store, error-surface, update-status), `desktop/bridge/desktop-bridge.js`,
+  `desktop/tauri/src/*.rs`, and the provider/auth/update error strings in `src/web_server.rs` /
+  `src/web_*.rs`. **54 user-visible sites** still tell the user to use a terminal/CLI: 42 in the
+  renderer (4 onboarding i18n strings + the local-runtime notice + the external-sign-in failure +
+  the 32 `cloud-machines-copy.ts` locale strings that embed `hermex auth add nous` + the
+  terminal-only external-provider disconnect flow in `providers-settings.tsx` /
+  `components/onboarding/providers.tsx`, which still render a `Terminal` trail icon), 7 in the
+  Tauri updater (`desktop/tauri/src/shell.rs:435/437/479-481/496-498/511-513`: "Run `hermex update
+  --yes` in a terminal"), 3 in the bridge (`desktop-bridge.js:1383/1815` "managed by the Hermex
+  CLI"; `:1495` `update_command`), and 2 in the backend (`src/web_server.rs:1776` "Run `hermex auth
+  add openai-codex --type oauth`."; `:3530` "run `hermex auth add {provider_id}` manually"). Planned
+  replacements name the in-app action instead ("Sign in under Settings → Providers", "Update in
+  app", "Settings → Providers → API keys"), keeping the CLI commands working as a clearly labeled
+  optional advanced fallback. The checkpoint also records the SIWC interface this lane needs from
+  worker 1 (the existing `POST /api/providers/oauth/{id}/start` route answering `flow: "pkce"` with
+  an `auth_url` and a plan-driven model list, no client-id gate), the plan to make the provider
+  catalog expose real per-provider runtime state (configured / signed-in / error) instead of only
+  `logged_in`, and the honest test status: **`cargo build --tests` cannot run on this host** (WDAC /
+  Smart App Control blocks newly created dependency build scripts: "An Application Control policy
+  has blocked this file. (os error 4551)" — reproduced for `proc-macro2`, `zerocopy`, `thiserror`
+  and `chrono-tz` in three separate target dirs; a standalone `rustc` binary and a build-script exe
+  copied from the integrator tree both run fine), and **Node/pnpm are not installed**, so the
+  renderer vitest suite and `desktop/bridge/desktop-bridge.test.mjs` could not run either —
+  regression coverage for this lane must therefore be a source-level grep guard (a Rust test that
+  reads the shipped UI strings and fails on terminal-instruction patterns) plus the existing bridge
+  test, executed by CI/integrator. No version bump, no publish; the target line stays
+  `v1.1.2-p4-rs`.
+
 
 - **Checkpoint for desktop handoff (docs only; no code change since `74ab01b`)**
   (`MINIMAX-TASKLIST.md`): records exact status + next step for each open item — (1) Sign in with

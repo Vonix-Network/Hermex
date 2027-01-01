@@ -209,3 +209,156 @@ Exact next step: prove cause (remote conn-2 slowness + main-thread blocking) bef
 `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`, `dist/`, `dragon-manual/`,
 `g00000000000*.jsonl` (copied session snapshot lines), `parity/rust-anything/*.meta`,
 `scripts/harness/__pycache__/`.
+
+## Paused checkpoint — UI-first providers (worker 2, `worker/ui-first-providers`)
+
+Owner order: PAUSE NOW. State below is the **audit phase**; **no code change was made** — the
+worktree tree was clean at pause time apart from this checkpoint's docs (`MINIMAX-TASKLIST.md`,
+`CHANGELOG.md`).
+
+### Lane / worktree
+
+- Worktree `C:\Users\Pargon\Desktop\Hermex-wt-ui`, branch `worker/ui-first-providers`, based on
+  `7de7b7c`. Main repo `Hermex-OMP` and the other worktrees were not edited by this lane.
+- Brief: `C:\Users\Pargon\Desktop\venix-workers\brief-ui.md`.
+
+### Files changed
+
+- `MINIMAX-TASKLIST.md` (this section), `CHANGELOG.md` (checkpoint entry). No source file touched.
+
+### Audit done — terminal/CLI references found (NOT yet removed)
+
+Full inventory of user-visible strings that still tell the user to use a terminal/CLI. Counted by
+distinct string sites (a site = one user-visible sentence/field): **54 sites** in 4 groups.
+
+**Group 1 — renderer onboarding / providers copy (42 sites)**
+
+- `desktop/renderer-patches/apps/desktop/src/i18n/en_onboarding.ts:53` —
+  `flowSubtitles.external`: 'Sign in once in your terminal, then come back to chat'
+- `.../i18n/en_onboarding.ts:76` — `externalPending`: "…Run this command in a terminal, then come
+  back and pick \"I've signed in\""
+- `.../i18n/en_onboarding.ts:78` — `qwenOAuthDiscontinued`: "…Run this command in a terminal, pick
+  an API-key Qwen provider…"
+- `.../i18n/en_onboarding.ts:95` — `cliSignIn.runYourself`: 'Prefer the terminal? Run the command
+  yourself'
+- `desktop/renderer-patches/apps/desktop/src/store/onboarding.ts:375` — `WEBAPP_LOCAL_RUNTIME_DOWN`:
+  "…or run `hermes model` in a terminal, or choose another model."
+- `.../store/onboarding.ts:1691` — `recheckExternalSignin` failure: "Run \`${provider.cli_command}\`
+  in a terminal first."
+- `desktop/renderer-patches/apps/desktop/src/app/settings/cloud-machines-copy.ts` — **32 sites**
+  (4 each in de/es/fr/ja/zh/zh-Hant/ru/ar): every `scopeRequiredHint`, `signInAgain`,
+  `insufficient_scope`, `portal_signin_required` and `unknown_account` message embeds the CLI
+  fallback, e.g. l.222 (de) "Melde dich erneut bei Nous an (Anbieter-Einstellungen oder \`hermex
+  auth add nous\`)"; l.606 (zh) "请重新登录 Nous（在提供商设置中，或运行 \`hermex auth add nous\`）".
+- `desktop/renderer-patches/apps/desktop/src/app/settings/providers-settings.tsx` — the terminal
+  *flow*, not just copy: `useCanRunInTerminal()` (l.78-85), `connectedRowModel`'s
+  `terminalDisconnect` (l.614) with the `Terminal` trail icon (l.609), the "disconnect … in
+  terminal" aria-label (l.705), the `copy.disconnectInTerminal` tip (l.731) and
+  `handleTerminalDisconnect` (l.929-961) which runs `provider.disconnect_command` in the embedded
+  terminal. This is the last provider path that *requires* a terminal.
+- `desktop/renderer-patches/apps/desktop/src/components/onboarding/providers.tsx:187` — the
+  `ProviderRow` trail renders `Terminal` for `flow === 'external'` providers.
+
+**Group 2 — Tauri shell updater copy (7 sites)**
+
+- `desktop/tauri/src/shell.rs:435` — "Self-update failed (exited with {status_label}). Run
+  \`hermex update --yes\` in a terminal."
+- `desktop/tauri/src/shell.rs:437` — "Self-update failed: {tail}. Run \`hermex update --yes\` in a
+  terminal."
+- `desktop/tauri/src/shell.rs:479-481` — `"command": "hermex update --yes"` + "The updater
+  finished without replacing the installed Hermex binary… Run \`hermex update --yes\` in a terminal
+  and check its output."
+- `desktop/tauri/src/shell.rs:496-498` — `"command"` + "Could not resolve the running Hermex
+  binary: {error}. Run \`hermex update --yes\` in a terminal."
+- `desktop/tauri/src/shell.rs:511-513` — `"command"` + "Could not start the updater: {error}. Run
+  \`hermex update --yes\` in a terminal."
+
+**Group 3 — bridge copy (3 sites)**
+
+- `desktop/bridge/desktop-bridge.js:1383` and `:1815` — "Profile archive export is managed by the
+  Hermex CLI."
+- `desktop/bridge/desktop-bridge.js:1495` — `update_command: 'hermex update --yes
+  --no-gateway-restart'` (the field the update overlay shows as a command to run).
+
+**Group 4 — backend web error strings (2 sites)**
+
+- `src/web_server.rs:1776` — "Not signed in to Codex. Run \`hermex auth add openai-codex --type
+  oauth\`." (raised by `codex_models_for_home`; surfaces in the model picker).
+- `src/web_server.rs:3530` — "{provider_id} uses an external CLI; run \`hermex auth add
+  {provider_id}\` manually" (the OAuth start route's answer when a provider has no in-app sign-in).
+
+Near-misses deliberately NOT counted (data/technical, not instructions to the user): the
+`cli_command` fields at `src/web_server.rs:3006/3011/3016/3021/3027/3060` (they feed the card's
+optional advanced-fallback command), `src/web_profiles.rs:937` (`hermes -p <name> auth add`),
+`src/web_profiles.rs:1833/1935` (`hermes setup` command payloads), `src/web_cloud.rs:63` ("use the
+Hermes Cloud portal or CLI"). Flagged for the integrator, not changed here.
+
+### What remains (next step, in order)
+
+1. **Renderer copy sweep**: replace the Group-1 strings with in-app wording — "Sign in under
+   Settings → Providers", "Update in app", "Settings → Providers → API keys" — and drop the
+   "run … in a terminal" instructions. The 32 `cloud-machines-copy.ts` sites are one pattern × 8
+   locales → one pattern edit each.
+2. **External provider flow**: `handleTerminalDisconnect` is the last flow that *requires* a
+   terminal. Make the primary action an in-app removal where the backend can do it
+   (`DELETE /api/providers/oauth/{id}` already handles `anthropic`; `claude-code` and other
+   external providers answer 400 "cannot be disconnected automatically") and keep the terminal
+   command only as an explicitly labeled "Advanced: run the command yourself" disclosure. The
+   `Terminal` trail icons (`providers-settings.tsx:609`, `components/onboarding/providers.tsx:187`)
+   become `ChevronRight` once the flow is in-app.
+3. **Updater copy**: Group 2/3 → "The update failed. Try Update again in the app."; keep
+   `update_command` only as a labeled advanced fallback.
+4. **Backend strings**: Group 4 → name the in-app action ("Sign in to ChatGPT under Settings →
+   Providers"); `cli_command` stays as data for the optional advanced fallback.
+5. **Provider catalog = real runtime state**: `oauth_catalog_route` (`src/web_server.rs:2986-3119`)
+   already derives `status.logged_in` from `auth.json` + env keys. Gap: the card exposes only
+   `logged_in` (no `error`/`expired`/`signed_out`), and the renderer's `providerSignedIn()` treats
+   any `logged_in` as connected. A real per-provider state field is needed (configured /
+   signed-in / error) so the list can never show a mock state.
+6. **SIWC seam (worker 1 dependency)**: the UI needs a `flow: 'pkce'` provider card driven by the
+   existing `POST /api/providers/oauth/{id}/start` route (`src/web_server.rs:3567`+ handles
+   `submit`/`poll`). Worker 1 owns the OAuth backend; this lane only wires the card to the
+   existing routes/types. **Interface needed from worker 1**: (a)
+   `/api/providers/oauth/openai-codex/start` answers `{"flow":"pkce","auth_url":"http://127.0.0.1:<port>/auth/callback",…}`
+   with no client-id gate; (b) the provider card carries the plan's real model list. No OAuth code
+   was written here.
+
+### Tests / checks run + results
+
+- `git status --short` → clean (before this checkpoint's docs). Branch `worker/ui-first-providers`
+  at `7de7b7c`.
+- Audit greps (read-only) over `desktop/renderer-patches/**`, `desktop/bridge/**`,
+  `desktop/tauri/src/*.rs`, `src/web_*.rs`, `src/web_server.rs`; every site listed above was
+  opened and read, not just grep-matched.
+- **Rust build/test: BLOCKED on this host.** `cargo build --tests --offline` fails with
+  "An Application Control policy has blocked this file. (os error 4551)" when Cargo executes a
+  dependency build script (`proc-macro2`, `zerocopy`, `thiserror`, `chrono-tz`). Reproduced in
+  three target dirs (worktree `target/`, `%TEMP%\hermex-wt-ui-target`). A standalone `rustc`
+  binary runs, and a build-script exe copied from the integrator tree runs, so the block hits
+  *newly created* executables in those dirs (WDAC / Smart App Control), not the toolchain.
+  → **No `cargo test` could run in this lane**; a Rust regression test for the changed backend
+  strings still has to be run by the integrator / CI.
+- **Node/pnpm are not installed** on this host (`node: command not found`), so the renderer vitest
+  suite and `desktop/bridge/desktop-bridge.test.mjs` could not run either. Regression coverage must
+  therefore be a source-level guard: a Rust test that reads the shipped UI strings
+  (`desktop/renderer-patches/**`, `desktop/tauri/src/shell.rs`, `desktop/bridge/desktop-bridge.js`)
+  and fails on terminal-instruction patterns, plus the existing bridge test for bridge strings —
+  runnable in CI.
+
+### Blockers
+
+- **WDAC / Smart App Control blocks cargo build scripts on this host** → no local Rust test run
+  (blocker for "tests green" evidence; integrator/CI must run them).
+- **No Node/pnpm** → no local renderer test run; use a source-level guard test.
+- **Upstream renderer is not vendored**: `desktop/renderer-patches/**` is an overlay copied over the
+  pinned upstream `v1.1.1` tree at build time (`desktop/scripts/apply-renderer-patches.mjs`), and
+  the upstream checkout (`C:/Users/Richard/tools/hermes-v111`) is not on this machine → the overlay
+  cannot be type-checked locally. New i18n keys in `en_onboarding.ts` must also exist in upstream's
+  `Translations['onboarding']` type or the upstream build fails → **prefer rewording existing string
+  fields** over adding new keys, or confirm the upstream type first.
+
+### Next step (resume)
+
+Step 1+2 (renderer copy sweep + external-provider in-app removal) in one commit; step 3+4 (updater
++ backend copy) in a second; step 5 (real runtime state in the catalog) with a Rust test; then
+step 6 (SIWC card) once worker 1's route answers `flow: "pkce"`.

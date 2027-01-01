@@ -7,12 +7,19 @@ close, kill, repack, or modify the owner's running Hermex/Hermes/browser/MiniMax
 
 ## Current repo state
 
-- Branch `main`, HEAD `74ab01b` (docs checkpoint), pushed to origin. Tracked tree clean; only
-  untracked scratch files exist (see "Untracked files" at the end).
-- Latest release: `v1.1.2-p3-rs` published, installed, verified (installed `hermex.exe` SHA-256
-  `747ed3ab…`, reports `Hermex v1.1.2-p3-rs`).
-- **No code changes were made since `5cf02d8` (03:23) / `74ab01b` (05:2x)** — the SIWC / providers /
-  update-screen / Claude work below is at mapping/planning stage only.
+- Branch `main` (as of 2027-01-01: release tag `v1.1.2-p4-rs` on `7891718`, origin/main
+  `1bb28cf`, docs commit `f7e0b07` local ahead; see "Post-release docs push (`1bb28cf`)" below).
+  Tracked tree clean; only the 3 intentionally-untracked files exist (`HANDOFF-MOVE.md`,
+  `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`).
+- Latest release: `v1.1.2-p4-rs` published and verified (tag object `78fc8055` → commit
+  `7891718`; release 2027-01-01T09:42:09Z, 7 assets, latest:
+  https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.2-p4-rs). Installed binary on this
+  host is still `v1.1.2-p3-rs` (`747ed3ab…`, reports `Hermex v1.1.2-p3-rs`); p4 install is
+  owner-side.
+- **Historical note (Dec 31):** the SIWC / providers / update-screen / Claude work described in
+  sections (1)–(5) below was mapping/planning at that time; it is now merged and published in
+  p4 (see "RELEASE PUBLISHED — `v1.1.2-p4-rs`"). Full-review/zero-untested audit plan:
+  `docs/FULL-REVIEW-AUDIT.md`.
 
 ## (1) Sign in with ChatGPT (SIWC) OAuth — mapped only, NO code written yet
 
@@ -1775,3 +1782,29 @@ Findings from prior releases (`v1.1.2-p3-rs` object `54b9ff34` → commit `a7376
   `1bb28cf`** by design (`desktop.yml` paths filter; docs-only commit; last desktop run
   `53106426266` on `dcbbeff` success).
 - Docs-only change; the release tag `v1.1.2-p4-rs` remains on `7891718` (unchanged).
+- Post-release CI docs committed locally as **`f7e0b07`** (`docs: record post-release docs push
+  1bb28cf — CI and windows-install-e2e green`), left unpushed at the time of writing.
+
+### Full-review / E2E zero-untested audit plan — `docs/FULL-REVIEW-AUDIT.md` (Jan 1, 2027 — Good B)
+- New doc `docs/FULL-REVIEW-AUDIT.md` (docs-only; brand-audit allowlisted via `docs/`): surface →
+  evidence matrix (unit/integration tests, CI jobs, p4 isolated live verification, owner-only
+  items), test inventory (150 test files / 1770 test attrs; 48 src files / 231 attrs; Tauri 27;
+  4 overlay vitest files / 14 cases; bridge `.mjs` + harness tests), gaps testable without owner
+  decisions, owner-only table, and ordered final-gate checklist (Phase 0 code/docs → A static CI →
+  B desktop/E2E → C release → D isolated live → E owner signoff).
+- Key gaps found: **G1** renderer overlay vitest files (4 files, 14 cases: `hermex-market`,
+  `use-sidebar-background-refresh`, `providers-settings.terminal-disconnect`,
+  `update-progress`) are not run by any workflow (`desktop.yml` builds renderer, no vitest step);
+  **G2** root-route bug under Good A (only `GET /` with `static_dir` tested); **G3**
+  `official-installer-e2e` last ran 2026-12-28 `52376660581` on `ba00833`, before
+  `install.ps1`/`install.sh` changed at `83a0d9e`, and push path filter excludes those scripts;
+  **G4** installed p4 byte-identity pending (host still p3); **G5** `docs-check.sh`/`audit.py`/
+  `gate.sh` not in CI; **G6** stale status headers (fixed in this commit); **G7** test-count
+  baseline floor 1844 vs 1992 current; **G8** windows-install-e2e follow-ups (MSIX/Autostart/Tray/
+  real Hermes/provider-network); **G9** desktop perf + live watchdog hang not measured on this
+  host; **G10** remote SSH live proof not re-run for p4.
+- Owner-only recorded: SIWC provider-id sharing, SignPath/Azure signing vars+secrets (unsigned
+  build), live third-party OAuth/WhatsApp accounts, Rust Anything size waiver, D11 container
+  runtime, GPUI lane scope, installed p4 update, final tag approval. No decisions taken.
+- Stale status headers corrected in `PORT_STATUS.md` (top section + Pinned identity → p4
+  published) and `MINIMAX-TASKLIST.md` "Current repo state".

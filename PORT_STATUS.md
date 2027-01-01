@@ -9,10 +9,14 @@ parity lane; closed in the published release `v1.1.2-p2-rs`, tag commit `2434d0d
 gate plus recorded evidence.
 That file is the plan of record; this ledger states where the candidate stands.
 
-## v1.1.2-p4-rs — candidate (in progress; NOT published)
+## v1.1.2-p4-rs — PUBLISHED and verified (latest release; tag commit `7891718`)
 
-**Status: candidate only — no release tag, no CI run, no installed-binary proof yet.**
-Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
+**Status: published and verified — tag `v1.1.2-p4-rs` (object `78fc8055` → commit `7891718`),
+release published 2027-01-01T09:42:09Z with 7 assets (latest); CI `53123103491` +
+windows-install-e2e `53123103529` green on `1bb28cf`; isolated-profile live verification passed
+(Good A); installed binary on this host still `v1.1.2-p3-rs` (p4 byte-identity owner-side).
+Full review / zero-untested audit plan: `docs/FULL-REVIEW-AUDIT.md`.**
+Target `v1.1.2-p4-rs` is published; next gate is the final 1.1.2 audit (no p5 tag yet).
 
 - **Integration landed on `main` (Dec 31, 2026 — Good B): `7b48e75`** = merge of
   `integrate/p4` (`38ab9f9`) into `main` @ `eb96c0c` (Good A structured logging). Merged in
@@ -165,7 +169,16 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     **CI `53123103491` SUCCESS** (all 10 jobs: fmt, deny, brand-audit, clippy, Linux tests,
     Windows tests, Tauri tests, runtime harness, latency, gate);
     **windows-install-e2e `53123103529` SUCCESS**. No desktop run on `1bb28cf` by design
-    (paths filter, docs-only).
+    (paths filter, docs-only). Post-release CI docs committed locally as `f7e0b07` (unpushed).
+  - **Full-review / E2E zero-untested audit plan (Jan 1, 2027 — Good B):** new
+    `docs/FULL-REVIEW-AUDIT.md` — surface→evidence matrix, test inventory (150 test files /
+    1770 attrs; src 231 attrs; Tauri 27; 4 overlay vitest files / 14 cases), testable gaps G1–G10
+    (notably G1 overlay vitest not run by any workflow; G2 root-route bug under Good A; G3
+    official-installer-e2e stale since `ba00833`; G4 installed p4 byte-identity pending; G5
+    docs-check/parity scripts not in CI), owner-only items (SIWC provider-id, SignPath/Azure,
+    live OAuth/WhatsApp accounts, size waiver, D11, GPUI, installed p4, final tag), and the
+    ordered final-gate checklist. Stale top status headers corrected to p4 published in this
+    commit. No feature files touched; no decisions taken.
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy
@@ -527,13 +540,16 @@ claimed.** Read-only audit and implementation-ready design: [`docs/FRONTEND-RUNT
 ## Pinned identity
 
 - Candidate root: this repository (`Vonix-Network/Hermex`, branch `main` after PR merges)
-- Latest release tag: `v1.1.2-p3-rs` (`a737639`, published 2026-12-31 and verified end-to-end:
-  assets, CI build-release `52913701629` + desktop `52913701560`, main CI `52915707818`, harness
-  JSON, installed-binary byte-identity — see the "v1.1.2-p3-rs — published and verified" section
-  above). Previous release `v1.1.2-p2-rs` (`2434d0d`) remains verified end-to-end. Installed
-  binary on this host is `v1.1.2-p3-rs` (byte-identical to the published `hermex-windows-x64.zip`
-  contents); historical release evidence (through `v1.1.1-p7-rs`, published `2026-12-28T05:58:39Z`)
-  remains in `CHANGELOG.md` and `docs/APP-FUNCTIONAL-SWEEP.md`.
+- Latest release tag: `v1.1.2-p4-rs` (object `78fc8055` → commit `7891718`, published
+  2027-01-01T09:42:09Z, latest; 7 assets verified: sidecars + `SHA256SUMS` OK, unified
+  `hermex.exe` in zip sha256 `65b10c20…2ec`, Linux tar sha256 `b9553abd…bc7`; CI build-release
+  `53118776709` + desktop `53118776685` on the tag; main CI `53118733746`/`53118733720` on
+  `7891718` and `53123103491`/`53123103529` on `1bb28cf` all success). Previous releases
+  `v1.1.2-p3-rs` (`a737639`) and `v1.1.2-p2-rs` (`2434d0d`) remain verified end-to-end.
+  Installed binary on this host is still `v1.1.2-p3-rs` (byte-identical to the published
+  p3 `hermex-windows-x64.zip` contents); p4 install/byte-identity is owner-side (see
+  `docs/FULL-REVIEW-AUDIT.md` G4). Historical release evidence (through `v1.1.1-p7-rs`,
+  published `2026-12-28T05:58:39Z`) remains in `CHANGELOG.md` and `docs/APP-FUNCTIONAL-SWEEP.md`.
 - Upstream tag: `v1.1.1`
 - Upstream commit: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (`parity/UPSTREAM-PIN.json`)
 - Upstream tree: `7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3`

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Docs: privacy policy + SignPath code signing policy** (`PRIVACY.md`,
+  `README.md`): adds an accurate privacy policy (local profile storage,
+  user-configured provider data flows, local credential storage, loopback
+  dashboard, no advertising/analytics telemetry) and a Code signing policy
+  section for the SignPath Foundation free open-source signing application —
+  exact attribution, publisher identity, GitHub Actions-only signing of
+  binaries built from this repo, manual approver step, and named
+  Authors/Reviewers/Approvers. No code change.
+
 - **Integration: SIWC OAuth + UI-first providers + animated update + structured logging merged
   into `main` (v1.1.2-p4-rs candidate)**: `main` @ `eb96c0c` (structured logging) merged
   `integrate/p4` (`38ab9f9`) as **`7b48e75`**. `integrate/p4` carried the three worker lanes in

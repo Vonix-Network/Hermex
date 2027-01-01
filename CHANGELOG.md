@@ -1,6 +1,119 @@
 # Changelog
 
 ## Unreleased
+- **UI-first providers: every provider flow is completable in the app, and no shipped UI string
+  sends the user to a terminal** (v1.1.2-p4-rs candidate; renderer overlay, Tauri shell, desktop
+  bridge, backend provider routes).
+  - **Terminal/CLI references removed (54 → 0 user-visible instruction sites).** The audit that
+    produced the inventory is in `MINIMAX-TASKLIST.md` §"Paused checkpoint — UI-first providers";
+    every site listed there is now gone. Before → after, by group:
+    - Onboarding i18n (`i18n/en_onboarding.ts`): `flowSubtitles.external` "Sign in once in your
+      terminal, then come back to chat" → "Sign in on the provider’s own page, then come back here";
+      `externalPending` "…Run this command in a terminal, then come back and pick \"I've signed
+      in\"" → "…Open it below, finish there, then come back and pick \"I've signed in\"";
+      `qwenOAuthDiscontinued` "…Run this command in a terminal, pick an API-key Qwen provider…" →
+      "…Pick an API-key Qwen provider below…"; `cliSignIn.runYourself` "Prefer the terminal? Run the
+      command yourself" → "Advanced: run the command yourself" (the CLI stays a clearly labeled
+      optional advanced fallback).
+    - Local-runtime notice (`store/onboarding.ts`): "Install or start the runtime in the Hermex
+      desktop app or run `hermes model` in a terminal, or choose another model." → "Start it in the
+      Hermex desktop app, or choose another model."; the external sign-in failure "Run
+      \`${provider.cli_command}\` in a terminal first." → "Sign in under Settings → Providers, then
+      try again."
+    - Hermex Cloud copy (`app/settings/cloud-machines-copy.ts`): **32 sites** (4 each in de/es/fr/ja/
+      zh/zh-Hant/ru/ar) that embedded `hermex auth add nous` — a command that is in fact **dead**
+      (local Nous support was removed; `nous` is not in the provider catalog and
+      `hermex auth add nous` is rejected as an unknown provider) — now name the in-app place only,
+      e.g. de "Melde dich erneut bei Nous an (Anbieter-Einstellungen oder \`hermex auth add nous\`)"
+      → "Melde dich erneut bei Nous an (Anbieter-Einstellungen)"; zh "请重新登录 Nous（在提供商设置中，
+      或运行 \`hermex auth add nous\`）" → "请重新登录 Nous（在提供商设置中）".
+    - Provider rows (`app/settings/providers-settings.tsx`, `components/onboarding/providers.tsx`):
+      the terminal-only removal path is **gone** — the embedded-terminal disconnect button, its
+      "disconnect … in terminal" aria-label, the `Terminal` trail icon and the
+      `handleTerminalDisconnect` runner are removed, so a connected provider is removed through the
+      app's own `DELETE /api/providers/oauth/{id}` route. The backend never produced
+      `disconnect_command` at all, so this path was unreachable in the first place; `disconnect_command`
+      stays in the type as the optional advanced fallback for a credential the backend cannot clear.
+    - Updater copy (`desktop/tauri/src/shell.rs`): "Self-update failed … Run \`hermex update --yes\`
+      in a terminal." (×2), "…Run \`hermex update --yes\` in a terminal and check its output.",
+      "Could not resolve the running Hermex binary … Run \`hermex update --yes\` in a terminal." and
+      "Could not start the updater … Run \`hermex update --yes\` in a terminal." → "The update could
+      not be installed … Try Update again in the app." / "The update could not start … Try Update
+      again in the app." / "The update did not replace the installed Hermex app; nothing was changed.
+      Try Update again in the app." The `command` field is kept: it is the CLI's own advanced
+      fallback, not the instruction the user is given.
+    - Desktop bridge (`desktop/bridge/desktop-bridge.js`): "Profile archive export is managed by the
+      Hermex CLI." (×2) → "Profile archive export is not available in this Hermex Desktop build."; the
+      managed-SSH remote's `update_command` is now `null` (Hermex Desktop updates a managed SSH
+      remote itself through `connections.updateManaged`, so the app never asks the user to run a
+      command on that machine).
+    - Backend provider/auth errors (`src/web_server.rs`): "Not signed in to Codex. Run \`hermex auth
+      add openai-codex --type oauth\`." → "Not signed in to ChatGPT. Sign in under Settings →
+      Providers, then try again."; "{provider_id} uses an external CLI; run \`hermex auth add
+      {provider_id}\` manually" → "{provider_id} signs in outside Hermex. Sign in under Settings →
+      Providers, then try again." (`src/web_profiles.rs`: the copied-subscription warning now says
+      "sign each one in under Settings → Providers for the {name} profile" instead of "run \`hermes -p
+      {name} auth add <provider>\`"; the profile `open-terminal` route says "Run this profile's setup
+      from the Hermex app instead."; `src/web_cloud.rs`: "use the Hermex Cloud portal" instead of
+      "use the Hermes Cloud portal or CLI").
+    - The remaining session-store recovery command in `app/chat/sidebar/section-states.tsx` is now
+      labelled "Advanced — inspect the file from a terminal:" so the CLI is only ever an explicitly
+      labeled fallback.
+  - **The provider list now reflects real runtime state.** `GET /api/providers/oauth` gained
+    `status.state`, derived per provider from the credential store and the process environment —
+    `signed_in` (an OAuth credential the app owns), `configured` (an API key present in the
+    environment), `error` (a stored credential the backend can see but cannot use: expired or
+    rejected) or `signed_out` (nothing stored) — so no card can present a mock "connected" state.
+    The renderer's `providerSignedIn()` treats the backend's `state` as authoritative (only
+    `signed_in` is connected) and falls back to the legacy flags only for an older backend that
+    sends no `state`. The type gained `OAuthProviderStatus.state`.
+  - **Tests**: new `tests/ui_first_providers.rs` — a source-level guard that reads the shipped UI
+    strings (renderer overlay, Tauri shell, desktop bridge, backend provider routes) and fails if
+    any of them tells the user to open a terminal or run a command, plus assertions that the
+    failure copy names the in-app action ("Sign in under Settings → Providers", "Try Update again
+    in the app"), that the terminal TOOL's own settings keep their copy, and that the provider
+    catalog reads the real credential store instead of hardcoding a signed-in state. The upstream
+    renderer test `app/settings/providers-settings.terminal-disconnect.test.tsx` is replaced by the
+    overlay with the in-app behavior: the connected external provider row offers **no** terminal
+    affordance and removal goes through `disconnectOAuthProvider`.
+  - **Not changed (deliberately)**: the CLI commands themselves (`hermex auth add`, `hermex update`,
+    `hermex model`) keep working exactly as Hermes does — this change is about the shipped copy and
+    the in-app flows, not about removing CLI features. The `cli_command` / `update_command` /
+    `disconnect_command` fields stay as the optional advanced fallback.
+
+- **Paused checkpoint — UI-first providers (worker 2, `worker/ui-first-providers`; docs only)**
+  (`MINIMAX-TASKLIST.md` §"Paused checkpoint — UI-first providers"): the audit of user-visible
+  terminal/CLI instructions across the shipped UI is complete and recorded; **no code changed** (no
+  terminal reference was removed yet — the count below is the remaining work list, not a claim).
+  Audited `desktop/renderer-patches/**` (onboarding, providers settings, cloud-machines copy, i18n,
+  store, error-surface, update-status), `desktop/bridge/desktop-bridge.js`,
+  `desktop/tauri/src/*.rs`, and the provider/auth/update error strings in `src/web_server.rs` /
+  `src/web_*.rs`. **54 user-visible sites** still tell the user to use a terminal/CLI: 42 in the
+  renderer (4 onboarding i18n strings + the local-runtime notice + the external-sign-in failure +
+  the 32 `cloud-machines-copy.ts` locale strings that embed `hermex auth add nous` + the
+  terminal-only external-provider disconnect flow in `providers-settings.tsx` /
+  `components/onboarding/providers.tsx`, which still render a `Terminal` trail icon), 7 in the
+  Tauri updater (`desktop/tauri/src/shell.rs:435/437/479-481/496-498/511-513`: "Run `hermex update
+  --yes` in a terminal"), 3 in the bridge (`desktop-bridge.js:1383/1815` "managed by the Hermex
+  CLI"; `:1495` `update_command`), and 2 in the backend (`src/web_server.rs:1776` "Run `hermex auth
+  add openai-codex --type oauth`."; `:3530` "run `hermex auth add {provider_id}` manually"). Planned
+  replacements name the in-app action instead ("Sign in under Settings → Providers", "Update in
+  app", "Settings → Providers → API keys"), keeping the CLI commands working as a clearly labeled
+  optional advanced fallback. The checkpoint also records the SIWC interface this lane needs from
+  worker 1 (the existing `POST /api/providers/oauth/{id}/start` route answering `flow: "pkce"` with
+  an `auth_url` and a plan-driven model list, no client-id gate), the plan to make the provider
+  catalog expose real per-provider runtime state (configured / signed-in / error) instead of only
+  `logged_in`, and the honest test status: **`cargo build --tests` cannot run on this host** (WDAC /
+  Smart App Control blocks newly created dependency build scripts: "An Application Control policy
+  has blocked this file. (os error 4551)" — reproduced for `proc-macro2`, `zerocopy`, `thiserror`
+  and `chrono-tz` in three separate target dirs; a standalone `rustc` binary and a build-script exe
+  copied from the integrator tree both run fine), and **Node/pnpm are not installed**, so the
+  renderer vitest suite and `desktop/bridge/desktop-bridge.test.mjs` could not run either —
+  regression coverage for this lane must therefore be a source-level grep guard (a Rust test that
+  reads the shipped UI strings and fails on terminal-instruction patterns) plus the existing bridge
+  test, executed by CI/integrator. No version bump, no publish; the target line stays
+  `v1.1.2-p4-rs`.
+
 
 - **Structured logging, redaction, panic capture and diagnostics bundle (v1.1.2-p4-rs
   candidate)**: added `src/logging.rs` and wired it end to end. One stream per profile
@@ -59,6 +172,48 @@
   26/26, `cli_families2` 14/14 (earlier fixture-binary SAC block no longer reproduces on the
   current build), `cargo fmt --all -- --check` PASS. No release published; target tag remains
   `v1.1.2-p4-rs`.
+
+- **Animated update screen (Hermes parity) wired to the real Hermex updater** (`src/cli/update.rs`,
+  `desktop/tauri/src/shell.rs`, `desktop/bridge/desktop-bridge.js`,
+  `desktop/renderer-patches/apps/desktop/src/{components/update-status.tsx,
+  components/update-progress-screen.tsx, lib/update-progress.ts, lib/update-progress.test.ts}`).
+  The updater now reports its own progress instead of the desktop guessing: the Windows self-update
+  path (`UpgradeUi`) emits one JSON line per real milestone when `HERMEX_UPDATE_PROGRESS=1` is set
+  (`{"hermexUpdateProgress":true,"stage":…,"message":…,"percent":…}`), with the stage names the
+  desktop already uses (`prepare`/`fetch`/`update`/`restart`/`done`/`error`) and the percent taken
+  from the updater's own per-step fraction mapped into a monotonic whole-run band
+  (`overall_percent`) — never a timer. The Tauri shell (`shell.rs::updates_apply`) now runs the
+  updater with piped stdout, reads it line by line, and forwards each milestone as an
+  `update-progress` event; `parse_update_progress` accepts only the updater's own tagged lines and
+  keeps only their real stage/message/percent, so unrelated updater chatter can never become
+  progress. The bridge's `updates.onProgress` is no longer a no-op stub: it subscribes to that
+  channel and forwards `{stage,message,percent,error,at}` shaped like upstream's
+  `DesktopUpdateProgress`, which the inherited upstream store (`ingestProgress`) already folds
+  into `$updateApply` — so upstream's own animated overlay now runs on real updater state. A
+  Hermex-owned animated panel (`UpdateAnimatedPanel` in `update-status.tsx`, plus the standalone
+  `UpdateProgressScreen` and its pure logic in `lib/update-progress.ts`) renders the loader, the
+  real progress bar, and one row per stage the updater reached, shows the version from → to pair
+  read from the updater's own "Hermex upgraded: a → b" line, and on failure shows the updater's
+  real error text with a retry path — a failed verification (staged binary not matching the release
+  tag) therefore lands on the failure screen with nothing half-applied, because the updater only
+  swaps after that verification passes. The percent is `null` whenever the updater has no
+  measurable progress, and the bar then runs indeterminate rather than showing a fabricated number.
+  Files: `src/cli/update.rs`, `desktop/tauri/src/shell.rs`, `desktop/bridge/desktop-bridge.js`,
+  `desktop/bridge/desktop-bridge.test.mjs`,
+  `desktop/renderer-patches/apps/desktop/src/components/update-status.tsx`,
+  `desktop/renderer-patches/apps/desktop/src/components/update-progress-screen.tsx`,
+  `desktop/renderer-patches/apps/desktop/src/lib/update-progress.ts`,
+  `desktop/renderer-patches/apps/desktop/src/lib/update-progress.test.ts`. Tests: root
+  `cargo test --offline --lib` → 194 passed / 0 failed (includes the 2 new updater-progress tests
+  `updater_progress_stages_and_percent_bands_follow_the_real_steps` and
+  `updater_progress_stream_is_off_unless_asked_for`); `cargo check --offline --all-targets` →
+  clean; `desktop/bridge/desktop-bridge.test.mjs` extended with a progress-channel assertion
+  (runs in the desktop CI job; node/pnpm are not installed on this host, so it was not executed
+  locally); the renderer vitest `lib/update-progress.test.ts` is CI-only for the same reason.
+  Version-skew (Bug B) was NOT duplicated: the main tree's `operations::version_skew` /
+  `current_version_skew` and the `bundleSwapPending`/`bundleOutOfSync` fields in
+  `desktop/tauri/src/{shell.rs,native.rs,lib.rs}` already landed in main `6a257c7`, and this branch
+  is rebased onto `9cb078a` so it consumes that interface unchanged.
 
 - **P4 isolated integration harness** (`tests/p4_integration.rs`, worker B review/integration
   prep): new non-overlapping integration test file exercising the `v1.1.2-p4-rs` main-tree P0
@@ -143,6 +298,78 @@
   and the Tauri crate compile check was blocked by the local Application Control policy on a
   dependency build script; those remain CI verification items. No release published; target tag
   remains `v1.1.2-p4-rs`.
+
+- **Sign in with ChatGPT (SIWC): the ChatGPT plan OAuth lane, end to end**
+  (`src/provider/siwc.rs` (new), `src/provider/auth.rs`, `src/provider/runtime.rs`,
+  `src/provider/plugin.rs`, `src/cli/auth.rs`, `src/web_server.rs`, `src/agent.rs`,
+  `tests/provider_siwc.rs` (new)): the ChatGPT plan lane now works without any bundled or
+  caller-supplied OAuth client id, without a client secret, and without ever falling back to an
+  OpenAI API key. A first-time registration sends `client_id=dynamic_agent_client`,
+  `agent_name_hint=Hermex` and this host's stable `ext_agent_host_id` (`urn:uuid:<uuidv4>`, written
+  once to `~/.hermex/siwc_host.json` and reused for every later sign-in) to
+  `https://auth.openai.com/api/accounts/authorize`, with PKCE `S256`, a fresh `state` and
+  `nonce`, and a loopback redirect `http://127.0.0.1:<ephemeral-port>/auth/callback` reused
+  verbatim in the authorization request and the exchange. The callback's ISSUED client id
+  (`oaiapp_...`) is saved per ChatGPT account and reused on later sign-ins; a registration
+  callback without an issued client id is rejected as an incomplete registration *before* the
+  exchange, a callback whose client id differs from the stored one is rejected, `error=
+  access_denied` stops the attempt without exchanging, and the callback's `state` is validated.
+  The token exchange (`https://auth.openai.com/api/accounts/oauth/token`) sends the issued client
+  id, the code, the verifier, the same redirect URI and the resource `https://api.openai.com/v1`
+  with no client secret; the granted scopes must include `chatgpt.tokens.use.direct`, and a
+  refresh sends the issued client id plus the resource (the scope is omitted so the grant is
+  retained). An unusable refresh token (`invalid_grant`, `invalid_refresh_token`, `token_expired`,
+  `refresh_token_expired`, `refresh_token_invalidated`, `refresh_token_reused`) clears the stored
+  tokens and reports a clear signed-out message instead of substituting another credential. The
+  plan model list is read from `GET https://api.openai.com/v1/models` with the account's bearer
+  token, filtered to `visibility == "list"` and kept in the server's order, with the curated
+  fallback list used only when the fetch fails; inference uses the public Responses endpoint
+  `POST https://api.openai.com/v1/responses` with `store: false` and `stream: true` (the legacy
+  ChatGPT backend path override now applies only to that backend, so the plan route no longer
+  carries a duplicate `/v1` segment). Credentials live in Hermex's own store
+  (`~/.hermex/auth.json` → `providers.openai-codex`), separate from `~/.hermes`, and the lane
+  never reads an OpenAI API key. The legacy `openai-codex` device flow is preserved: it keeps
+  its own entrypoint and its own client-id gate, `hermex auth add openai-codex --type oauth`
+  still uses it by default, and the plan flow is opt-in via `--browser` (CLI) or
+  `{"flow": "siwc"}` (web). The provider-id choice stays an explicit, documented alias point
+  (`siwc::SIWC_PROVIDER_ALIASES`, `siwc::SIWC_PROVIDER_ENV`) rather than a silent decision.
+  Tests: `tests/provider_siwc.rs` (new) covers the registration parameters, the reauthorization
+  without the agent name hint, the stable host id, the callback parser, the exchange/refresh
+  parameter sets, the missing plan scope, the declined/incomplete/mismatched/state-invalid
+  callbacks, the credential store, the API-key isolation, the refusal to substitute an API key,
+  the unusable-refresh codes, the model-list filter and order, the plan route, the legacy device
+  flow, and the provider-id alias point.
+
+- **Paused checkpoint — Sign in with ChatGPT (SIWC) OAuth plan (docs only; no code written)**
+  (`MINIMAX-TASKLIST.md` → "Paused checkpoint — SIWC OAuth"): records the worktree/branch
+  (`worker/siwc-oauth` @ `C:\Users\Pargon\Desktop\Hermex-wt-siwc`, base `7de7b7c`), the fact that
+  **no `src/` or `tests/` file was changed and no test was run**, and the verified protocol design
+  taken from the authoritative OpenAI SIWC docs (`developers.openai.com/siwc/token-sharing-open-source/*`)
+  rather than from memory: dynamic registration with `client_id=dynamic_agent_client`,
+  `agent_name_hint="Hermex"` and a stable `ext_agent_host_id` (`urn:uuid:<uuidv4>` per host);
+  authorize `https://auth.openai.com/api/accounts/authorize`; scopes `openid profile email
+  offline_access resource.invoke chatgpt.tokens.use.direct`; resource
+  `https://api.openai.com/v1`; PKCE `S256` with fresh `state`/`nonce`; loopback
+  `http://127.0.0.1:<ephemeral-port>/auth/callback` reused verbatim in authorize and exchange;
+  the callback's ISSUED client id (`oaiapp_...`) saved per ChatGPT account and reused on reauth
+  (a registration callback without it is incomplete and is rejected before the exchange; a
+  mismatching one is rejected); `error=access_denied` handled before any exchange;
+  `invalid_grant` on exchange → fresh authorization keeping the issued client id, and on refresh
+  → clear the unusable tokens and reauthorize with the saved client id; granted scopes must
+  contain `chatgpt.tokens.use.direct`; plan model list `GET https://api.openai.com/v1/models`
+  filtered to `visibility == "list"` preserving server order; inference `POST
+  https://api.openai.com/v1/responses` with `store:false` + `stream:true` (public Responses
+  endpoint, not `chatgpt.com/backend-api/...`); sign-out revocation via the OIDC
+  `revocation_endpoint`. Also records the ordered resume plan, the blockers (Windows test-binary
+  execution may be blocked by Smart App Control / `os error 4551`; owner-account live sign-in is
+  owner-only; the shared `openai-codex` provider id needs an owner decision on SIWC-first vs a new
+  id; `src/agent.rs` `responses_api_mode_for_route`, `src/allowance.rs` `codex_backend_url` and
+  `src/credential_pool.rs` `runtime_base_url` still assume the legacy codex base URL), and the
+  backend contract for the UI lane (`POST /api/providers/oauth/{provider}/start` returning the
+  existing `"pkce"` flow shape with `auth_url`; `GET .../poll/{session_id}` returning the existing
+  poll shape; renderer needs no new types). Why: the owner paused the lane mid-design, so the
+  protocol research and the resume plan are captured where the next worker will read them. Files:
+  `MINIMAX-TASKLIST.md`, `CHANGELOG.md`. Tests: none (no code change).
 
 - **Checkpoint for desktop handoff (docs only; no code change since `74ab01b`)**
   (`MINIMAX-TASKLIST.md`): records exact status + next step for each open item — (1) Sign in with

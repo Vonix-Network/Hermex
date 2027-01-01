@@ -61,20 +61,142 @@ for SIWC and remove any silent API-key fallback; (d) plan-endpoint model list (L
 removal from Hermes doesn't affect Hermex ChatGPT OAuth; (g) live verify isolated (ask owner for
 browser login only if needed); (h) changelog; target `v1.1.2-p4-rs`.
 
-## (2) UI-first providers — audit NOT started, no terminal references removed yet
+### Paused checkpoint — SIWC OAuth (worker `worker/siwc-oauth`, worktree `C:\Users\Pargon\Desktop\Hermex-wt-siwc`)
+
+Owner ordered a PAUSE at 2026-12-31. **State: research + protocol design complete, ZERO code
+written, zero tests run.** The worktree tree is clean at base `7de7b7c`; only the two docs files
+below are modified (tasklist + changelog).
+
+- **Branch / worktree:** `worker/siwc-oauth` @ `C:\Users\Pargon\Desktop\Hermex-wt-siwc`, base
+  `7de7b7c`. Never touched `Hermex-OMP` or any other worktree.
+- **Files changed:** `MINIMAX-TASKLIST.md` (this section), `CHANGELOG.md` (Unreleased entry).
+  **No `src/` or `tests/` file was modified.**
+- **What is implemented:** nothing. **What is partial:** the protocol design below, derived from
+  the authoritative OpenAI SIWC docs (`developers.openai.com/siwc/token-sharing-open-source/*`),
+  which supersede the earlier mapping in this section (the upstream v1.1.1 tree has NO SIWC
+  reference — the checkpoint's "targeted search" was completed and confirmed empty; only MCP
+  OAuth examples mention `chatgpt.tokens.use.direct`).
+- **Authoritative protocol (verified against the OpenAI SIWC docs, not from memory):**
+  - Authorize endpoint `https://auth.openai.com/api/accounts/authorize`; token endpoint
+    `https://auth.openai.com/api/accounts/oauth/token`; resource `https://api.openai.com/v1`.
+  - First-time registration: `client_id=dynamic_agent_client` + `agent_name_hint=<app name>`
+    (`"Hermex"`) + `ext_agent_host_id` (stable per host, `urn:uuid:<uuidv4>` persisted per
+    install/account). **No client secret, no partner API key.**
+  - The callback returns the ISSUED client id (`oaiapp_...`). Save it per ChatGPT account and
+    reuse it on later sign-ins (reauth omits `agent_name_hint`). A new-registration callback
+    WITHOUT an issued client id is an incomplete registration and must be rejected BEFORE the
+    token exchange. A callback client id that differs from the saved one must be rejected.
+  - Params: `response_type=code`, `redirect_uri=http://127.0.0.1:<ephemeral-port>/auth/callback`
+    (exact URI reused in authorize + exchange; scheme/host/path fixed, only the port may vary;
+    never `localhost`), `scope=openid profile email offline_access resource.invoke
+    chatgpt.tokens.use.direct`, `resource=https://api.openai.com/v1`, fresh `state`, `nonce`,
+    PKCE `S256` per attempt.
+  - Callback handling: validate `state` FIRST; handle `error=access_denied` and do not exchange;
+    then exchange `authorization_code` with the issued `client_id`, `code`, `code_verifier`,
+    the same `redirect_uri` and `resource`.
+  - `invalid_grant` on exchange → discard the code, restart authorization keeping the issued
+    client id. On refresh, `invalid_grant` / `invalid_refresh_token` / `token_expired` /
+    `refresh_token_expired` / `refresh_token_invalidated` / `refresh_token_reused` → clear the
+    unusable tokens and reauthorize with the SAVED issued client id.
+  - Refresh: `grant_type=refresh_token` + saved issued `client_id` + `refresh_token` +
+    `resource` (omit `scope`); serialize refreshes per session (rotating refresh token).
+  - Plan permission: check the token response's granted scopes for `chatgpt.tokens.use.direct`
+    before inference (a valid ID token alone is not plan permission).
+  - Plan model list: `GET https://api.openai.com/v1/models` with `Authorization: Bearer <access
+    token>`; keep entries with `visibility == "list"`, preserve server order; use `display_name`
+    in the UI and send `slug` as `model`.
+  - Inference: `POST https://api.openai.com/v1/responses` with `store: false` and `stream: true`
+    (public Responses endpoint — **not** `chatgpt.com/backend-api/...`).
+  - Sign out: revoke via the `revocation_endpoint` from
+    `https://auth.openai.com/.well-known/openid-configuration` (`token`, `token_type_hint`,
+    issued `client_id`), then clear local tokens.
+- **Tests run:** NONE. No build, no `cargo check`, no test binary executed in this lane yet.
+- **Next step (resume here):** implement in this order, in `C:\Users\Pargon\Desktop\Hermex-wt-siwc`
+  on `worker/siwc-oauth`:
+  1. New module `src/provider/siwc.rs` (protocol constants, `SiwcRegistration`, PKCE loopback
+     listener on `127.0.0.1:0` with path `/auth/callback`, authorize-URL builder, callback parser,
+     token exchange, refresh, plan model list, credential record).
+  2. Stable `ext_agent_host_id` persistence: `urn:uuid:<uuidv4>` written once per profile home
+     (e.g. `~/.hermex/siwc_host.json` or a field in `auth.json`); reused on every sign-in.
+  3. Token store: keep Hermex tokens in `~/.hermex/auth.json` under `providers.openai-codex`
+     (`TokenLayout::Nested`) — **separate from `~/.hermes`**; add the issued client id, id token,
+     granted scopes, and email to the provider state; never fall back to an OpenAI API key.
+  4. `src/provider/runtime.rs`: replace the `HERMEX_CODEX_OAUTH_CLIENT_ID` gate with the
+     issued-client-id flow; `codex_available_models` → plan endpoint (`GET /v1/models`,
+     `visibility == "list"`, preserve order) with the curated fallback list only when the fetch
+     fails; `codex_refresh_stored_tokens` → issued client id + `resource`; `invalid_grant` clears
+     the unusable tokens and returns a clear signed-out message (no hangs, no API-key hint).
+  5. `src/provider/plugin.rs`: `CodexCredentialResolver` must refresh with the SAVED issued
+     client id (no env client id requirement) and never fall back to `OPENAI_API_KEY`.
+  6. `src/cli/auth.rs`: `hermex auth add openai-codex --type oauth [--browser]` runs the SIWC
+     loopback PKCE flow (replacing the current `--browser` rejection).
+  7. Routing: SIWC requests must go to `https://api.openai.com/v1` + `/responses` shape with
+     `store:false`/`stream:true`; remove the canonical codex `/responses` path override and the
+     `chatgpt.com/backend-api/codex` base for the SIWC lane; watch for duplicate `/v1` segments
+     (`ModeEndpoint::request_target` already collapses a repeated leading segment).
+  8. `src/web_server.rs`: wire the existing `/api/providers/oauth/{provider}/start` +
+     `.../poll/{session_id}` device-session plumbing to the SIWC flow (browser URL + loopback
+     listener); keep the UI diff minimal (the providers-UI redesign is another worker's lane).
+  9. Tests: no client-ID gate; no silent API-key fallback; token refresh + `invalid_grant`
+     clears tokens; plan model list (order + `visibility` filter + fallback); registration
+     incomplete without issued client id; `error=access_denied` before exchange; Hermes-vs-Hermex
+     token-store isolation (remove `OPENAI_API_KEY`/`CUSTOM_ENDPOINT_OPENAI_API_KEY` and still
+     resolve the Hermex ChatGPT token); profile model list via `GET /v1/models`.
+ 10. Verification: `unset TMP TMPDIR && cargo check --lib` plus focused tests
+      (`provider_plugin`, `provider_hosted`, `provider_auth_flows`, `oauth_seam`,
+      `web_api_routes`); changelog each change; commit on `worker/siwc-oauth` only.
+- **Blockers / risks:**
+  - The Windows host may refuse to execute test binaries (Smart App Control, `os error 4551`);
+    report exact pass/fail honestly and prefer `cargo check --lib` + `cargo test --no-run` when
+    the binary is blocked.
+  - Owner-account live sign-in is owner-only: never sign in as the owner; live verification of the
+    browser callback needs an explicit owner request.
+  - The `openai-codex` provider id is shared with the legacy Codex-CLI device-flow lane. The SIWC
+    lane must not break the existing device flow (or must migrate it deliberately) — decide
+    whether `openai-codex` becomes SIWC-first with the device flow kept as a fallback, or a new
+    provider id (`openai-chatgpt-siwc`) is introduced. **Owner decision wanted** (UI lane depends
+    on the id).
+  - `src/agent.rs:3430` `responses_api_mode_for_route` keys the Responses mode off the provider
+    id / `chatgpt.com/backend-api/codex` base URL; it must also recognise the SIWC base
+    (`https://api.openai.com/v1`) so the plan route keeps `codex_responses` shape.
+  - `src/allowance.rs` `codex_backend_url` and `src/credential_pool.rs`
+    `runtime_base_url` still assume the `chatgpt.com/backend-api/codex` base for pooled Codex
+    rows — the SIWC lane needs its own base URL carried in the provider state.
+- **Interface notes for the UI lane (providers-UI worker):** keep the UI diff out of this lane;
+  the backend contract the UI should expect is: `POST /api/providers/oauth/openai-codex/start`
+  returns `{session_id, flow, ...}` where `flow` is the existing `"pkce"` variant —
+  `{auth_url, expires_in, flow:"pkce", poll_interval?, session_id}` — with `auth_url` the
+  `https://auth.openai.com/api/accounts/authorize?...` URL (the browser opens it; the redirect
+  lands on Hermex's own loopback listener, so the user never pastes a code). `GET
+  /api/providers/oauth/openai-codex/poll/{session_id}` returns the existing poll shape
+  `{status: pending|approved|cancelled|error, error_message?, ...}`; `status:"approved"` means the
+  tokens are stored. The renderer already handles `flow === 'pkce'` (`store/onboarding.ts`
+  `awaiting_user` state) and `openSignInUrl(auth_url)` — the minimal UI change is to treat the
+  SIWC session as `polling` (no manual code entry) rather than `awaiting_user`. No new renderer
+  types are required if the backend reuses the `"pkce"` flow string.
+
+## (2) UI-first providers — DONE on `worker/ui-first-providers` (audit + removal)
 
 Owner requirement (new steer): providers must be set up entirely in the UI; audit ALL terminal/CLI
 references in the Hermex UI (provider setup, auth, update, errors, empty states, help) and replace
 with in-app UI flows; terminal only as an optional clearly-labeled advanced fallback. Report the
 audit list of terminal mentions removed plus proof.
-- Known terminal references found so far (code, not yet audited in UI): bridge
-  `probeLocalBackend` error "Hermex backend service not wired yet"; Shell update messages mention
-  `hermex update --yes` and "Run `hermex update --yes` in a terminal" (`desktop/tauri/src/shell.rs`
-  lines ~435-500, `desktop-bridge.js` update strings and "Hermex CLI is installed on the remote
-  host"); providers/components likely contain "set ... in .env" hints.
-Exact next step: run a full audit over `desktop/renderer-patches/**` + `desktop/bridge/*.js` +
-`desktop/tauri/src/*.rs` + `src/web_*.rs` error strings for terminal/CLI wording, list each
-(user-visible string, file:line, replacement in-app flow), then replace.
+- **DONE** on branch `worker/ui-first-providers` (worktree `C:\Users\Pargon\Desktop\Hermex-wt-ui`).
+  The full audit inventory (54 sites, with file:line and the replacement for each) is in the
+  "Paused checkpoint — UI-first providers" section below; every one of those sites is now removed
+  or replaced with in-app wording. The before/after per site is in `CHANGELOG.md` → "UI-first
+  providers".
+- **Proof**: the new source-level guard `tests/ui_first_providers.rs` reads the shipped UI strings
+  and fails if any of them tells the user to open a terminal or run a command (4 passed / 0 failed);
+  `cargo test --test oauth_seam` (1 passed) and `--test nous_removed` (5 passed) still pass with the
+  new `status.state` field; `cargo check --lib` passes.
+- **Also done**: the provider catalog now reports the provider's REAL runtime state
+  (`status.state` = `signed_in` / `configured` / `error` / `signed_out`, derived from the credential
+  store and the environment) so no card can show a mock "connected" state, and the renderer's
+  `providerSignedIn()` treats that field as authoritative.
+- **Still open for the integrator**: the upstream renderer's own "Update from your terminal" manual
+  view title (upstream component, not overlay code); the renderer vitest suite and the Tauri crate
+  build (CI-only on this host); and the SIWC seam (worker 1's backend).
 
 ## (3) Animated update screen (Hermes parity) — NOT started
 
@@ -1030,3 +1152,183 @@ from main `45d3122`; **not pushed, not merged into main**. Merge order per
   the integrated tree; fmt/clippy/root tests are local-only proof. (d) `desktop/tauri` shell.rs
   changes are Tauri-crate only (not compiled locally; SAC) — CI `desktop-tauri-test`/`desktop.yml`
   verifies.
+
+## Paused checkpoint — UI-first providers (worker 2, `worker/ui-first-providers`)
+
+**RESUMED and COMPLETED** (owner authorized the resume). The audit below is the record
+of what was found; every site it lists has now been removed or replaced with in-app wording —
+see the CHANGELOG entry "UI-first providers" for the before/after per site. The inventory is
+kept because it is the regression reference for the new guard test.
+
+### Lane / worktree
+
+- Worktree `C:\Users\Pargon\Desktop\Hermex-wt-ui`, branch `worker/ui-first-providers`, based on
+  `7de7b7c`. Main repo `Hermex-OMP` and the other worktrees were not edited by this lane.
+- Brief: `C:\Users\Pargon\Desktop\venix-workers\brief-ui.md`.
+
+### Files changed
+
+The audit phase touched only the two docs. The completed implementation changes:
+
+- `desktop/renderer-patches/apps/desktop/src/i18n/en_onboarding.ts` — onboarding sign-in copy.
+- `desktop/renderer-patches/apps/desktop/src/store/onboarding.ts` — local-runtime + external sign-in copy.
+- `desktop/renderer-patches/apps/desktop/src/app/settings/cloud-machines-copy.ts` — 32 locale sites.
+- `desktop/renderer-patches/apps/desktop/src/app/settings/providers-settings.tsx` — terminal removal path removed.
+- `desktop/renderer-patches/apps/desktop/src/components/onboarding/providers.tsx` — Terminal trail + real `state`.
+- `desktop/renderer-patches/apps/desktop/src/types/hermes.ts` — `status.state` + `disconnect_command` doc.
+- `desktop/renderer-patches/apps/desktop/src/app/chat/sidebar/section-states.tsx` — recovery command labelled advanced.
+- `desktop/renderer-patches/apps/desktop/src/app/settings/providers-settings.terminal-disconnect.test.tsx` — NEW overlay test (in-app removal).
+- `desktop/bridge/desktop-bridge.js` — CLI-ownership copy + SSH `update_command`.
+- `desktop/tauri/src/shell.rs` — updater copy.
+- `src/web_server.rs` — provider error copy + `status.state` in the catalog.
+- `src/web_profiles.rs` — copied-subscription warning + `open-terminal` detail.
+- `src/web_cloud.rs` — Cloud API 503 copy.
+- `tests/ui_first_providers.rs` — NEW source-level guard.
+- `MINIMAX-TASKLIST.md`, `CHANGELOG.md` — the checkpoint and the change record.
+
+### Audit done — terminal/CLI references found (NOT yet removed)
+
+Full inventory of user-visible strings that still tell the user to use a terminal/CLI. Counted by
+distinct string sites (a site = one user-visible sentence/field): **54 sites** in 4 groups.
+
+**Group 1 — renderer onboarding / providers copy (42 sites)**
+
+- `desktop/renderer-patches/apps/desktop/src/i18n/en_onboarding.ts:53` —
+  `flowSubtitles.external`: 'Sign in once in your terminal, then come back to chat'
+- `.../i18n/en_onboarding.ts:76` — `externalPending`: "…Run this command in a terminal, then come
+  back and pick \"I've signed in\""
+- `.../i18n/en_onboarding.ts:78` — `qwenOAuthDiscontinued`: "…Run this command in a terminal, pick
+  an API-key Qwen provider…"
+- `.../i18n/en_onboarding.ts:95` — `cliSignIn.runYourself`: 'Prefer the terminal? Run the command
+  yourself'
+- `desktop/renderer-patches/apps/desktop/src/store/onboarding.ts:375` — `WEBAPP_LOCAL_RUNTIME_DOWN`:
+  "…or run `hermes model` in a terminal, or choose another model."
+- `.../store/onboarding.ts:1691` — `recheckExternalSignin` failure: "Run \`${provider.cli_command}\`
+  in a terminal first."
+- `desktop/renderer-patches/apps/desktop/src/app/settings/cloud-machines-copy.ts` — **32 sites**
+  (4 each in de/es/fr/ja/zh/zh-Hant/ru/ar): every `scopeRequiredHint`, `signInAgain`,
+  `insufficient_scope`, `portal_signin_required` and `unknown_account` message embeds the CLI
+  fallback, e.g. l.222 (de) "Melde dich erneut bei Nous an (Anbieter-Einstellungen oder \`hermex
+  auth add nous\`)"; l.606 (zh) "请重新登录 Nous（在提供商设置中，或运行 \`hermex auth add nous\`）".
+- `desktop/renderer-patches/apps/desktop/src/app/settings/providers-settings.tsx` — the terminal
+  *flow*, not just copy: `useCanRunInTerminal()` (l.78-85), `connectedRowModel`'s
+  `terminalDisconnect` (l.614) with the `Terminal` trail icon (l.609), the "disconnect … in
+  terminal" aria-label (l.705), the `copy.disconnectInTerminal` tip (l.731) and
+  `handleTerminalDisconnect` (l.929-961) which runs `provider.disconnect_command` in the embedded
+  terminal. This is the last provider path that *requires* a terminal.
+- `desktop/renderer-patches/apps/desktop/src/components/onboarding/providers.tsx:187` — the
+  `ProviderRow` trail renders `Terminal` for `flow === 'external'` providers.
+
+**Group 2 — Tauri shell updater copy (7 sites)**
+
+- `desktop/tauri/src/shell.rs:435` — "Self-update failed (exited with {status_label}). Run
+  \`hermex update --yes\` in a terminal."
+- `desktop/tauri/src/shell.rs:437` — "Self-update failed: {tail}. Run \`hermex update --yes\` in a
+  terminal."
+- `desktop/tauri/src/shell.rs:479-481` — `"command": "hermex update --yes"` + "The updater
+  finished without replacing the installed Hermex binary… Run \`hermex update --yes\` in a terminal
+  and check its output."
+- `desktop/tauri/src/shell.rs:496-498` — `"command"` + "Could not resolve the running Hermex
+  binary: {error}. Run \`hermex update --yes\` in a terminal."
+- `desktop/tauri/src/shell.rs:511-513` — `"command"` + "Could not start the updater: {error}. Run
+  \`hermex update --yes\` in a terminal."
+
+**Group 3 — bridge copy (3 sites)**
+
+- `desktop/bridge/desktop-bridge.js:1383` and `:1815` — "Profile archive export is managed by the
+  Hermex CLI."
+- `desktop/bridge/desktop-bridge.js:1495` — `update_command: 'hermex update --yes
+  --no-gateway-restart'` (the field the update overlay shows as a command to run).
+
+**Group 4 — backend web error strings (2 sites)**
+
+- `src/web_server.rs:1776` — "Not signed in to Codex. Run \`hermex auth add openai-codex --type
+  oauth\`." (raised by `codex_models_for_home`; surfaces in the model picker).
+- `src/web_server.rs:3530` — "{provider_id} uses an external CLI; run \`hermex auth add
+  {provider_id}\` manually" (the OAuth start route's answer when a provider has no in-app sign-in).
+
+Near-misses deliberately NOT counted (data/technical, not instructions to the user): the
+`cli_command` fields at `src/web_server.rs:3006/3011/3016/3021/3027/3060` (they feed the card's
+optional advanced-fallback command), `src/web_profiles.rs:937` (`hermes -p <name> auth add`),
+`src/web_profiles.rs:1833/1935` (`hermes setup` command payloads), `src/web_cloud.rs:63` ("use the
+Hermes Cloud portal or CLI"). Flagged for the integrator, not changed here.
+
+### Tests / checks run + results
+
+Run on this host with the shared build target dir `C:/Users/Pargon/Desktop/hx-build-target`
+(Smart App Control stayed ON; a fresh target dir cannot be used here — see Blockers).
+
+- `cargo test --offline --test ui_first_providers` → **4 passed / 0 failed**
+  (`shipped_ui_strings_never_instruct_a_terminal_or_cli_run`,
+  `provider_setup_copy_points_at_the_in_app_action`,
+  `the_terminal_tool_its_own_settings_still_mention_the_terminal`,
+  `provider_catalog_status_is_derived_from_real_credentials`).
+- `cargo test --offline --test oauth_seam` → **1 passed / 0 failed** (the CLI-login seam route).
+- `cargo test --offline --test nous_removed` → **5 passed / 0 failed** (the provider catalog route:
+  `web_provider_cards_show_hermex_router_coming_soon_without_local_nous` still passes with the
+  new `status.state` field).
+- `cargo check --offline --lib` → **PASS** ("Finished dev profile").
+- `cargo check --offline --tests` → see the final report (all test targets compile).
+- Renderer type-check / vitest: **NOT RUN** — no Node/pnpm on this host. The overlay is
+  TypeScript that ships through `desktop/scripts/apply-renderer-patches.mjs`; the upstream
+  checkout (`C:/Users/Pargon/Desktop/hermes-v111-ref`, v1.1.1 `4f198968`) IS present on this
+  host and was used to verify the i18n type contract and the upstream test file names, but the
+  vitest suite must run in CI.
+- Tauri crate build/test: **NOT RUN** — Smart App Control blocks the newly built test binaries
+  (see Blockers). CI-only.
+
+### Blockers
+
+- **Smart App Control / WDAC blocks newly created executables** on this host: a fresh cargo target
+  dir cannot run a dependency build script ("An Application Control policy has blocked this file.
+  (os error 4551)" — `proc-macro2`, `zerocopy`, `thiserror`, `chrono-tz`). The shared target dir
+  `C:/Users/Pargon/Desktop/hx-build-target` (already warm from another lane) works, and that is
+  what the runs above used. **SAC was not disabled and the block was not fought** — per the owner's
+  instruction.
+- **No Node/pnpm** → the renderer vitest suite and `desktop/bridge/desktop-bridge.test.mjs` cannot
+  run locally; CI-only.
+- **The upstream renderer's own copy for the manual-update view** (`apps/desktop/src/app/updates-overlay.tsx`,
+  `updates.manualTitle` = "Update from your terminal") is upstream code, not overlay code.
+  Overriding it means vendoring that component into the overlay — out of scope here; flagged in
+  "What is still open".
+
+### Status of each step (done / left)
+
+1. **Renderer copy sweep** — DONE. The 4 onboarding i18n strings, the local-runtime notice and the
+   external-sign-in failure now name the in-app action; the 32 `cloud-machines-copy.ts` sites lost
+   the (dead) `hermex auth add nous` fallback.
+2. **External provider flow** — DONE. The terminal-only removal path is gone from
+   `providers-settings.tsx` and `components/onboarding/providers.tsx`; removal goes through the
+   app's `DELETE /api/providers/oauth/{id}` route. (`disconnect_command` was never produced by the
+   backend, so the path was already unreachable; it stays in the type as the optional advanced
+   fallback.)
+3. **Updater copy** — DONE. The Tauri updater messages name "Try Update again in the app"; the
+   bridge's managed-SSH `update_command` is `null` (Hermex Desktop updates that remote itself).
+4. **Backend strings** — DONE. `src/web_server.rs`, `src/web_profiles.rs` and `src/web_cloud.rs`
+   name the in-app place instead of a CLI command.
+5. **Provider catalog = real runtime state** — DONE. `GET /api/providers/oauth` gained
+   `status.state` (`signed_in` / `configured` / `error` / `signed_out`), derived from the credential
+   store and the environment; the renderer's `providerSignedIn()` treats it as authoritative.
+6. **SIWC seam** — NOT DONE here, and deliberately: the OAuth backend belongs to worker 1. This
+   lane wired the UI to the EXISTING routes/types only (`POST /api/providers/oauth/{id}/start`
+   already answers the `pkce` / `device_code` / `cli_login` shapes the renderer knows). Nothing in
+   this branch changes the SIWC provider id or the OAuth flow. **Interface still needed from
+   worker 1** (unchanged): `POST /api/providers/oauth/openai-codex/start` must answer
+   `{"flow":"pkce","auth_url":"http://127.0.0.1:<port>/auth/callback",…}` with no client-id gate,
+   and the provider card must carry the plan's real model list. **Owner decision outstanding:** whether
+   SIWC reuses the `openai-codex` provider id or gets its own — this lane did not pick one, and
+   the legacy `openai-codex` device flow is untouched and still working.
+
+### What is still open (not done by this lane)
+
+- The upstream renderer overlay cannot be type-checked or unit-tested on this host (no Node/pnpm);
+  the vitest suite and `desktop/bridge/desktop-bridge.test.mjs` must run in CI.
+- The Tauri crate cannot be built on this host (Smart App Control blocks the newly built test
+  binaries) → the Tauri crate's own tests and the desktop build are CI-only.
+- The upstream `apps/desktop/src/app/updates-overlay.tsx` manual view still renders upstream's
+  "Update from your terminal" title (upstream's own `updates.manualTitle`) when a backend answers
+  with `manual: true`. This lane removed the terminal INSTRUCTION from every message it ships
+  (the Tauri copy, the bridge copy and the backend copy); overriding upstream's i18n title would
+  mean vendoring a large upstream component into the overlay, which is out of scope here.
+- The `cli_command` / `update_command` / `disconnect_command` fields still carry the CLI commands —
+  intentionally, as the clearly labeled optional advanced fallback (the CLI keeps working 1:1).

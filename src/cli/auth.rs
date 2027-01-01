@@ -405,10 +405,9 @@ fn login_codex(home: &ProfileHome, args: &AddArgs) -> Result<String, AppError> {
         }
     }
     if args.browser {
-        return Err(AppError::Provider(
-            "The browser PKCE flow is not available in this build; rerun without --browser to use device code."
-                .into(),
-        ));
+        // The Sign in with ChatGPT lane: a PKCE loopback flow on
+        // http://127.0.0.1:<port>/auth/callback. No client secret, no API key.
+        return login_chatgpt_plan(home, args);
     }
     let start = provider_runtime::codex_request_device_code(home, args.client_id.as_deref())?;
     output.push_str("To continue, follow these steps:\n\n");
@@ -440,6 +439,52 @@ fn login_codex(home: &ProfileHome, args: &AddArgs) -> Result<String, AppError> {
     provider_runtime::select_codex_default_model(home, &access);
     Ok(format!(
         "\n✓ Logged in to openai-codex\n  Config updated: {path} (model.provider=openai-codex)\n"
+    ))
+}
+
+/// Sign in with ChatGPT: the ChatGPT plan OAuth lane.
+///
+/// A first-time registration sends `client_id=dynamic_agent_client`, the agent
+/// name hint and this host's stable `ext_agent_host_id`; the callback returns the
+/// issued client id, which is saved and reused for later sign-ins. The token
+/// exchange uses the issued client id and needs no client secret.
+fn login_chatgpt_plan(home: &ProfileHome, args: &AddArgs) -> Result<String, AppError> {
+    use crate::provider::siwc::{self, SiwcCallbackListener, SIWC_CALLBACK_TIMEOUT};
+    let provider = siwc::provider_id();
+    let host_id = siwc::load_or_create_host_id(&home.home)
+        .map_err(|error| AppError::Provider(error.message().to_owned()))?;
+    let registration = provider_runtime::siwc_registration(home)?.unwrap_or_default();
+    let listener = SiwcCallbackListener::bind()
+        .map_err(|error| AppError::Provider(error.message().to_owned()))?;
+    let redirect_uri = listener.redirect_uri().to_owned();
+    let authorization = siwc::start_authorization(&registration, &host_id, &redirect_uri);
+    let timeout = args
+        .timeout
+        .map(|seconds| (seconds * 60.0) as u64)
+        .map(|minutes| std::time::Duration::from_secs(minutes))
+        .unwrap_or(SIWC_CALLBACK_TIMEOUT);
+    println!("To continue, open this URL in your browser:\n");
+    println!("  {}\n", authorization.authorize_url);
+    if !args.no_browser {
+        open_browser(&authorization.authorize_url);
+    }
+    let _ = std::io::stdout().flush();
+    let callback = listener
+        .wait(timeout)
+        .map_err(|error| AppError::Provider(error.message().to_owned()))?;
+    crate::provider::siwc::complete_sign_in(
+        home,
+        &provider,
+        &registration,
+        &authorization,
+        &callback,
+    )
+    .map_err(|error| AppError::Provider(error.message().to_owned()))?;
+    let path = update_config_for_provider(home, &provider, Some(siwc::SIWC_RESOURCE))?;
+    let _ = path;
+    Ok(format!(
+        "\n✓ Signed in to ChatGPT ({provider})\n  Config updated: {path} (model.provider={provider}, model.base_url={})\n",
+        siwc::SIWC_RESOURCE
     ))
 }
 

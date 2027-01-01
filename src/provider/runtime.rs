@@ -101,6 +101,19 @@ pub fn default_base_url(provider: &str) -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
+/// The base URL the Sign in with ChatGPT plan lane calls.
+///
+/// The plan lane is an account-scoped OAuth client, so it uses the public
+/// Responses API (`https://api.openai.com/v1`) rather than the legacy ChatGPT
+/// Codex backend, and it never shares a base URL with an API-key provider.
+pub fn siwc_base_url() -> String {
+    std::env::var("HERMEX_SIWC_BASE_URL")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| super::siwc::SIWC_RESOURCE.to_owned())
+}
+
 /// Validate a route that the runtime (not the deterministic fixture registry)
 /// will serve. Hosted routes must be `https://`; plain `http://` stays loopback.
 fn validate_base_url(base_url: Option<&str>) -> Result<(), AppError> {
@@ -453,18 +466,26 @@ pub fn resolve_auth(
             .trim()
             .trim_end_matches('/')
             .starts_with("https://chatgpt.com/backend-api/codex");
-        let user_agent = if official {
-            format!("HermesAgent/{}", env!("CARGO_PKG_VERSION"))
+        if official {
+            let user_agent = format!("HermesAgent/{}", env!("CARGO_PKG_VERSION"));
+            let originator = "hermes-agent";
+            extra.push(("User-Agent".to_owned(), user_agent));
+            extra.push(("originator".to_owned(), originator.to_owned()));
+        } else if super::siwc::is_siwc_provider(&canonical) {
+            // The Sign in with ChatGPT plan lane: the public Responses API. It
+            // carries no ChatGPT-backend originator headers, and it never falls
+            // back to an OpenAI API key.
+            extra.push((
+                "User-Agent".to_owned(),
+                format!("HermesAgent/{}", env!("CARGO_PKG_VERSION")),
+            ));
         } else {
-            "codex_cli_rs/0.0.0 (Hermes Agent)".to_owned()
-        };
-        let originator = if official {
-            "hermes-agent"
-        } else {
-            "codex_cli_rs"
-        };
-        extra.push(("User-Agent".to_owned(), user_agent));
-        extra.push(("originator".to_owned(), originator.to_owned()));
+            extra.push((
+                "User-Agent".to_owned(),
+                "codex_cli_rs/0.0.0 (Hermes Agent)".to_owned(),
+            ));
+            extra.push(("originator".to_owned(), "codex_cli_rs".to_owned()));
+        }
         return Ok((api_key, extra));
     }
     if canonical == "minimax-oauth" {
@@ -603,6 +624,13 @@ fn resolve_base_url(home: &ProfileHome, route: &ProviderRoute) -> Option<String>
         return Some(url.to_owned());
     }
     let canonical = canonical_provider(&route.provider);
+    // The Sign in with ChatGPT plan lane is an account-scoped OAuth client: it
+    // calls the public Responses API, not the legacy ChatGPT Codex backend.
+    // The stored registration decides; without one the legacy route is kept.
+    if super::siwc::is_siwc_provider(&canonical) && siwc_registration(home).ok().flatten().is_some()
+    {
+        return Some(siwc_base_url());
+    }
     if let Some(config_value) = model_config(home) {
         let configured_provider =
             config_model_field(&config_value, "provider").map(|value| canonical_provider(&value));
@@ -623,6 +651,17 @@ fn resolve_base_url(home: &ProfileHome, route: &ProviderRoute) -> Option<String>
         }
     }
     default_base_url(&canonical)
+}
+
+/// Whether a base URL is the legacy ChatGPT Codex backend.
+///
+/// The Sign in with ChatGPT plan lane uses the public Responses API
+/// (`https://api.openai.com/v1`) instead, which serves `/v1/responses`.
+pub fn is_legacy_codex_backend(base_url: &str) -> bool {
+    base_url
+        .trim()
+        .trim_end_matches('/')
+        .contains("/backend-api/codex")
 }
 
 /// Build the real provider implementation for a route under the selected
@@ -775,9 +814,13 @@ pub fn build_provider(
     if !extra_headers.is_empty() {
         provider = provider.with_extra_headers(extra_headers);
     }
-    if canonical == CODEX_PROVIDER {
+    if canonical == CODEX_PROVIDER && is_legacy_codex_backend(&base_url) {
         // `https://chatgpt.com/backend-api/codex` serves `/responses`, not `/v1/responses`,
         // and the ChatGPT backend rejects non-streaming requests.
+        //
+        // The Sign in with ChatGPT plan lane calls the public Responses API
+        // (`https://api.openai.com/v1/responses`) and must keep the default
+        // `/v1/responses` path, or the request would carry a duplicate segment.
         provider = provider
             .with_path_override("/responses")
             .with_force_streaming(true);
@@ -843,7 +886,7 @@ pub fn build_gateway_provider(
     if let Some(key) = api_key {
         built = built.with_api_key(key);
     }
-    if canonical == CODEX_PROVIDER {
+    if canonical == CODEX_PROVIDER && is_legacy_codex_backend(base_url) {
         built = built
             .with_path_override("/responses")
             .with_force_streaming(true);
@@ -1245,6 +1288,261 @@ pub const DEFAULT_CODEX_MODELS: &[&str] = &[
     "gpt-5.6-terra",
     "gpt-5.6-luna",
 ];
+
+// ── Sign in with ChatGPT (SIWC) plan lane ─────────────────────────────────────────────────────────
+
+/// The ChatGPT plan model catalog, fetched with the account's access token.
+///
+/// Only models the account may list (`visibility == "list"`) are returned, in
+/// the server's order. `None` means the fetch failed and the caller should use
+/// the curated fallback list.
+pub fn siwc_plan_models(access_token: &str) -> Option<Vec<String>> {
+    let http = HttpOAuthTransport;
+    let models = super::siwc::plan_models(&http, access_token).ok()?;
+    let slugs: Vec<String> = models.into_iter().map(|model| model.slug).collect();
+    if slugs.is_empty() {
+        None
+    } else {
+        Some(slugs)
+    }
+}
+
+/// The plan model catalog with display names, for the model picker.
+pub fn siwc_plan_models_with_names(access_token: &str) -> Option<Vec<(String, Option<String>)>> {
+    let http = HttpOAuthTransport;
+    let models = super::siwc::plan_models(&http, access_token).ok()?;
+    if models.is_empty() {
+        return None;
+    }
+    Some(
+        models
+            .into_iter()
+            .map(|model| (model.slug, model.display_name))
+            .collect(),
+    )
+}
+
+/// The plan model slugs, falling back to the curated list only when the fetch fails.
+pub fn siwc_plan_models_or_fallback(access_token: &str) -> Vec<String> {
+    match siwc_plan_models(access_token) {
+        Some(models) => models,
+        None => DEFAULT_CODEX_MODELS
+            .iter()
+            .map(|model| (*model).to_owned())
+            .collect(),
+    }
+}
+
+/// Choose a plan model the signed-in account can actually call; keep an explicitly
+/// configured model when it is still visible.
+pub fn select_siwc_default_model(home: &ProfileHome, access_token: &str) {
+    let Some(models) = siwc_plan_models(access_token) else {
+        return;
+    };
+    let Some(first) = models.first() else {
+        return;
+    };
+    let Ok(config_value) = config::load(home, false) else {
+        return;
+    };
+    let current = config::get(&config_value, "model.default")
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let provider = config::get(&config_value, "model.provider")
+        .and_then(serde_yaml::Value::as_str)
+        .map(canonical_provider)
+        .unwrap_or_default();
+    if super::siwc::is_siwc_provider(&provider)
+        && (current.is_empty() || !models.iter().any(|model| model == &current))
+    {
+        let _ = config::set(home, "model.default", first);
+    }
+}
+
+/// The stored SIWC registration for the configured provider id.
+pub fn siwc_registration(
+    home: &ProfileHome,
+) -> Result<Option<super::siwc::SiwcRegistration>, AppError> {
+    let provider = super::siwc::provider_id();
+    super::siwc::read_registration(&home.home, &provider)
+        .map_err(|error| AppError::Config(error.message().to_owned()))
+}
+
+/// Persist a successful SIWC login: the tokens, the issued client id, the identity
+/// and the granted scopes, all inside Hermex's own `auth.json`.
+///
+/// The record never contains an OpenAI API key, and no API key is ever read for
+/// this lane: ChatGPT plan usage cannot be served by one.
+pub fn siwc_save_login(
+    home: &ProfileHome,
+    provider: &str,
+    tokens: &super::auth::OAuthTokens,
+    registration: &super::siwc::SiwcRegistration,
+) -> Result<(), AppError> {
+    use super::auth::{OAuthTokenStore, TokenLayout};
+    let store = OAuthTokenStore::new(home, provider, TokenLayout::Nested);
+    store
+        .save(tokens)
+        .map_err(|error| AppError::Config(error.to_string()))?;
+    let mut auth_store = crate::credential_pool::read_auth_store(home)?;
+    if !auth_store.contains_key("version") {
+        auth_store.insert("version".into(), serde_json::json!(1));
+    }
+    {
+        let providers = auth_store
+            .entry("providers".to_owned())
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or_else(|| {
+                AppError::Config("auth store providers field is not an object".into())
+            })?;
+        let state = providers
+            .entry(provider.to_owned())
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or_else(|| AppError::Config("auth store provider state is not an object".into()))?;
+        state.insert("auth_mode".into(), serde_json::json!("chatgpt"));
+        state.insert("provider".into(), serde_json::json!(provider));
+        if let Some(issued) = registration
+            .issued_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            state.insert("issued_client_id".into(), serde_json::json!(issued));
+        }
+        if let Some(email) = registration
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            state.insert("email".into(), serde_json::json!(email));
+        }
+        if let Some(subject) = registration
+            .subject
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            state.insert("subject".into(), serde_json::json!(subject));
+        }
+        if let Some(id_token) = registration
+            .id_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            state.insert("id_token".into(), serde_json::json!(id_token));
+        }
+        if !registration.granted_scopes.is_empty() {
+            state.insert(
+                "granted_scopes".into(),
+                serde_json::json!(registration.granted_scopes),
+            );
+        }
+        state.insert(
+            "base_url".into(),
+            serde_json::json!(super::siwc::SIWC_RESOURCE),
+        );
+        state.insert(
+            "plan_scope".into(),
+            serde_json::json!(super::siwc::SIWC_PLAN_SCOPE),
+        );
+    }
+    let unset_active = auth_store
+        .get("active_provider")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty();
+    if unset_active {
+        auth_store.insert(
+            "active_provider".into(),
+            serde_json::Value::String(provider.to_owned()),
+        );
+    }
+    crate::credential_pool::write_auth_store(home, &auth_store)?;
+    let _ = crate::credential_pool::load_pool(home, provider);
+    ensure_configured_provider(home, provider)?;
+    Ok(())
+}
+
+/// Clear the SIWC tokens of one provider id (sign-out / unusable refresh).
+pub fn siwc_clear_tokens(home: &ProfileHome, provider: &str) -> Result<(), AppError> {
+    let mut auth_store = crate::credential_pool::read_auth_store(home)?;
+    let Some(providers) = auth_store
+        .get_mut("providers")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return Ok(());
+    };
+    let Some(state) = providers
+        .get_mut(provider)
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return Ok(());
+    };
+    state.remove("tokens");
+    state.remove("access_token");
+    state.remove("refresh_token");
+    crate::credential_pool::write_auth_store(home, &auth_store)?;
+    Ok(())
+}
+
+/// Refresh the stored SIWC tokens with the account's issued client id.
+///
+/// An unusable refresh token (`invalid_grant` and friends) clears the stored
+/// tokens and reports that the account must sign in again; no API key is ever
+/// substituted.
+pub fn siwc_refresh_stored_tokens(home: &ProfileHome) -> Result<(), AppError> {
+    use super::auth::{OAuthTokenStore, TokenLayout};
+    let provider = super::siwc::provider_id();
+    let store = OAuthTokenStore::new(home, &provider, TokenLayout::Nested);
+    let tokens = store
+        .load()
+        .map_err(|error| AppError::Config(error.message().to_owned()))?
+        .ok_or_else(|| {
+            AppError::Provider(
+                "No ChatGPT sign-in stored. Sign in with ChatGPT to authenticate.".into(),
+            )
+        })?;
+    let registration = siwc_registration(home)?.unwrap_or_default();
+    let Some(issued_client_id) = registration
+        .issued_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+    else {
+        siwc_clear_tokens(home, &provider)?;
+        return Err(AppError::Provider(
+            super::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned(),
+        ));
+    };
+    let Some(refresh_token) = tokens.refresh_token() else {
+        siwc_clear_tokens(home, &provider)?;
+        return Err(AppError::Provider(
+            super::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned(),
+        ));
+    };
+    let http = HttpOAuthTransport;
+    let response =
+        super::siwc::refresh(&http, &issued_client_id, refresh_token).map_err(|error| {
+            if super::auth::is_unusable_refresh_code(error.code()) {
+                let _ = siwc_clear_tokens(home, &provider);
+                AppError::Provider(super::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned())
+            } else {
+                AppError::Provider(format!("ChatGPT token refresh failed: {}", error.message()))
+            }
+        })?;
+    store
+        .save(&response.tokens)
+        .map_err(|error| AppError::Config(error.to_string()))?;
+    Ok(())
+}
 
 /// Account-visible Codex model slugs, ordered by the server's priority (the `99.0.0`
 /// newest-client probe, falling back to the `0.0.0` sentinel — upstream `model_metadata.py`).

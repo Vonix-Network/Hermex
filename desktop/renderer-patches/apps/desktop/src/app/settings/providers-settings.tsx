@@ -1,9 +1,7 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { runInTerminal, terminalReaches } from '@/app/right-sidebar/terminal/run-in-terminal'
 import {
   FEATURED_ID,
   FeaturedProviderRow,
@@ -18,7 +16,6 @@ import { connectedAccountEmail, providerSignedIn } from '@/components/onboarding
 import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
 import { SearchField } from '@/components/ui/search-field'
-import { Tip } from '@/components/ui/tooltip'
 import { disconnectOAuthProvider, listOAuthProviders, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
@@ -27,13 +24,11 @@ import {
   hasExternalOpener,
   openExternalLink
 } from '@/lib/external-open'
-import { Check, ChevronDown, ChevronRight, KeyRound, Loader2, Terminal, Trash2 } from '@/lib/icons'
+import { Check, ChevronDown, ChevronRight, KeyRound, Loader2, Trash2 } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
-import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { activeGatewayConnectionId } from '@/store/gateway'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding, startManualLocalEndpoint, startManualProviderOAuth } from '@/store/onboarding'
@@ -48,7 +43,7 @@ import { SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
 import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsProfileScope, settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
+import { SettingsProfileScope, useSettingsRequestScope } from './profile-scope'
 import {
   SettingsAddRow,
   SettingsCard,
@@ -62,27 +57,6 @@ import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
 type RemoveMode = 'disconnect' | 'sign_out'
-
-/** The machine whose providers this page edits: an embedded agent page's owner, else the active
- *  gateway. A disconnect command runs in a terminal on that machine and nowhere else. */
-function useSettingsMachine(): { connectionId: string; profile: null | string | undefined } {
-  const scope = useSettingsRequestScope(useStore($settingsRequestProfile))
-  const owned = typeof scope === 'object' && scope ? scope.connectionId : undefined
-
-  return {
-    connectionId: owned || activeGatewayConnectionId() || LOCAL_CONNECTION_ID,
-    profile: settingsScopeProfile(scope)
-  }
-}
-
-// The embedded terminal (and thus the "run disconnect command" path) exists only in the Electron
-// desktop shell, and only for a machine it can open a shell on.
-function useCanRunInTerminal(): boolean {
-  const machine = useSettingsMachine()
-  const registry = useStore($connectionsRegistry)
-
-  return typeof window !== 'undefined' && terminalReaches(machine.connectionId, machine.profile, registry)
-}
 
 // Parallel group headers ("Connected", "Other providers") so the expanded list
 // reads as its own section instead of bleeding into the connected group.
@@ -207,7 +181,6 @@ interface PortalOAuthPickerProps {
   featured: null | OAuthProvider
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
-  onTerminalDisconnect: (provider: OAuthProvider) => void
   onWantApiKey: () => void
   onWantLocalModels: () => void
   others: OAuthProvider[]
@@ -227,7 +200,6 @@ function PortalOAuthPicker({
   featured,
   onOpenKeys,
   onRemove,
-  onTerminalDisconnect,
   onWantApiKey,
   onWantLocalModels,
   others,
@@ -270,7 +242,6 @@ function PortalOAuthPicker({
             onOpenKeys={onOpenKeys}
             onRemove={onRemove}
             onSelect={select}
-            onTerminalDisconnect={onTerminalDisconnect}
             profile={profile}
             provider={provider}
           />
@@ -337,7 +308,6 @@ function OAuthPicker({
   embedded = false,
   onOpenKeys,
   onRemove,
-  onTerminalDisconnect,
   onWantApiKey,
   onWantLocalModels,
   providers,
@@ -347,7 +317,6 @@ function OAuthPicker({
   embedded?: boolean
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
-  onTerminalDisconnect: (provider: OAuthProvider) => void
   onWantApiKey: () => void
   onWantLocalModels: () => void
   providers: OAuthProvider[]
@@ -399,7 +368,6 @@ function OAuthPicker({
         featured={featured}
         onOpenKeys={onOpenKeys}
         onRemove={onRemove}
-        onTerminalDisconnect={onTerminalDisconnect}
         onWantApiKey={onWantApiKey}
         onWantLocalModels={onWantLocalModels}
         others={others}
@@ -443,7 +411,6 @@ function OAuthPicker({
               onOpenKeys={onOpenKeys}
               onRemove={onRemove}
               onSelect={select}
-              onTerminalDisconnect={onTerminalDisconnect}
               profile={profile}
               provider={p}
             />
@@ -600,18 +567,14 @@ function ProviderAccountFooter({
 /** What a connected provider row shows and does, from what the backend says it supports. */
 function connectedRowModel(
   provider: OAuthProvider,
-  canRunInTerminal: boolean,
   copy: ReturnType<typeof useI18n>['t']['settings']['providers'],
   onboarding: ReturnType<typeof useI18n>['t']['onboarding'],
   title: string
 ) {
-  // A CLI the app signs in itself opens the sign-in card, not a terminal.
-  const Trail = provider.flow === 'external' && !provider.cli_login ? Terminal : ChevronRight
+  // Every provider row opens a card in the app — never a terminal.
+  const Trail = ChevronRight
   // Hermes can clear this provider's creds via the API.
   const canDisconnect = provider.disconnectable ?? provider.flow !== 'external'
-  // External (CLI-managed) provider Hermes can't clear via the API, but ships a
-  // command we can run in the embedded terminal (Electron shell only).
-  const terminalDisconnect = !canDisconnect && Boolean(provider.disconnect_command) && canRunInTerminal
   // An API-key-configured account is managed on the Keys page; an inherited
   // login belongs to the default profile and must never be deleted from here.
   const keyConfigured = provider.status?.source === 'env_var'
@@ -620,12 +583,12 @@ function connectedRowModel(
     provider.disconnect_hint?.trim() ||
     (provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title))
   // The accounts list below carries its own Remove; "remove it there" would contradict it.
-  const showHint = !canDisconnect && !terminalDisconnect && !provider.cli_login?.accounts
+  const showHint = !canDisconnect && !provider.cli_login?.accounts
   const subtitle =
     provider.subtitle ||
     (provider.cli_login ? onboarding.cliSignIn.rowSubtitle : onboarding.flowSubtitles[provider.flow])
 
-  return { canDisconnect, hint, keyConfigured, showHint, subtitle, terminalDisconnect, Trail }
+  return { canDisconnect, hint, keyConfigured, showHint, subtitle, Trail }
 }
 
 function ConnectedProviderRow({
@@ -633,7 +596,6 @@ function ConnectedProviderRow({
   onOpenKeys,
   onRemove,
   onSelect,
-  onTerminalDisconnect,
   profile,
   provider
 }: {
@@ -641,29 +603,20 @@ function ConnectedProviderRow({
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onSelect: (provider: OAuthProvider) => void
-  onTerminalDisconnect: (provider: OAuthProvider) => void
   profile?: ProfileScope
   provider: OAuthProvider
 }) {
   const { t } = useI18n()
   const copy = t.settings.providers
   const title = providerTitle(provider)
-  const canRunInTerminal = useCanRunInTerminal()
   const connectedEmail = connectedAccountEmail(provider)
-  const { canDisconnect, hint, keyConfigured, showHint, subtitle, terminalDisconnect, Trail } = connectedRowModel(
+  const { canDisconnect, hint, keyConfigured, showHint, subtitle, Trail } = connectedRowModel(
     provider,
-    canRunInTerminal,
     copy,
     t.onboarding,
     title
   )
   const open = () => {
-    if (terminalDisconnect) {
-      onTerminalDisconnect(provider)
-
-      return
-    }
-
     if (keyConfigured) {
       onOpenKeys()
 
@@ -700,21 +653,9 @@ function ConnectedProviderRow({
           {showHint && <p className="mt-0.5 text-[0.68rem] leading-5 text-muted-foreground/70">{hint}</p>}
         </RowButton>
         <div className="flex items-center gap-1 pr-2">
-          {terminalDisconnect ? (
-            <Button
-              aria-label={`${copy.disconnect} ${title} in terminal`}
-              onClick={() => onTerminalDisconnect(provider)}
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-            >
-              <Terminal className="size-4" />
-            </Button>
-          ) : (
-            <Button aria-label={openLabel} onClick={open} size="icon-xs" type="button" variant="ghost">
-              <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
-            </Button>
-          )}
+          <Button aria-label={openLabel} onClick={open} size="icon-xs" type="button" variant="ghost">
+            <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
+          </Button>
           {canDisconnect && !provider.split_sign_out && (
             <Button
               aria-label={`${t.common.remove} ${title}`}
@@ -726,19 +667,6 @@ function ConnectedProviderRow({
             >
               {disconnecting ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
             </Button>
-          )}
-          {terminalDisconnect && (
-            <Tip label={copy.disconnectInTerminal}>
-              <Button
-                aria-label={`${copy.disconnect} ${title}`}
-                onClick={() => onTerminalDisconnect(provider)}
-                size="icon-xs"
-                type="button"
-                variant="ghost"
-              >
-                <Trash2 className="size-3" />
-              </Button>
-            </Tip>
           )}
         </div>
       </div>
@@ -869,7 +797,6 @@ function ProvidersSkeleton({ view }: { view: ProviderView }) {
 
 export function ProvidersSettings({
   embedded = false,
-  onClose,
   onConfigSaved,
   onMainModelChanged,
   onViewChange,
@@ -880,7 +807,6 @@ export function ProvidersSettings({
   const redesign = usePortalShell()
   const scopeProfile = useStore($settingsRequestProfile)
   const requestScope = useSettingsRequestScope(scopeProfile)
-  const settingsMachine = useSettingsMachine()
   // The onboarding overlay owns the OAuth flow. Watch its `manual` flag so we
   // re-read connection state when the user finishes (or dismisses) a sign-in
   // they launched from this page — otherwise the cards keep their stale status.
@@ -924,42 +850,9 @@ export function ProvidersSettings({
 
   const refreshOAuthProviders = oauth.refresh
 
-  // External (CLI-managed) providers can't be cleared via the API by design —
-  // Hermes never deletes creds another tool owns behind a silent API call.
-  // Instead we run the documented removal command in the embedded terminal so
-  // the user sees exactly what executes, then return them to chat to watch it.
-  async function handleTerminalDisconnect(provider: OAuthProvider) {
-    const command = provider.disconnect_command
-
-    if (!command) {
-      return
-    }
-
-    const name = providerTitle(provider)
-
-    const ok = await confirm({
-      confirmLabel: t.settings.providers.disconnect,
-      destructive: true,
-      title: t.settings.providers.removeTerminalConfirm(name, command)
-    })
-
-    if (!ok) {
-      return
-    }
-
-    // A shell on the settings' own machine runs it, never the tab in front on another one.
-    if (!runInTerminal(command, settingsMachine.connectionId, settingsMachine.profile)) {
-      return
-    }
-
-    // Leave the settings overlay so the terminal pane (chat-only) is visible.
-    onClose()
-    notify({
-      kind: 'info',
-      title: t.settings.providers.disconnect,
-      message: t.settings.providers.removeTerminalRunning(name)
-    })
-  }
+  // Removing an account is an in-app action: the backend clears the stored
+  // credential and the provider list re-reads the real runtime state. Nothing
+  // here runs a shell command.
 
   function notifyAccountRemoved(
     provider: OAuthProvider,
@@ -1174,7 +1067,6 @@ export function ProvidersSettings({
         embedded={embedded}
         onOpenKeys={() => onViewChange('keys')}
         onRemove={(provider, mode) => void handleRemoveAccount(provider, mode)}
-        onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}
         onWantApiKey={() => onViewChange('keys')}
         onWantLocalModels={() => onViewChange('local')}
         profile={requestScope}

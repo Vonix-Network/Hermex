@@ -1274,7 +1274,24 @@
       apply: () => call('hermes:updates:apply'),
       check: () => call('hermes:updates:check'),
       relaunch: () => call('hermes:app:relaunch'),
-      onProgress: unsubscribe,
+      // The real updater's milestones, streamed by the Tauri shell as they happen.
+      // Each payload carries the updater's own stage, message and percent — the renderer
+      // never invents progress of its own.
+      onProgress: callback => on('update-progress', payload => {
+        if (!payload || typeof payload !== 'object') return;
+        const stage = typeof payload.stage === 'string' ? payload.stage : '';
+        if (!stage) return;
+        const percent = typeof payload.percent === 'number' && Number.isFinite(payload.percent)
+          ? Math.max(0, Math.min(100, payload.percent))
+          : null;
+        callback({
+          stage,
+          message: typeof payload.message === 'string' ? payload.message : '',
+          percent,
+          error: typeof payload.error === 'string' ? payload.error : null,
+          at: typeof payload.at === 'number' ? payload.at : Date.now()
+        });
+      }),
       onStatus: unsubscribe,
       setChannel: async () => { throw new Error('Update channels require a source checkout.'); },
       getPrestage: async () => ({ enabled: false, supported: false }),
@@ -1448,7 +1465,7 @@
     relayOwnerId: async () => '',
     setPreviewShortcutActive: noopVoid,
     transferSource: '',
-    profile: { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is managed by the Hermex CLI.' }) }
+    profile: { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is not available in this Hermex Desktop build.' }) }
   };
 
   const registryEntryFor = connectionId => {
@@ -1560,7 +1577,9 @@
       channel_selectable: false,
       channel: 'stable',
       source_version: behind ? localVersion : null,
-      update_command: 'hermex update --yes --no-gateway-restart',
+      // Hermex Desktop updates a managed SSH remote itself (connections.updateManaged),
+      // so the app never asks the user to run a command on that machine.
+      update_command: null,
       message,
       commits_behind: 0,
       commits: [],
@@ -1862,7 +1881,9 @@
       toggleMaximize: () => call('hermes:window-control', 'toggle-maximize'),
       close: () => call('hermes:window-control', 'close')
     },
-    __hermex: { call, on, emit }
+    // `dispatchBackendEvent` is the same path a live Tauri event takes, so a test (or a
+    // diagnostic) can deliver a backend event without the event plugin.
+    __hermex: { call, on, emit, dispatchBackendEvent }
   });
   window.hermesDesktop = hermesDesktopBase;
   Object.assign(hermesDesktopBase.quickEntry, {
@@ -1880,7 +1901,7 @@
     takePendingRun: async () => null
   });
   if (hermesDesktopBase.profile) {
-    Object.assign(hermesDesktopBase.profile, { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is managed by the Hermex CLI.' }) });
+    Object.assign(hermesDesktopBase.profile, { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is not available in this Hermex Desktop build.' }) });
   }
 
   // Frameless window drag support: Electron hit-tests `-webkit-app-region: drag`; WebView2 does not,

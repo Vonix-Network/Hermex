@@ -3487,6 +3487,13 @@ fn responses_api_mode_for_route(route: &ProviderRoute) -> Option<String> {
         .base_url
         .as_deref()
         .is_some_and(|base_url| base_url.contains("chatgpt.com/backend-api/codex"))
+        // The Sign in with ChatGPT plan lane calls the public Responses API.
+        || route.base_url.as_deref().is_some_and(|base_url| {
+            base_url
+                .trim()
+                .trim_end_matches('/')
+                .starts_with(crate::provider::siwc::SIWC_RESOURCE)
+        })
     {
         Some("codex_responses".to_string())
     } else {

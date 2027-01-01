@@ -1019,6 +1019,108 @@ impl<'a> CodexCredentialResolver<'a> {
             .trim_end_matches('/')
             .to_owned()
     }
+
+    /// The stored Sign in with ChatGPT registration, when the account signed in
+    /// through the plan lane.
+    fn siwc_registration(
+        &self,
+    ) -> Result<Option<crate::provider::siwc::SiwcRegistration>, ProviderRequestError> {
+        let provider = crate::provider::siwc::provider_id();
+        crate::provider::siwc::read_registration(&self.home.home, &provider).map_err(|error| {
+            ProviderRequestError::Transport(format!(
+                "cannot read the stored ChatGPT registration: {}",
+                error.message()
+            ))
+        })
+    }
+
+    /// Resolve the plan lane: the stored access token, refreshed with the
+    /// account's issued client id.
+    ///
+    /// No API key is ever substituted here: an OpenAI API key cannot serve the
+    /// ChatGPT plan models, and the plan lane must not silently bill the API.
+    fn resolve_siwc(
+        &self,
+        registration: &crate::provider::siwc::SiwcRegistration,
+    ) -> Result<CredentialedAuth, ProviderRequestError> {
+        let provider = crate::provider::siwc::provider_id();
+        let store = OAuthTokenStore::new(self.home, &provider, TokenLayout::Nested);
+        let tokens = store
+            .load()
+            .map_err(|error| {
+                ProviderRequestError::Transport(format!(
+                    "cannot read the stored ChatGPT tokens: {}",
+                    error.message()
+                ))
+            })?
+            .ok_or_else(|| ProviderRequestError::NotSignedIn(CODEX_NOT_SIGNED_IN.to_owned()))?;
+        let Some(issued_client_id) = registration
+            .issued_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return Err(ProviderRequestError::NotSignedIn(
+                crate::provider::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned(),
+            ));
+        };
+        let token = if tokens.is_expiring(
+            CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+            crate::provider::auth::now_epoch(),
+        ) {
+            let Some(refresh_token) = tokens.refresh_token() else {
+                return Err(ProviderRequestError::NotSignedIn(
+                    crate::provider::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned(),
+                ));
+            };
+            let response =
+                crate::provider::siwc::refresh(self.oauth_http, issued_client_id, refresh_token)
+                    .map_err(|error| {
+                        if crate::provider::auth::is_unusable_refresh_code(error.code()) {
+                            let _ =
+                                crate::provider::runtime::siwc_clear_tokens(self.home, &provider);
+                            ProviderRequestError::NotSignedIn(
+                                crate::provider::siwc::SIWC_SIGNED_OUT_MESSAGE.to_owned(),
+                            )
+                        } else {
+                            ProviderRequestError::Transport(format!(
+                                "ChatGPT token refresh failed: {}",
+                                error.message()
+                            ))
+                        }
+                    })?;
+            store.save(&response.tokens).map_err(|error| {
+                ProviderRequestError::Transport(format!(
+                    "cannot store the refreshed ChatGPT tokens: {}",
+                    error.message()
+                ))
+            })?;
+            response.tokens.access_token().expose().to_owned()
+        } else {
+            tokens.access_token().expose().to_owned()
+        };
+        let token = token.trim().to_owned();
+        if token.is_empty() {
+            return Err(ProviderRequestError::NotSignedIn(
+                CODEX_NOT_SIGNED_IN.to_owned(),
+            ));
+        }
+        let mut auth_headers = BTreeMap::new();
+        auth_headers.insert("Authorization".to_owned(), format!("Bearer {token}"));
+        Ok(CredentialedAuth {
+            auth_headers,
+            credential_base: self.siwc_credential_base(),
+        })
+    }
+
+    /// The plan lane calls the public Responses API, not the ChatGPT backend.
+    fn siwc_credential_base(&self) -> String {
+        self.base_url
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| value.trim().trim_end_matches('/').to_owned())
+            .unwrap_or_else(|| crate::provider::siwc::SIWC_RESOURCE.to_owned())
+    }
 }
 
 impl ProviderAuthResolver for CodexCredentialResolver<'_> {
@@ -1037,6 +1139,13 @@ impl ProviderAuthResolver for CodexCredentialResolver<'_> {
         let lock_path = self.home.home.join("auth.lock");
         let lock = open_auth_lock(&lock_path)?;
         acquire_auth_lock(&lock)?;
+
+        // The Sign in with ChatGPT lane stores its own registration next to the
+        // tokens. When it is present the account is on the plan lane: refresh it
+        // with the issued client id and never substitute another credential.
+        if let Some(registration) = self.siwc_registration()? {
+            return self.resolve_siwc(&registration);
+        }
 
         let store = OAuthTokenStore::new(self.home, CODEX_PROVIDER, TokenLayout::Nested);
         let expired_without_client_id = self.refresh_config.client_id.trim().is_empty()

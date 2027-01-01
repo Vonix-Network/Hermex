@@ -1,14 +1,22 @@
 import { useStore } from '@nanostores/react'
-import { type ReactElement, type ReactNode, useState } from 'react'
+import { type ReactElement, type ReactNode, useMemo, useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { Loader } from '@/components/ui/loader'
 import { LogView } from '@/components/ui/log-view'
+import { Progress } from '@/components/ui/progress'
 import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 import { type Translations, useI18n } from '@/i18n'
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw } from '@/lib/icons'
 import { rollbackRelease } from '@/lib/update-copy'
+import {
+  normalizePercent,
+  reachedStages,
+  type UpdateScreenProgress,
+  type UpdateScreenStage
+} from '@/lib/update-progress'
 import { cn } from '@/lib/utils'
 import { shortVersion } from '@/lib/version-label'
 import {
@@ -480,6 +488,95 @@ export function useUpdateStatusView(target: UpdateTarget) {
   }
 }
 
+/**
+ * The animated update panel shown in place of the status card while the updater runs.
+ *
+ * The apply state comes from the updater's own progress stream: its stage, its message, and its
+ * percent. The panel never starts a timer and never invents a percentage — with no percent from
+ * the updater, the bar runs indeterminate.
+ */
+function UpdateAnimatedPanel({
+  apply,
+  onRetry
+}: {
+  apply: UpdateApplyState
+  onRetry: () => void
+}): ReactElement {
+  const { t } = useI18n()
+  const u = t.updates
+  const progress = useMemo<UpdateScreenProgress[]>(
+    () =>
+      apply.log.map(entry => ({
+        stage: entry.stage as UpdateScreenStage,
+        message: entry.message,
+        percent: null,
+        at: entry.at
+      })),
+    [apply.log]
+  )
+  const failed = apply.stage === 'error'
+  const percent = normalizePercent(apply.percent)
+  const label = u.stages[apply.stage] ?? u.stages.idle
+
+  if (failed) {
+    return (
+      <div className="rounded-xl border border-destructive/35 bg-destructive/5 px-4 py-4 text-sm">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <AlertTriangle className="size-6 text-destructive" />
+          <p className="font-medium text-destructive">{u.errorTitle}</p>
+          <p className="max-w-prose break-words text-xs leading-5 text-muted-foreground">
+            {apply.error || apply.message || u.errorBody}
+          </p>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+          <Button onClick={onRetry} size="sm">
+            {u.tryAgain}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-4 text-sm">
+      <div className="flex flex-col items-center gap-3 text-center">
+        <Loader className="size-12" label={label} type="lemniscate-bloom" />
+        <p className="font-medium">{label}</p>
+        {apply.message.trim() && (
+          <p className="max-w-prose break-words text-xs leading-5 text-muted-foreground">
+            {apply.message.trim()}
+          </p>
+        )}
+      </div>
+      <div className="mt-3">
+        <Progress
+          aria-label={label}
+          indeterminate={percent === null}
+          value={percent === null ? 0 : percent / 100}
+        />
+      </div>
+      {progress.length > 0 && (
+        <ul className="mt-3 grid gap-1">
+          {reachedStages(progress).map(({ message, stage }, index, all) => (
+            <li className="flex items-center justify-between gap-3" key={stage}>
+              <span className="min-w-0 truncate text-xs text-muted-foreground">
+                {u.stages[stage] ?? stage}
+                {message.trim() ? ` — ${message.trim()}` : ''}
+              </span>
+              <Codicon
+                aria-hidden
+                className={cn('shrink-0', index === all.length - 1 ? 'text-primary' : 'text-muted-foreground')}
+                name={index === all.length - 1 ? 'loading' : 'check'}
+                size="1rem"
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 function UpdateStatusCardBody({
   showReleaseNotes,
   target
@@ -490,6 +587,18 @@ function UpdateStatusCardBody({
   const { t } = useI18n()
   const u = t.updates
   const { checking, handleCheck, justChecked, status, view } = useUpdateStatusView(target)
+  const apply = useStore(target === 'backend' ? $backendUpdateApply : $updateApply)
+
+  // While the updater runs, the card becomes the animated update screen: the loader, the real
+  // progress bar, and one row per stage the updater actually reached.
+  if (apply?.applying || apply?.stage === 'restart') {
+    return (
+      <UpdateAnimatedPanel
+        apply={apply}
+        onRetry={() => void startActiveUpdate(target)}
+      />
+    )
+  }
 
   return (
     <div

@@ -1,6 +1,6 @@
 import { RowButton } from '@/components/ui/row-button'
 import { useI18n } from '@/i18n'
-import { Check, ChevronRight, Terminal } from '@/lib/icons'
+import { Check, ChevronRight } from '@/lib/icons'
 import { PROVIDER_DISPLAY_NAMES } from '@/lib/model-status-label'
 import type { OAuthProvider } from '@/types/hermes'
 
@@ -158,6 +158,14 @@ export function OpenRouterProviderRow({ onClick }: { onClick: () => void }) {
 export function providerSignedIn(provider: Pick<OAuthProvider, 'status'>): boolean {
   const status = provider.status
 
+  // A backend that reports the provider's real runtime state is authoritative:
+  // only `signed_in` counts as connected. An `error` state is a stored but
+  // unusable credential — the card offers a re-sign-in, not a "Connected" badge.
+  if (status?.state) {
+    return status.state === 'signed_in'
+  }
+
+  // An older backend reports no state: fall back to the flags it does send.
   return Boolean(status?.logged_in) && status?.free_tier !== true && status?.auth_verified !== false
 }
 
@@ -184,7 +192,7 @@ export function ProviderRow({
   const freeTier = provider.status?.free_tier === true
   const loggedIn = providerSignedIn(provider)
   const comingSoon = provider.flow === 'coming_soon' || provider.coming_soon === true
-  const Trail = provider.flow === 'external' && !provider.cli_login ? Terminal : ChevronRight
+  const Trail = ChevronRight
   const email = connectedAccountEmail(provider)
 
   if (comingSoon) {

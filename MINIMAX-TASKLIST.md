@@ -1598,3 +1598,20 @@ this host (SAC blocks Tauri builds; no Node).
   by the branch; only `src/gateway.rs` gained request logging in `eb96c0c` (may add latency).
   No feature edits made; next step is a CI re-run (or a window bump in `wait_for_requests`/test
   under Good A) to confirm green.
+
+### Windows gateway fixture flake fix — `9e81c3c` (Good A, Jan 1, 2027)
+- Commit **`9e81c3c`** `test(gateway): robust fixture waits for slow Windows runners` on top of
+  `4b37a8d` (`docs: record second push (dcbbeff) CI …`), 3 files: `tests/gateway_core.rs`
+  (+30/−5), `tests/gateway_provider_turn.rs` (+30/−11), `CHANGELOG.md` (+13/−0). **No assertion
+  or production-code change.**
+- What changed: `wait_for_requests` (both gateway test files) now uses a **60s deadline** (was
+  30s) and **2ms poll** (was 10ms), and its timeout panic reports the captured count, whether the
+  fixture thread exited early, and the base URL; `wait_durable` in both files uses the same 60s
+  deadline; `next_raw_json` liveness bound raised **30s → 60s** to match.
+- Good A local verification: `cargo check --lib` PASS, `cargo check --tests` PASS,
+  `cargo test --lib` 206/0, `cargo fmt --all -- --check` PASS; the focused `gateway_core` test
+  compiled but is SAC-blocked locally (CI-only execution).
+- Context: `dcbbeff` CI `53106426454` failure was `gateway_core::slash_exec_serves_live_status_and_interrupt_admission_replaces_the_active_turn`
+  (`tests\gateway_core.rs:330` `fixture did not capture 1 provider request(s)`, 31.1s wait,
+  Windows job `164450536697`); same test passed 0.884s on `a5045e5`, and identical panic at
+  `7de7b7c` ⇒ pre-existing Windows fixture-timing flake; `src/gateway.rs` logging adds fixed cost.

@@ -86,6 +86,12 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     at `7de7b7c`), not a p4 regression; ❌ gate. **desktop `53106426266` success** (renderer,
     Tauri v2 Windows, agent-e2e), **windows-install-e2e `53106426265` success**. Next: CI re-run
     (or widen `wait_for_requests` window under Good A) to confirm green.
+  - **Windows gateway fixture flake fix — `9e81c3c` (Good A):** `test(gateway): robust fixture
+    waits for slow Windows runners` (3 files: `tests/gateway_core.rs` +30/−5,
+    `tests/gateway_provider_turn.rs` +30/−11, `CHANGELOG.md` +13) — `wait_for_requests` 60s
+    deadline + 2ms poll + fixture-death diagnostics, `wait_durable` 60s, `next_raw_json` liveness
+    30s→60s. No assertion/production change. Local: check lib/tests PASS, lib 206/0, fmt PASS;
+    focused `gateway_core` test SAC-blocked locally (CI-only). Next: push + poll.
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

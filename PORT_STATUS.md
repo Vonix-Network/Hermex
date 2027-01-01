@@ -142,6 +142,23 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     `0858e3c569f49a6b2b2bfa0e703b15ee172cdf17a3bf735b6bdc2b790d7e3488`, exe sha256
     `9c93efa6dafb3155819d457182942881df00c3fd7a8d96ff0f2a769cdc24c3ba`, Authenticode
     `NotSigned`, exe `--version` exit 0. **Director GO received; release executing.**
+  - **`v1.1.2-p4-rs` PUBLISHED and verified (Jan 1, 2027 — Good B; latest release):** main pushed
+    once `0f201f0..7891718` (includes `234714b`, `ce756a3`, `86f0de8`, `7891718`); annotated tag
+    `v1.1.2-p4-rs` object `78fc80559e9a350c4b76e8ece9f09962b74fd235` → commit
+    `78917183d98ea4fb2277b8caefb1e034c59ad3c9` (pushed alone, admin bypass). Tag workflows:
+    `build-release` **`53118776709`** success (gate, Linux build, Windows build, release),
+    `desktop` **`53118776685`** success (renderer, Tauri v2 Windows, agent-e2e, attach-release).
+    Main on `7891718`: CI `53118733746` success + windows-install-e2e `53118733720` success.
+    Draft verified with 7 assets, enhanced notes applied, published `2027-01-01T09:42:09Z`
+    (`isDraft=false`, `isPrerelease=false`, latest):
+    https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.2-p4-rs . Asset verification:
+    sidecars + `SHA256SUMS` all OK; `hermex-linux-x64.tar.gz` (= `hermes-agent-rs-linux-x64.tar.gz`
+    alias) sha256 `b9553abd3f72a195294bbd09aa1e940132b16477c09120361298cb9305149bc7`;
+    `hermex-windows-x64.zip` sha256 `1a617fa0afc859487d8db8b39f670f44a1c94209f1937b7a72c48aae3bfc2f4c`
+    containing one unified `hermex.exe` (62,742,528 B, sha256
+    `65b10c20a3c2f5ba1bb3b92973b33796dd88c8492ccc0b7a48959fc0f9daa2ec`) + installer scripts +
+    skills; tar lists `hermex` + `hermes-agent-rs`. Remaining owner decisions: SIWC provider-id
+    sharing and SignPath/Azure Artifact Signing (current Windows build unsigned, noted in body).
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

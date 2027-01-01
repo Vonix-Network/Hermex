@@ -1726,3 +1726,37 @@ Findings from prior releases (`v1.1.2-p3-rs` object `54b9ff34` → commit `a7376
 - **Release go from director** received; release sequence executing on `86f0de8` (after docs
   commit/push): push main → annotated tag `v1.1.2-p4-rs` → poll `build-release` + `desktop` →
   verify draft 7 assets → publish `--draft=false --latest` → live checksum/asset verification.
+
+### RELEASE PUBLISHED — `v1.1.2-p4-rs` (Jan 1, 2027 — Good B)
+- **main pushed once** `0f201f0..7891718` (`7891718` = `docs: record isolated-profile live
+  verification and p4 release prep`; includes `234714b`, `ce756a3`, `86f0de8`). Remote
+  `origin/main` = `78917183d98ea4fb2277b8caefb1e034c59ad3c9` = local HEAD before tag; admin bypass
+  on protected main (expected).
+- **Annotated tag `v1.1.2-p4-rs`** object `78fc80559e9a350c4b76e8ece9f09962b74fd235` → commit
+  `78917183d98ea4fb2277b8caefb1e034c59ad3c9` (pushed alone; admin bypassed the `v*-rs` tag
+  ruleset: "Bypassed rule violations… Cannot create ref due to creations being restricted").
+- **Tag-triggered workflows (all success):**
+  - `build-release` run **`53118776709`** https://github.com/Vonix-Network/Hermex/actions/runs/53118776709 —
+    gate ✅, build (ubuntu-latest, hermex-linux-x64) ✅, build (windows-latest, hermex-windows-x64) ✅,
+    release ✅ (draft + 6 assets).
+  - `desktop` run **`53118776685`** https://github.com/Vonix-Network/Hermex/actions/runs/53118776685 —
+    renderer ✅, Hermex desktop (Tauri v2, Windows) ✅, Agent end-to-end coverage (Windows) ✅,
+    Attach desktop archive to release (tags) ✅ (wait for build-release gate, swapped unified
+    `hermex.exe` into zip, re-uploaded zip/`.sha256`, uploaded `SHA256SUMS`; 7 assets).
+- **Main runs on `7891718`:** CI **`53118733746`** success (all 10 jobs) and windows-install-e2e
+  **`53118733720`** success (docs-only commit, brand allowlisted).
+- **Draft → published:** draft verified with 7 assets; enhanced notes applied from
+  `target/release-body-v1.1.2-p4-rs.md` (`gh release edit --notes-file`); published with
+  `gh release edit v1.1.2-p4-rs --draft=false --latest` at **2027-01-01T09:42:09Z**
+  (`isDraft:false, isPrerelease:false`, latest release).
+  URL: https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.2-p4-rs
+- **Live verification (downloaded all 7 assets):** sidecar `.sha256` checks OK and `SHA256SUMS`
+  checks OK:
+  - `hermex-linux-x64.tar.gz` sha256 `b9553abd3f72a195294bbd09aa1e940132b16477c09120361298cb9305149bc7` (25,948,467 B); tar lists `hermex-linux-x64/hermex` + `hermes-agent-rs` alias + packaging/skills.
+  - `hermes-agent-rs-linux-x64.tar.gz` same hash (alias).
+  - `hermex-windows-x64.zip` sha256 `1a617fa0afc859487d8db8b39f670f44a1c94209f1937b7a72c48aae3bfc2f4c` (35,192,512 B); zip contains exactly one `hermex.exe` (62,742,528 B, sha256 `65b10c20a3c2f5ba1bb3b92973b33796dd88c8492ccc0b7a48959fc0f9daa2ec` — the unified Tauri binary from attach-release), `install.ps1`, `uninstall.ps1`, `hermex-tray.ps1`, `conpty-helper.ps1`, `AppxManifest.xml`, `build-msix.ps1`, `start-hermex.cmd`, `skills/`.
+  - `SHA256SUMS` present (278 B) and matches all three archives.
+- **Remaining owner decisions:** SIWC provider-id sharing (reuse `openai-codex` vs separate id;
+  alias point `siwc::SIWC_PROVIDER_ALIASES` / `HERMEX_SIWC_PROVIDER`), and SignPath / Azure
+  Artifact Signing configuration for signed Windows builds (repo vars/secrets empty; current
+  release is unsigned — body carries the unsigned Windows note).

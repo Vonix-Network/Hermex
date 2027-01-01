@@ -14,7 +14,9 @@ close, kill, repack, or modify the owner's running Hermex/Hermes/browser/MiniMax
   `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`).
 - **Post-release (not in the p4 tag):** root-route fix `6f22a5a` + G1/G3 CI coverage `0b33c32`
   are on `main` under `CHANGELOG.md` `## Unreleased`; the `v1.1.2-p4-rs` release remains at tag
-  commit `7891718`. CI runs for `6f22a5a`/`0b33c32` are pending the next push.
+  commit `7891718`. `da5958d` pushed to `origin/main` (CI/windows-install-e2e/
+  official-installer-e2e green; desktop renderer vitest failed on `isUpdateStage('error')`, fixed
+  in `ed2f61e` on `main`, not yet pushed — see "Post-p4 CI status on `da5958d`").
 - Latest release: `v1.1.2-p4-rs` published and verified (tag object `78fc8055` → commit
   `7891718`; release 2027-01-01T09:42:09Z, 7 assets, latest:
   https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.2-p4-rs). Installed binary on this
@@ -1817,10 +1819,11 @@ Findings from prior releases (`v1.1.2-p3-rs` object `54b9ff34` → commit `a7376
   run`); G3 widens `pull_request` + `push` paths to `packaging/**` + workflow file; G5 note: the
   parity docs-check scripts need a pinned upstream checkout no ci.yml job checks out, so they stay
   manual (recorded in `docs/FULL-REVIEW-AUDIT.md` G5).
-- **CI evidence:** none yet on `6f22a5a`/`0b33c32` (main not pushed after p4 docs push); CI +
-  windows-install-e2e + desktop (renderer vitest step) runs are pending the next push. p4 tag
-  `v1.1.2-p4-rs` remains `7891718`; post-release fixes are on `main` under `## Unreleased` and not
-  in a tagged release.
+- **CI evidence:** CI + windows-install-e2e + official-installer-e2e + desktop (renderer vitest
+  step) ran on push `da5958d` (see "Post-p4 CI status on `da5958d`" above: CI/windows-install-e2e/
+  official-installer-e2e green; desktop renderer vitest failed on `isUpdateStage('error')`, fixed
+  in `ed2f61e`, not yet pushed). p4 tag `v1.1.2-p4-rs` remains `7891718`; post-release fixes are
+  on `main` under `## Unreleased` and not in a tagged release.
 - **Remaining owner decisions (unchanged):** SIWC provider-id sharing; SignPath / Azure Artifact
   Signing; live third-party OAuth/WhatsApp accounts; Rust Anything size waiver; D11 container
   runtime; GPUI lane; installed p4 byte-identity (G4); final 1.1.2/p5 tag approval.
@@ -1854,3 +1857,44 @@ Findings from prior releases (`v1.1.2-p3-rs` object `54b9ff34` → commit `a7376
   runtime, GPUI lane scope, installed p4 update, final tag approval. No decisions taken.
 - Stale status headers corrected in `PORT_STATUS.md` (top section + Pinned identity → p4
   published) and `MINIMAX-TASKLIST.md` "Current repo state".
+
+### Post-p4 CI status on `da5958d` (Jan 1, 2027 — Good B)
+- `da5958d` pushed once to `origin/main` (no force, no tags; p4 tag stays `7891718`).
+  Triggered runs: CI `53131739363` **success** (all 10 jobs), windows-install-e2e `53131739286`
+  **success**, official-installer-e2e `53131739258` **success** (Windows PS 5.1 + Linux sh
+  one-liners), desktop `53131739338` **failure** — `renderer (upstream v1.1.1 React UI)` job
+  `164529582680` failed at the new `Run Hermex renderer overlay tests (vitest)` step
+  (`update-progress.test.ts` → `isUpdateStage('error')` expected true, got false; 12/13 passed,
+  3/4 files passed); downstream `Hermex desktop (Tauri v2, Windows)` and `Agent end-to-end
+  coverage (Windows)` skipped. Cause: `UPDATE_STAGE_ORDER` omitted `'error'` while the type/test
+  accepted it (also dropped streamed `error` payloads in `useUpdateProgressStream`).
+- Good A fix **`ed2f61e`** (`fix(renderer): accept error stage in isUpdateStage; normalize overlay
+  EOLs`) committed on `main` on top of `da5958d`; **not yet pushed** — push + CI re-poll pending
+  director. `docs/` commits from this task are separate from Good A's fix commit.
+
+## Owner steer — new DeepSeek lane Good C: Android Hermex app (Jan 1, 2027)
+
+- **Lane:** Good C "Android Hermex app" — exclusive DeepSeek lane; worker `good-android-hermex`
+  (already spawned). **Worktree:** `C:\Users\Pargon\Desktop\Hermex-wt-android`; **branch:**
+  `worker/android-app`; **base:** `da5958d`.
+- **Exclusive files (this lane only):** `android/**`, `docs/ANDROID-HERMEX.md`,
+  `.github/workflows/android.yml`, and `CHANGELOG.md` inside its own worktree. Must NOT touch
+  `main` or any other lane/worktree; push the feature branch `worker/android-app` only (for CI);
+  never push `main`, never push tags.
+- **Model mapping:** good/task = `inferdex/inferdex/deepseek-v4.1-flash-1214-1m`; fast/smol =
+  `g0i/minimax-m3.1-flash`.
+- **Scope:** full autonomous build of an Android app that is a port of Hermex plus Hermex
+  additions — (1) Android Kotlin/Compose app under `android/`; (2) local on-device agent (prefer
+  embedded Rust core cross-compiled via NDK, Kotlin fallback); (3) phone control via
+  AccessibilityService/tool bridge with consent gating and audit; (4) CI
+  `.github/workflows/android.yml` building the debug APK + unit tests + artifact upload;
+  (5) docs (`docs/ANDROID-HERMEX.md`) and tests.
+- **Gate relationship:** post-`v1.1.2` Hermex addition — NOT part of the current p4/final 1.1.2
+  gate and does not block it.
+- **Standing constraints (unchanged):** SAC stays ON; never touch the owner's running
+  Hermex/Hermes/browser or other worktrees; isolated verification only; no SIWC provider-id or
+  SignPath/Azure decisions (owner's); never delete working features; changelog every change in
+  its worktree `CHANGELOG.md`.
+- **Brief:** `C:\Users\Pargon\Desktop\venix-workers\brief-android.md`; ownership also recorded in
+  `C:\Users\Pargon\Desktop\venix-workers\LANE-OWNERSHIP.md` ("Good C" section) and in
+  `PORT_STATUS.md`.

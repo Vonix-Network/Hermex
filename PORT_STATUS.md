@@ -18,9 +18,22 @@ windows-install-e2e `53123103529` green on `1bb28cf`; isolated-profile live veri
 Full review / zero-untested audit plan: `docs/FULL-REVIEW-AUDIT.md`.**
 Target `v1.1.2-p4-rs` is published; next gate is the final 1.1.2 audit (no p5 tag yet).
 **Post-release on `main` (not in the p4 tag):** root-route fix `6f22a5a` (CHANGELOG
-`## Unreleased`) and G1/G3 CI coverage `0b33c32`; CI runs pending the next push (see "Post-p4
-root-route fix + CI coverage gaps" below). `v1.1.2-p4-rs` remains tag commit `7891718`.
+`## Unreleased`) and G1/G3 CI coverage `0b33c32`; `main` pushed once to `da5958d` (CI + both
+installer workflows green; desktop renderer vitest failed on `isUpdateStage('error')`, fixed in
+`ed2f61e` on `main` not yet pushed; see "Post-p4 root-route fix + CI coverage gaps" below).
+`v1.1.2-p4-rs` remains tag commit `7891718`.
 
+- **Post-p4 push `da5958d` + CI (Jan 1, 2027 — Good B):** `main` pushed once
+  `1bb28cf..da5958d` (no force, no tags; p4 tag still `7891718`). Runs on `da5958d`:
+  CI `53131739363` **success** (all 10 jobs); windows-install-e2e `53131739286` **success**;
+  official-installer-e2e `53131739258` **success** (Windows PS 5.1 one-liner, Linux sh
+  one-liner); desktop `53131739338` **failure** — `renderer (upstream v1.1.1 React UI)` job
+  `164529582680` failed in the new `Run Hermex renderer overlay tests (vitest)` step:
+  `src/lib/update-progress.test.ts > accepts only the updater stages it knows` —
+  `isUpdateStage('error')` expected true, got false (12/13 tests, 3/4 files passed; downstream
+  Tauri/agent-e2e skipped). Good A fix **`ed2f61e`** (`fix(renderer): accept error stage in
+  isUpdateStage; normalize overlay EOLs`) committed on `main` on top of `da5958d`, not yet
+  pushed — push + CI re-poll pending director.
 - **Integration landed on `main` (Dec 31, 2026 — Good B): `7b48e75`** = merge of
   `integrate/p4` (`38ab9f9`) into `main` @ `eb96c0c` (Good A structured logging). Merged in
   runbook order on `integrate/p4`: `worker/siwc-oauth` (`5ae6575`) → `d212cc7`,
@@ -200,7 +213,9 @@ root-route fix + CI coverage gaps" below). `v1.1.2-p4-rs` remains tag commit `78
       (vitest)` (4 overlay files / 13 cases, `pnpm exec vitest run`); `official-installer-e2e.yml`
       `pull_request` + `push` paths → `packaging/**` + workflow file. G5: parity docs-check
       scripts need a pinned upstream checkout no `ci.yml` job checks out → manual/documented.
-      **CI runs pending next push**; p4 tag stays `7891718`; owner decisions unchanged (SIWC
+      **Pushed on `da5958d`: CI/windows-install-e2e/official-installer-e2e green; desktop
+      renderer vitest failed on `isUpdateStage('error')` (fixed in `ed2f61e`, not yet pushed)**;
+      p4 tag stays `7891718`; owner decisions unchanged (SIWC
       provider-id, SignPath/Azure, live OAuth/WhatsApp accounts, size waiver, D11, GPUI, installed
       p4 byte-identity, final tag).
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
@@ -738,6 +753,30 @@ The remaining non-lane items are the accepted deferrals and owner-side proofs:
   ledger (CI gates, protected `main`, `v*-rs` tag rule, draft releases, CODEOWNERS).
 
 No item is reported complete from source presence, compilation or the checklist total alone.
+
+## Post-v1.1.2 Hermex addition — Good C lane: Android Hermex app (owner steer, Jan 1, 2027)
+
+**Not part of the p4/final 1.1.2 gate; does not block it.** New exclusive DeepSeek lane "Good C —
+Android Hermex app" (worker `good-android-hermex`, already spawned).
+
+- **Worktree / branch / base:** `C:\Users\Pargon\Desktop\Hermex-wt-android`; branch
+  `worker/android-app`; base `da5958d`.
+- **Exclusive files:** `android/**`, `docs/ANDROID-HERMEX.md`, `.github/workflows/android.yml`,
+  and `CHANGELOG.md` in its own worktree only. Must NOT touch `main` or other lanes/worktrees;
+  push the feature branch `worker/android-app` only (for CI); never push `main` or tags.
+- **Model mapping:** good/task = `inferdex/inferdex/deepseek-v4.1-flash-1214-1m`; fast/smol =
+  `g0i/minimax-m3.1-flash`.
+- **Scope:** autonomous build of an Android app that is a port of Hermex plus Hermex additions:
+  Android Kotlin/Compose app under `android/`; local on-device agent (prefer embedded Rust core
+  cross-compiled via NDK, Kotlin fallback); phone control via AccessibilityService/tool bridge
+  with consent gating and audit; CI `.github/workflows/android.yml` building debug APK + unit
+  tests + artifact upload; docs (`docs/ANDROID-HERMEX.md`) and tests.
+- **Constraints:** SAC stays ON; never touch the owner's running Hermex/Hermes/browser or other
+  worktrees; isolated verification only; no SIWC provider-id or SignPath/Azure decisions; never
+  delete working features; changelog every change in the worktree `CHANGELOG.md`.
+- **Brief / ownership record:** `C:\Users\Pargon\Desktop\venix-workers\brief-android.md`,
+  `C:\Users\Pargon\Desktop\venix-workers\LANE-OWNERSHIP.md` ("Good C" section), and
+  `MINIMAX-TASKLIST.md` "Owner steer — new DeepSeek lane Good C: Android Hermex app".
 
 ## Takeover note (Dec 30, 2026, MiniMax Code session)
 

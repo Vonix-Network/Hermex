@@ -8,9 +8,13 @@ close, kill, repack, or modify the owner's running Hermex/Hermes/browser/MiniMax
 ## Current repo state
 
 - Branch `main` (as of 2027-01-01: release tag `v1.1.2-p4-rs` on `7891718`, origin/main
-  `1bb28cf`, docs commit `f7e0b07` local ahead; see "Post-release docs push (`1bb28cf`)" below).
-  Tracked tree clean; only the 3 intentionally-untracked files exist (`HANDOFF-MOVE.md`,
+  `1bb28cf`; local ahead with `f7e0b07`, `f53ee31`, root-route fix `6f22a5a`, G1/G3 `0b33c32`,
+  and this docs commit; see "Post-p4 root-route fix + CI coverage gaps" below). Tracked tree
+  clean; only the 3 intentionally-untracked files exist (`HANDOFF-MOVE.md`,
   `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`).
+- **Post-release (not in the p4 tag):** root-route fix `6f22a5a` + G1/G3 CI coverage `0b33c32`
+  are on `main` under `CHANGELOG.md` `## Unreleased`; the `v1.1.2-p4-rs` release remains at tag
+  commit `7891718`. CI runs for `6f22a5a`/`0b33c32` are pending the next push.
 - Latest release: `v1.1.2-p4-rs` published and verified (tag object `78fc8055` → commit
   `7891718`; release 2027-01-01T09:42:09Z, 7 assets, latest:
   https://github.com/Vonix-Network/Hermex/releases/tag/v1.1.2-p4-rs). Installed binary on this
@@ -1767,6 +1771,10 @@ Findings from prior releases (`v1.1.2-p3-rs` object `54b9ff34` → commit `a7376
   alias point `siwc::SIWC_PROVIDER_ALIASES` / `HERMEX_SIWC_PROVIDER`), and SignPath / Azure
   Artifact Signing configuration for signed Windows builds (repo vars/secrets empty; current
   release is unsigned — body carries the unsigned Windows note).
+- **Post-release state (Jan 1, 2027):** `main` has post-release changes not in the `v1.1.2-p4-rs`
+  tag (`7891718`): root-route fix `6f22a5a` (CHANGELOG `## Unreleased`), G1/G3 workflow commit
+  `0b33c32`, and docs commits `f53ee31`/this one; no new tag yet. See "Post-p4 root-route fix +
+  CI coverage gaps" below.
 
 ### Post-release docs push (`1bb28cf`) and green CI (Jan 1, 2027 — Good B)
 - Pushed `7891718..1bb28cf` (single push, no force, no tag re-push; `1bb28cf` = `docs: record
@@ -1785,14 +1793,52 @@ Findings from prior releases (`v1.1.2-p3-rs` object `54b9ff34` → commit `a7376
 - Post-release CI docs committed locally as **`f7e0b07`** (`docs: record post-release docs push
   1bb28cf — CI and windows-install-e2e green`), left unpushed at the time of writing.
 
+### Post-p4 root-route fix + CI coverage gaps (Jan 1, 2027 — Good A fix, Good B docs)
+- **Root-route fix `6f22a5a`** (`fix(web): redirect root to dashboard and serve trailing-slash
+  dashboard`, Good A; `src/web_server.rs` +67/−10, `tests/web_server.rs` +124, `CHANGELOG.md`
+  +26): `GET`/`HEAD /` without `static_dir` → `302 Found` `location: /dashboard` preserving the
+  query string (`?token=` survives, redirect issues no cookie — protected `/dashboard` target
+  does auth); `/dashboard/` serves the same authenticated dashboard shell as `/dashboard`;
+  `static_dir` set still serves static `index.html` at `/`. Regression test
+  `root_redirects_to_dashboard_and_trailing_slash_is_authenticated_dashboard`; local checks from
+  Good A: `cargo test --lib` 206/206, `cargo test --test web_server` 20/20, `cargo check
+  --lib/--tests` PASS, `cargo fmt --all -- --check` PASS.
+- **Isolated before/after evidence (Good A):** `%TEMP%\hermex-root-route-18256\home`, port 19129;
+  before: `GET /` 404 with/without bearer/cookie, `/dashboard/` 404 even authenticated,
+  `/dashboard` 401 unauth / 200 HTML auth; after: `/` → 302 `location: /dashboard` (HEAD too),
+  `/dashboard` + `/dashboard/` → 401 unauth / 200 HTML with bearer, `/?token=…` → 302 to
+  `/dashboard?token=…` → 200 HTML + cookie, `/api/health` unchanged (401/200). Old binary sha256
+  `5b646937…`, fixed binary `7a5d3959…`; spawned server PIDs 15396/13644 stopped; owner Hermex
+  PID 35756 untouched.
+- **G1/G3 workflow coverage `0b33c32`** (`ci(workflows): run overlay vitest in desktop renderer;
+  widen installer-e2e triggers`, Good A; `.github/workflows/desktop.yml` +16,
+  `official-installer-e2e.yml` +3/−4, `CHANGELOG.md` +21): G1 adds `Run Hermex renderer overlay
+  tests (vitest)` to the desktop `renderer` job (4 overlay files / 13 cases via `pnpm exec vitest
+  run`); G3 widens `pull_request` + `push` paths to `packaging/**` + workflow file; G5 note: the
+  parity docs-check scripts need a pinned upstream checkout no ci.yml job checks out, so they stay
+  manual (recorded in `docs/FULL-REVIEW-AUDIT.md` G5).
+- **CI evidence:** none yet on `6f22a5a`/`0b33c32` (main not pushed after p4 docs push); CI +
+  windows-install-e2e + desktop (renderer vitest step) runs are pending the next push. p4 tag
+  `v1.1.2-p4-rs` remains `7891718`; post-release fixes are on `main` under `## Unreleased` and not
+  in a tagged release.
+- **Remaining owner decisions (unchanged):** SIWC provider-id sharing; SignPath / Azure Artifact
+  Signing; live third-party OAuth/WhatsApp accounts; Rust Anything size waiver; D11 container
+  runtime; GPUI lane; installed p4 byte-identity (G4); final 1.1.2/p5 tag approval.
+- `docs/FULL-REVIEW-AUDIT.md` updated: G2 fixed `6f22a5a`; G1/G3 applied `0b33c32` (CI run
+  pending); G5 manual/documented; G7 floor 1844 vs 1992 passed (unchanged); G8 Windows e2e
+  follow-ups recorded; G9 desktop perf/watchdog optional isolated follow-up; G10 remote SSH
+  documented-not-re-verified; owner-only table unchanged. `docs/FRONTEND-RUNTIME.md` RT-04 text
+  updated for the `/` redirect.
+
 ### Full-review / E2E zero-untested audit plan — `docs/FULL-REVIEW-AUDIT.md` (Jan 1, 2027 — Good B)
 - New doc `docs/FULL-REVIEW-AUDIT.md` (docs-only; brand-audit allowlisted via `docs/`): surface →
   evidence matrix (unit/integration tests, CI jobs, p4 isolated live verification, owner-only
   items), test inventory (150 test files / 1770 test attrs; 48 src files / 231 attrs; Tauri 27;
-  4 overlay vitest files / 14 cases; bridge `.mjs` + harness tests), gaps testable without owner
+  4 overlay vitest files / 13 cases; bridge `.mjs` + harness tests), gaps testable without owner
   decisions, owner-only table, and ordered final-gate checklist (Phase 0 code/docs → A static CI →
   B desktop/E2E → C release → D isolated live → E owner signoff).
-- Key gaps found: **G1** renderer overlay vitest files (4 files, 14 cases: `hermex-market`,
+- Key gaps found (status updated in the post-p4 section above: G2 fixed `6f22a5a`, G1/G3 applied
+  `0b33c32`, G5 manual/documented): **G1** renderer overlay vitest files (4 files, 13 cases: `hermex-market`,
   `use-sidebar-background-refresh`, `providers-settings.terminal-disconnect`,
   `update-progress`) are not run by any workflow (`desktop.yml` builds renderer, no vitest step);
   **G2** root-route bug under Good A (only `GET /` with `static_dir` tested); **G3**

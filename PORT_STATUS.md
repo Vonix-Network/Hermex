@@ -17,6 +17,9 @@ windows-install-e2e `53123103529` green on `1bb28cf`; isolated-profile live veri
 (Good A); installed binary on this host still `v1.1.2-p3-rs` (p4 byte-identity owner-side).
 Full review / zero-untested audit plan: `docs/FULL-REVIEW-AUDIT.md`.**
 Target `v1.1.2-p4-rs` is published; next gate is the final 1.1.2 audit (no p5 tag yet).
+**Post-release on `main` (not in the p4 tag):** root-route fix `6f22a5a` (CHANGELOG
+`## Unreleased`) and G1/G3 CI coverage `0b33c32`; CI runs pending the next push (see "Post-p4
+root-route fix + CI coverage gaps" below). `v1.1.2-p4-rs` remains tag commit `7891718`.
 
 - **Integration landed on `main` (Dec 31, 2026 — Good B): `7b48e75`** = merge of
   `integrate/p4` (`38ab9f9`) into `main` @ `eb96c0c` (Good A structured logging). Merged in
@@ -172,13 +175,34 @@ Target `v1.1.2-p4-rs` is published; next gate is the final 1.1.2 audit (no p5 ta
     (paths filter, docs-only). Post-release CI docs committed locally as `f7e0b07` (unpushed).
   - **Full-review / E2E zero-untested audit plan (Jan 1, 2027 — Good B):** new
     `docs/FULL-REVIEW-AUDIT.md` — surface→evidence matrix, test inventory (150 test files /
-    1770 attrs; src 231 attrs; Tauri 27; 4 overlay vitest files / 14 cases), testable gaps G1–G10
+    1770 attrs; src 231 attrs; Tauri 27; 4 overlay vitest files / 13 cases), testable gaps G1–G10
     (notably G1 overlay vitest not run by any workflow; G2 root-route bug under Good A; G3
     official-installer-e2e stale since `ba00833`; G4 installed p4 byte-identity pending; G5
     docs-check/parity scripts not in CI), owner-only items (SIWC provider-id, SignPath/Azure,
     live OAuth/WhatsApp accounts, size waiver, D11, GPUI, installed p4, final tag), and the
     ordered final-gate checklist. Stale top status headers corrected to p4 published in this
     commit. No feature files touched; no decisions taken.
+  - **Post-p4 root-route fix + CI coverage gaps (Jan 1, 2027 — Good A fix, Good B docs):**
+    - **Root-route fix `6f22a5a`** (`fix(web): redirect root to dashboard and serve
+      trailing-slash dashboard`; `src/web_server.rs`, `tests/web_server.rs`, `CHANGELOG.md`): `GET`/
+      `HEAD /` without `static_dir` → `302 Found` `location: /dashboard` preserving the query
+      string (`?token=` survives; redirect issues no cookie, protected `/dashboard` does auth);
+      `/dashboard/` is an authenticated alias of `/dashboard`; `static_dir` set still serves static
+      `index.html` at `/`. Regression test
+      `root_redirects_to_dashboard_and_trailing_slash_is_authenticated_dashboard` (web_server
+      20/20; lib 206/206; check/fmt PASS). Isolated before/after (`%TEMP%\hermex-root-route-18256\home`,
+      port 19129): before `/` 404 and `/dashboard/` 404; after `/` 302 → `/dashboard`, `/dashboard`
+      and `/dashboard/` 401 unauth / 200 HTML auth, `/?token=…` → 302 → 200 HTML + cookie,
+      `/api/health` unchanged. Old binary sha256 `5b646937…`, fixed `7a5d3959…`; spawned PIDs
+      15396/13644 stopped; owner PID 35756 untouched.
+    - **G1/G3 `0b33c32`** (`ci(workflows): run overlay vitest in desktop renderer; widen
+      installer-e2e triggers`): desktop `renderer` job gains `Run Hermex renderer overlay tests
+      (vitest)` (4 overlay files / 13 cases, `pnpm exec vitest run`); `official-installer-e2e.yml`
+      `pull_request` + `push` paths → `packaging/**` + workflow file. G5: parity docs-check
+      scripts need a pinned upstream checkout no `ci.yml` job checks out → manual/documented.
+      **CI runs pending next push**; p4 tag stays `7891718`; owner decisions unchanged (SIWC
+      provider-id, SignPath/Azure, live OAuth/WhatsApp accounts, size waiver, D11, GPUI, installed
+      p4 byte-identity, final tag).
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

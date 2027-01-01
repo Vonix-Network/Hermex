@@ -57,7 +57,7 @@ sha256 `b9553abd…bc7` lists `hermex` + `hermes-agent-rs` alias; alias tarball 
 |---|---|---|---|
 | Core engine / agent loop / tools | `src/agent.rs`, `src/tools/`, `tests/agent*.rs`, `tests/tool*.rs`, `tests/tools_*.rs` | Linux 1992 + Windows 1881 nextest; `release.yml` gate; agent-e2e `tools` 11 (+1 external) | verified |
 | CLI families / front door / profiles | `src/cli*.rs`, `tests/cli*.rs`, `tests/hermex_home.rs`, `tests/profiles.rs` | nextest both OS; runtime-harness `diff-cli --recorded` + `no-python-check`; agent-e2e `cli.families` 93, `config.migration` 23, `sessions` 5, `isolation` 3 | verified |
-| Web server / REST API | `src/web_server.rs` (229 `/api` references), `tests/web_server.rs`, `tests/web_api_routes.rs` (9), `tests/desktop_remaining.rs` (8) | nextest both OS; runtime-harness; isolated live (health/401, profiles, `/api/providers/oauth`, `/api/logs`, `/api/diagnostics/export`) | verified, **open root-route bug under Good A (G2)** |
+| Web server / REST API | `src/web_server.rs` (229 `/api` references), `tests/web_server.rs` (20 tests incl. `root_redirects_to_dashboard_and_trailing_slash_is_authenticated_dashboard`), `tests/web_api_routes.rs` (9), `tests/desktop_remaining.rs` (8) | nextest both OS; runtime-harness; isolated live (health/401, profiles, `/api/providers/oauth`, `/api/logs`, `/api/diagnostics/export`); **G2 root-route fix `6f22a5a`** (302 `/` → `/dashboard` preserving query, `/dashboard/` authenticated alias, static_dir unchanged; before/after isolated probes + web_server 20/20; CI pending push) | verified (G2 fixed in `6f22a5a`; CI on the fix commit pending push) |
 | Gateway JSON-RPC / WebSocket / tickets | `src/gateway*`, `tests/gateway*.rs` (9 files incl. `gateway_core`, `gateway_provider_turn`, `gateway_winpipe`) | nextest both OS; agent-e2e `gateway` 8; runtime-harness gateway checks | verified |
 | Providers (catalog, OAuth, custom endpoints, routing) | `tests/provider_*.rs` (19 files; `provider_siwc` 25, `provider_auth_flows`, `provider_catalog`, `provider_plugin`, `provider_hosted`, …) | nextest both OS; agent-e2e `providers.custom` 59, `providers.deploy_tls` 4; isolated live OAuth catalog all `signed_out` + legacy `openai-codex` device flow intact | verified for local/fixture paths; live third-party accounts owner-only (G9) |
 | SIWC (ChatGPT plan OAuth) | `src/provider/siwc.rs`, `tests/provider_siwc.rs` (25) | nextest both OS; `p4_integration` SIWC token-store isolation; isolated live legacy flow check | verified fixture/protocol; live owner sign-in owner-only (G9); provider-id sharing owner decision (G11) |
@@ -66,44 +66,53 @@ sha256 `b9553abd…bc7` lists `hermex` + `hermes-agent-rs` alias; alias tarball 
 | Bug B version skew | `tests/p4_integration.rs::bug_b_*` (3), `tests/cli_families2.rs` skew fixture, `tests/update_windows.rs` (4) | nextest both OS; agent-e2e `update.install` 19 (+1 external) | verified |
 | Renderer saturation | `src/web_git.rs`, `src/cron/store.rs`, `src/persistence.rs`, `src/web_profiles.rs` tests; `tests/p4_integration.rs::renderer_saturation_*` (2) | nextest both OS; isolated live health/profiles checks | verified |
 | Structured logging / redaction / panic / diagnostics | `src/logging.rs` (8 tests), `tests/cli_families2.rs::debug_bundle_exports_redacted_diagnostics_zip`, `tests/web_api_routes.rs::logs_route_reads_structured_log…`, `docs/logging.md` | nextest both OS; isolated live (JSONL `request_id`/hashed `session_id`, zero planted secret/prompt hits, `/api/logs`, HTTP+CLI diagnostics zips) | verified; panic-hook/rotation/frontend forwarding are unit-tested, not re-exercised live in p4 |
-| Animated update screen | `src/cli/update.rs` 2 progress tests; `desktop/tauri/src/shell.rs`; `desktop/bridge/desktop-bridge.test.mjs` onProgress assertions; `desktop/renderer-patches/.../update-progress.test.ts` | nextest both OS; bridge `.mjs` in desktop renderer job; **overlay vitest not run (G1)** | partial (G1) |
+| Animated update screen | `src/cli/update.rs` 2 progress tests; `desktop/tauri/src/shell.rs`; `desktop/bridge/desktop-bridge.test.mjs` onProgress assertions; `desktop/renderer-patches/.../update-progress.test.ts` | nextest both OS; bridge `.mjs` in desktop renderer job; overlay vitest step added to `desktop.yml` `renderer` job in `0b33c32` (G1; CI run pending push) | verified in tests; overlay vitest CI run pending push (G1 in `0b33c32`) |
 | Desktop shell (Tauri v2) | `desktop/tauri/src/*.rs` (27 tests) | CI job `Desktop Tauri tests (Windows)` 27 passed; desktop `Hermex desktop (Tauri v2, Windows)` job: build, packaged smoke (window, WebView2, close), packaged chat/restart (`windows-desktop-chat.ps1`) | verified |
-| Desktop renderer overlay + bridge | 54 overlay files; bridge `.mjs` tests; `scripts/harness/contract_inventory.mjs`, `bridge_probe.mjs`, `audit-bridge-contract.mjs` | desktop `renderer` job: overlay apply, `node --test` (5 tests: stream-fixture, renderer-chat-driver, brand patch, bridge), vite build, brand patch, embed bridge; runtime-harness runs contract inventory + bridge probe + audit script | verified; overlay vitest missing (G1) |
+| Desktop renderer overlay + bridge | 54 overlay files; bridge `.mjs` tests; `scripts/harness/contract_inventory.mjs`, `bridge_probe.mjs`, `audit-bridge-contract.mjs`; 4 overlay vitest files / 13 cases (`hermex-market` 2, `use-sidebar-background-refresh` 2, `providers-settings.terminal-disconnect` 2, `update-progress` 7) | desktop `renderer` job: overlay apply, `node --test` (5 tests: stream-fixture, renderer-chat-driver, brand patch, bridge), vite build, brand patch, embed bridge, **G1 overlay vitest step** (`0b33c32`; CI run pending push); runtime-harness runs contract inventory + bridge probe + audit script | verified; G1 in `0b33c32`, CI run pending push |
 | Desktop UI E2E | `scripts/harness/agent_e2e.py`, `desktop_e2e.mjs` | desktop `Agent end-to-end coverage` job: 13/13 surfaces, 303 checks, 0 failed, 3 external (`owner-accounts`, `azure-signing`, `whatsapp-accounts`); `desktop.ui` 61 | verified |
 | Update / install (Windows) | `tests/update_windows.rs` (4), `tests/windows_packaging.rs` (10), `tests/bundle_state_compat.rs` | nextest both OS; `windows-install-e2e` run `53123103529` (install, reinstall, cross-version upgrade from pinned `v1.0.8-p9-rs`, keep/purge uninstall, dummy Hermes isolation); agent-e2e `update.install` 19 | verified; MSIX/Autostart/Tray/real-Hermes install not in e2e (documented follow-up) |
-| Official one-liner installer | `packaging/bootstrap/**`, `packaging/windows/install.ps1`, `packaging/linux/install.sh` | `official-installer-e2e.yml` last run `52376660581` on `ba00833` (2026-12-28), **before** `install.ps1`/`install.sh` changed at `83a0d9e` (2026-12-29) | gap G3 |
-| Packaging / Docker | `tests/packaging.rs` | nextest both OS | contract only; container runtime not run (G14) |
+| Official one-liner installer | `packaging/bootstrap/**`, `packaging/windows/install.ps1`, `packaging/linux/install.sh` | `official-installer-e2e.yml` last run `52376660581` on `ba00833` (2026-12-28), **before** `install.ps1`/`install.sh` changed at `83a0d9e` (2026-12-29); G3 push/pull_request paths widened to `packaging/**` + workflow file in `0b33c32` (CI run pending push; manual `gh workflow run official-installer-e2e.yml --ref main` still to do on final head) | gap G3 — paths fixed in `0b33c32`, e2e re-run pending |
+| Packaging / Docker | `tests/packaging.rs` | nextest both OS | contract only; container runtime not run (D11) |
 | Skills / MCP / plugins / cron / memory / media / messaging / delegate / platforms | `tests/skills*.rs`, `mcp_*.rs`, `plugin_*.rs`, `cron*.rs`, `media*.rs`, `platform*.rs`, `delegate*.rs`, etc. | nextest both OS; agent-e2e `tools` 11, `messaging` 4, `nous.router` 10 | verified |
-| Parity / ratchets | `scripts/parity/*` | CI jobs: Rust fmt, Cargo deny, Brand audit ratchet (235/231), Clippy ratchet, Latency benchmarks ratchet, test-count ratchet (baseline passed 1844); runtime-harness `diff-cli --recorded` (18/18), `no-python-check`, contract inventory 0 gaps | verified; `docs-check.sh`/`audit.py`/`gate.sh` not in CI (G5) |
+| Parity / ratchets | `scripts/parity/*` | CI jobs: Rust fmt, Cargo deny, Brand audit ratchet (235/231), Clippy ratchet, Latency benchmarks ratchet, test-count ratchet (floor passed 1844; Linux current 1992 passed / 1 skipped); runtime-harness `diff-cli --recorded` (18/18), `no-python-check`, contract inventory 0 gaps | verified; `docs-check.sh`/`audit.py`/`gate.sh` manual/documented (G5); test-count baseline is a floor (G7) |
 | Release pipeline / assets | `.github/workflows/release.yml`, `desktop.yml` `attach-release` | p4 tag runs `53118776709` + `53118776685`; 7 assets verified (sidecars + `SHA256SUMS` OK; unified exe inside zip) | verified |
 | Installed binary on owner host | — | p4 release assets verified; installed binary on this host is still `v1.1.2-p3-rs` (`747ed3ab…`) per `PORT_STATUS.md` "Pinned identity" | owner/manual (G4) |
 | Docs / status accuracy | `PORT_STATUS.md`, `MINIMAX-TASKLIST.md`, `CHANGELOG.md`, `docs/INTEGRATION-RUNBOOK.md` | p4 published + verified recorded; top-of-file status headers were stale at audit time | gap G6 (fixed in the same docs commit where noted) |
 
 ## 3. Gaps that are testable without owner decisions (ordered for the final gate)
 
-- **G1 — Renderer overlay vitest files are not executed by any workflow.** 4 files / 14 cases
-  (`desktop/renderer-patches/apps/desktop/src/app/capabilities/market/hermex-market.test.tsx` 3,
+- **G1 — Renderer overlay vitest files were not executed by any workflow — APPLIED in `0b33c32`
+  (CI run pending push).** 4 files / 13 cases (`desktop/renderer-patches/apps/desktop/src/app/capabilities/market/hermex-market.test.tsx` 2,
   `.../chat/sidebar/use-sidebar-background-refresh.test.tsx` 2,
   `.../settings/providers-settings.terminal-disconnect.test.tsx` 2,
-  `.../lib/update-progress.test.ts` 7). `desktop.yml` `renderer` applies the overlay and runs
-  `vite build` but never runs `vitest`. **Action:** add a `vitest run` step in the desktop
-  `renderer` job after overlay apply (upstream workspace has the test runner), covering those 4
-  files (and the upstream provider/sidebar suites they replace); record the pass count. This is
-  the largest remaining untested p4 UI logic (animated-update state mapping, terminal-free
-  provider settings, market page, sidebar refresh).
-- **G2 — Reported webserver root-route bug (Good A reproducing).** Existing `tests/web_server.rs`
-  covers `GET /` only with `static_dir = Some(...)`
-  (`static_assets_have_mime_head_support_and_traversal_is_refused`). **Action:** land the fix
-  with a failing-before/passing-after regression test (in `tests/web_server.rs` or
-  `tests/web_api_routes.rs`) covering the reported root route, and confirm no sibling root/
-  dashboard route is left untested; then CI green on the fix commit.
-- **G3 — `official-installer-e2e` is stale.** Last run `52376660581` on `ba00833`
-  (2026-12-28T20:13:51Z, success); `packaging/windows/install.ps1` and
-  `packaging/linux/install.sh` changed later at `83a0d9e` (2026-12-29). Also the workflow's
-  `push` path filter only watches `packaging/bootstrap/**` (not `install.ps1`/`install.sh`, which
-  are only in the `pull_request` filter). **Action:** `gh workflow run official-installer-e2e.yml`
-  on the final main head (or fix the push path filter) and record the run; verify the Windows
-  PowerShell 5.1 and Linux sh one-liners pass against the published p4 assets.
+  `.../lib/update-progress.test.ts` 7). `desktop.yml` `renderer` job now has the step
+  "Run Hermex renderer overlay tests (vitest)" after "Embed Hermex desktop bridge": checks the 4
+  overlay files exist under `upstream/apps/desktop` and runs
+  `pnpm exec vitest run <4 paths>` (upstream workspace: Node 26, pnpm 12, vitest 4.1.12,
+  @testing-library/react, jsdom, `@` alias; `CI` set so no worker-slot Python helper).
+  Committed as **`0b33c32`** `ci(workflows): run overlay vitest in desktop renderer; widen
+  installer-e2e triggers` (+ CHANGELOG); not yet pushed — CI run on the final head pending
+  (expected job: `desktop` → `renderer (upstream v1.1.1 React UI)`).
+- **G2 — FIXED (`6f22a5a`).** `fix(web): redirect root to dashboard and serve trailing-slash
+  dashboard` (`6f22a5a5169733f1c2d8466986b875c2969d4e96`): `GET`/`HEAD /` without `static_dir`
+  returns `302 Found` `location: /dashboard` preserving the query string (`?token=` survives;
+  redirect issues no cookie — protected `/dashboard` target does auth), `/dashboard/` serves the
+  same authenticated dashboard as `/dashboard`, `static_dir` set still serves static
+  `index.html` at `/`; new regression test
+  `root_redirects_to_dashboard_and_trailing_slash_is_authenticated_dashboard` in
+  `tests/web_server.rs` (web_server 20/20; `cargo test --lib` 206/206; fmt PASS; isolated
+  before/after probes on port 19129, `%TEMP%\hermex-root-route-18256\home`, old binary sha256
+  `5b646937…` vs fixed binary `7a5d3959…`, owner PID 35756 untouched, spawned PIDs 15396/13644
+  stopped). CHANGELOG `## Unreleased` bullet. CI on `6f22a5a` pending push.
+- **G3 — `official-installer-e2e` stale + path filter — paths widened in `0b33c32`; run
+  pending.** Last run `52376660581` on `ba00833` (2026-12-28T20:13:51Z, success);
+  `packaging/windows/install.ps1` and `packaging/linux/install.sh` changed later at `83a0d9e`
+  (2026-12-29). `0b33c32` widens both `pull_request` and `push` paths to `packaging/**` +
+  `.github/workflows/official-installer-e2e.yml` (no job steps/inputs changed; `workflow_dispatch`
+  unchanged). **Still to do:** manual `gh workflow run official-installer-e2e.yml --ref main` on
+  the final head and record the run (Windows PowerShell 5.1 + Linux sh one-liners; note the
+  workflow pulls the live `https://hermex.vonix.network/installer` route, which serves main's
+  bootstrap + latest release).
 - **G4 — Installed-binary byte-identity for p4 not yet done.** The owner host still runs
   installed `v1.1.2-p3-rs`; p4 release exe sha256 is `65b10c20a3c2f5ba1bb3b92973b33796dd88c8492ccc0b7a48959fc0f9daa2ec`.
   **Action (owner or isolated copy, never touching the owner's running process):** update/install
@@ -111,38 +120,49 @@ sha256 `b9553abd…bc7` lists `hermex` + `hermes-agent-rs` alias; alias tarball 
   confirm `hermex --version` reports `Hermex v1.1.2-p4-rs` and the installed exe sha256 equals the
   published zip's `hermex.exe`. (The existing `windows-install-e2e` proves the install/upgrade
   mechanics from a pinned older release, not p3→p4 byte identity.)
-- **G5 — Parity/docs scripts not in CI.** `scripts/parity/docs-check.sh` (drift-check, port-map,
-  rules, cli-coverage, reconcile-obligations), `scripts/parity/gate.sh`, `scripts/parity/audit.py`
-  are not invoked by any workflow (only `test-count.py`, `clippy-ratchet.py`, `brand-audit.py`,
-  `diff-cli.py`, `no-python-check.sh` are). **Action:** either add a docs-check step to CI using
-  the pinned upstream checkout already cloned in `runtime-harness` (currently v1.0.8 desktop
-  oracle, not the v1.1.0 parity snapshot the script expects) or record a manual run on the final
-  head with the correct `--upstream` path.
+- **G5 — Parity/docs scripts not in CI — MANUAL/DOCUMENTED.** `scripts/parity/docs-check.sh`
+  (drift-check, port-map, rules, cli-coverage, reconcile-obligations), `scripts/parity/gate.sh`,
+  `scripts/parity/audit.py` are not invoked by any workflow (only `test-count.py`,
+  `clippy-ratchet.py`, `brand-audit.py`, `diff-cli.py`, `no-python-check.sh` are). They depend
+  on a pinned upstream v1.1.1 checkout (`parity/UPSTREAM-PIN.json` commit `4f1989…`), which is
+  not cloned in any ci.yml job (runtime-harness clones the v1.0.8 desktop oracle only).
+  Additionally `scripts/parity/parity_lib.py` still hard-codes `UPSTREAM_TAG = "v1.1.0"` while
+  the pin is `v1.1.1`, and `parity/{PORT-MAP,CLI-COVERAGE,OBLIGATIONS-RECONCILED}.md` headers
+  still say `v1.1.0` (not regenerated after `e44ba88`), so `docs-check.sh` would fail on drift
+  today even with a v1.1.1 checkout. **Action:** treat as manual/documented for this gate — record
+  a manual run on the final head only if the parity refresh is done; do not wire into CI without
+  the refresh. (`gate.sh` is `--offline` + flock for a shared host; CI already runs the equivalent
+  fmt/check/all-targets jobs.) Good A's G5 finding is recorded in `CHANGELOG.md` (`0b33c32`): the
+  scripts need a pinned upstream checkout that no `ci.yml` job checks out, so they stay a
+  manual/dev check rather than a CI step.
 - **G6 — Stale status headers.** `PORT_STATUS.md` opened with "v1.1.2-p4-rs — candidate (in
   progress; NOT published)" and "latest release tag `v1.1.2-p3-rs`"; `MINIMAX-TASKLIST.md`
   "Current repo state" still said HEAD `74ab01b` and latest release p3. **Action:** correct them
   as part of the final-gate docs commit (done in the commit that added this file for
   `PORT_STATUS.md` top section/pinned identity and `MINIMAX-TASKLIST.md` "Current repo state").
   Also tick the `docs/INTEGRATION-RUNBOOK.md` §6 post-merge checklist with evidence at the gate.
-- **G7 — `parity/test-counts.json` is a floor, not exact.** Baseline `passed: 1844` vs current
-  Linux 1992 passed (1 skipped). Not a failure; **action:** optionally refresh the baseline at
-  the final gate so a regression from 1992 would be caught.
-- **G8 — Windows e2e follow-ups recorded by the workflow itself.** `windows-install-e2e` log
-  states: "Code signing/Authenticode, MSIX, -Autostart/-Tray opt-in paths, real Hermes
-  installation, and provider/network flows remain follow-up coverage." **Action:** decide at the
-  gate whether any of these is in scope for 1.1.2 (they are recorded, not hidden).
-- **G9 — Live watchdog hang/reload and desktop perf baseline.** `docs/DESKTOP-PERF.md` says
-  harness + methodology in place, Windows-host numbers pending; `HANDOFF-WINDOWS-AGENT-p4.md`
-  lists "live watchdog validation on Windows (unit-tested detection; needs a real hang/reload
-  test)" and "slow-boot live measurement". **Action:** optional isolated run of
-  `scripts/desktop-perf/measure-desktop.ps1` and a controlled watchdog hang test; record numbers
-  or explicitly defer with owner approval.
-- **G10 — Remote SSH live proof not re-run for p4.** Live remote checks (`conn-2`, profile
-  `murphy`) are documented for `v1.1.1-rs`/p3 in `docs/APP-FUNCTIONAL-SWEEP.md` and
-  `PORT_STATUS.md`; p4 isolated verification did not include a live SSH remote. Loopback/SSH unit
-  tests (`tests/terminal_remote.rs`, `terminal_ssh.rs`) run on CI. **Action:** re-run the remote
-  `echo` check on an isolated profile if remote access is available; otherwise mark as
-  documented-not-re-verified for p4.
+- **G7 — `parity/test-counts.json` is a floor, not exact — RECORDED.** Baseline `passed: 1844` vs
+  current Linux 1992 passed (1 skipped). Not a failure; baseline left unchanged. **Action:**
+  optionally refresh the baseline at the final gate so a regression from 1992 would be caught.
+- **G8 — Windows e2e follow-ups recorded by the workflow itself — RECORDED, not hidden.**
+  `windows-install-e2e` log states: "Code signing/Authenticode, MSIX, -Autostart/-Tray opt-in
+  paths, real Hermes installation, and provider/network flows remain follow-up coverage."
+  **Action:** decide at the gate whether any of these is in scope for 1.1.2.
+- **G9 — Live watchdog hang/reload and desktop perf baseline — DOCUMENTED FOLLOW-UP / OPTIONAL.**
+  `docs/DESKTOP-PERF.md` says harness + methodology in place, Windows-host numbers pending;
+  `HANDOFF-WINDOWS-AGENT-p4.md` lists "live watchdog validation on Windows (unit-tested
+  detection; needs a real hang/reload test)" and "slow-boot live measurement". Isolated
+  candidates exist (`scripts/desktop-perf/measure-desktop.ps1` refuses to run if another
+  `hermex-desktop` is active; the harness uses hidden/isolated profiles/Cdp port 9223), but they
+  exercise owner-facing Windows desktop surfaces and were **not run**. **Action:** optional
+  isolated run (never touching owner processes/browser) or explicitly defer with owner approval;
+  record numbers/decision.
+- **G10 — Remote SSH live proof not re-run for p4 — DOCUMENTED-NOT-RE-VERIFIED.** Live remote
+  checks (`conn-2`, profile `murphy`) are documented for `v1.1.1-rs`/p3 in
+  `docs/APP-FUNCTIONAL-SWEEP.md` and `PORT_STATUS.md`; p4 isolated verification did not include a
+  live SSH remote. Loopback/SSH unit tests (`tests/terminal_remote.rs`, `terminal_ssh.rs`) run on
+  CI. **Action:** re-run the remote `echo` check on an isolated profile if remote access is
+  available; otherwise record as documented-not-re-verified for p4 (done here).
 
 ## 4. Owner-only / manual items (record, do not decide)
 
@@ -163,10 +183,15 @@ sha256 `b9553abd…bc7` lists `hermex` + `hermes-agent-rs` alias; alias tarball 
 Each item needs observed output on the final head, not assumption.
 
 **Phase 0 — code & docs complete**
-- [ ] G2 root-route fix landed with regression test; CI green on the fix commit.
-- [ ] G1 renderer overlay vitest step added to `desktop.yml` and green (4 files / 14 cases).
-- [ ] G6 status headers + `docs/INTEGRATION-RUNBOOK.md` §6 checklist updated; CHANGELOG entry
-      for the fix(es) added; no orphan fragments.
+- [x] G2 root-route fix landed in `6f22a5a` with regression test
+      `root_redirects_to_dashboard_and_trailing_slash_is_authenticated_dashboard` (web_server 20/20,
+      lib 206/206, fmt PASS, isolated before/after on port 19129); CHANGELOG `## Unreleased` entry.
+      **CI on the fix commit still pending push.**
+- [ ] G1 renderer overlay vitest step added to `desktop.yml` in `0b33c32` and green on CI
+      (4 files / 13 cases) — run pending push.
+- [x] G6 status headers corrected (`PORT_STATUS.md` top + Pinned identity, `MINIMAX-TASKLIST.md`
+      "Current repo state"); `docs/INTEGRATION-RUNBOOK.md` §6 checklist to tick at the gate; CHANGELOG
+      entries added for p4, G2 root-route fix, and pending G1/G3 commit.
 - [ ] `git status --short` shows only the 3 intentionally-untracked files (`HANDOFF-MOVE.md`,
       `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`).
 
@@ -182,8 +207,14 @@ Each item needs observed output on the final head, not assumption.
       Windows build, packaged smoke, packaged chat/restart, agent-e2e 13/13 surfaces, 0 failed,
       3 external only.
 - [ ] `windows-install-e2e` green on final main head.
-- [ ] G3 `official-installer-e2e` dispatched and green (Windows PS 5.1 + Linux sh one-liners).
-- [ ] G5 docs-check/parity scripts: run or CI step recorded.
+- [ ] G3 `official-installer-e2e` paths widened to `packaging/**` (applied pending commit/push) and
+      dispatched + green on final main head (Windows PS 5.1 + Linux sh one-liners).
+- [ ] G5 docs-check/parity scripts: manual/documented for this gate (depends on pinned upstream
+      v1.1.1 checkout + parity refresh not done); record manual run only if refreshed.
+- [ ] G7 test-count baseline unchanged (floor 1844; Linux 1992 passed); optionally refresh at gate.
+- [ ] G8 Windows e2e follow-ups (MSIX/Autostart/Tray/real Hermes/provider-network) decided in/out;
+      G9 desktop perf + live watchdog optional isolated run or owner deferral; G10 remote SSH live
+      proof documented-not-re-verified (or re-run isolated).
 
 **Phase C — release (if a new tag is cut)**
 - [ ] Annotated tag on final pushed main head; `build-release` + `desktop` tag runs green.

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Fix update-progress `isUpdateStage('error')` false — the new G1 vitest step caught a real bug**:
+  `desktop/renderer-patches/apps/desktop/src/lib/update-progress.ts` `isUpdateStage` accepted
+  only the non-error `UPDATE_STAGE_ORDER` (`prepare`, `fetch`, `update`, `restart`, `done`), so
+  `useUpdateProgressStream` (`update-progress-screen.tsx:190`) filtered out every `error`
+  progress event emitted by the updater (`desktop/tauri/src/shell.rs` `parse_update_progress`
+  emits `stage: "error"` with the real message). The update screen could therefore never show
+  the failure message from the live stream. Fixed by adding `UPDATE_STAGE_VALUES` =
+  `[...UPDATE_STAGE_ORDER, 'error']` and validating against it while keeping
+  `UPDATE_STAGE_ORDER` as the non-error progress progression (`reachedStages` still iterates
+  insertion order and now includes a streamed `error` row; `failureMessage` is reachable).
+  Also normalized the double-CR (`\r\r\n`) line endings in
+  `update-progress.ts`, `update-progress.test.ts`, and `update-progress-screen.tsx` to CRLF and
+  added `keeps a streamed error stage in the reached list so the failure can reach the screen`
+  to `update-progress.test.ts`. Locally verified with Bun: the module imports, `isUpdateStage('error')`
+  is `true`, `reachedStages` keeps the `error` row, `failureMessage` returns the streamed error
+  text, and the test file transpiles; the desktop `renderer` vitest step confirms on the next CI
+  push (no Node/npm on this host).
+
 - **CI coverage for renderer overlay tests + official installer-e2e triggers (G1, G3 from
   `docs/FULL-REVIEW-AUDIT.md`)**:
   - `.github/workflows/desktop.yml` `renderer` job: added a `Run Hermex renderer overlay tests

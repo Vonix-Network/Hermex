@@ -117,10 +117,7 @@ async fn http_request(
     let mut stream = tokio::net::TcpStream::connect(addr)
         .await
         .expect("connect loopback listener");
-    stream
-        .write_all(head.as_bytes())
-        .await
-        .expect("write head");
+    stream.write_all(head.as_bytes()).await.expect("write head");
     if !body_bytes.is_empty() {
         stream.write_all(&body_bytes).await.expect("write body");
     }
@@ -182,7 +179,14 @@ async fn bug_a_profile_scoped_sessions_and_sidebar_never_cross_profiles() {
     let api = runtime.desktop_api();
 
     // The raw listener serves the same data with real Bearer auth on an ephemeral port.
-    let (status, health) = http_request(runtime.local_addr(), "GET", "/api/health", runtime.token(), None).await;
+    let (status, health) = http_request(
+        runtime.local_addr(),
+        "GET",
+        "/api/health",
+        runtime.token(),
+        None,
+    )
+    .await;
     assert_eq!(status, 200);
     assert_eq!(health["status"], "ok");
     assert_eq!(health["profile"], "default");
@@ -315,7 +319,11 @@ async fn bug_a_profile_scoped_sessions_and_sidebar_never_cross_profiles() {
     assert_eq!(set["ok"], true);
     assert_eq!(set["active"], "murphy");
     assert_eq!(home.active_profile().unwrap().as_deref(), Some("murphy"));
-    let read = ok_value(api.request("GET", "/api/profiles/active", None).await.unwrap());
+    let read = ok_value(
+        api.request("GET", "/api/profiles/active", None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(read["active"], "murphy");
     assert_eq!(read["current"], "default");
 
@@ -366,13 +374,19 @@ fn bug_b_version_skew_distinguishes_restart_from_repair() {
     assert!(newer.swap_pending, "{newer:?}");
     assert!(!newer.out_of_sync, "{newer:?}");
     let guidance = newer.guidance().expect("swap guidance");
-    assert!(guidance.contains("Restart Hermex to load the update"), "{guidance}");
+    assert!(
+        guidance.contains("Restart Hermex to load the update"),
+        "{guidance}"
+    );
 
     let older = operations::version_skew("1.1.2-p3-rs", Some("1.1.2-p2-rs"));
     assert!(!older.swap_pending, "{older:?}");
     assert!(older.out_of_sync, "{older:?}");
     let guidance = older.guidance().expect("repair guidance");
-    assert!(guidance.contains("Reinstall or repair Hermex"), "{guidance}");
+    assert!(
+        guidance.contains("Reinstall or repair Hermex"),
+        "{guidance}"
+    );
 
     let same = operations::version_skew("1.1.2-p3-rs", Some("v1.1.2-p3-rs"));
     assert!(!same.swap_pending && !same.out_of_sync, "{same:?}");
@@ -387,18 +401,15 @@ fn bug_b_version_skew_distinguishes_restart_from_repair() {
         operations::parse_version_output("Hermex v1.1.2-p3-rs (2026.9.24) · stable"),
         Some("1.1.2-p3-rs".to_owned())
     );
-    assert_eq!(
-        operations::parse_version_output("hermes-agent 1.1.2"),
-        None
-    );
+    assert_eq!(operations::parse_version_output("hermes-agent 1.1.2"), None);
 }
 
 #[test]
 fn bug_b_offline_update_preflight_carries_skew_fields() {
     let root = IsolatedRoot::new("preflight");
     let home = root.home();
-    let report = operations::update_preflight(&home, "check", None, None, true)
-        .expect("update preflight");
+    let report =
+        operations::update_preflight(&home, "check", None, None, true).expect("update preflight");
     let parsed: Value = serde_json::from_str(&report).expect("preflight JSON");
     assert_eq!(parsed["command"], "update");
     assert_eq!(parsed["mode"], "check");
@@ -686,35 +697,23 @@ fn cron_orphaned_running_record_is_interrupted_and_live_record_is_preserved() {
 
         // Pause / resume round trip.
         let paused = ok_value(
-            api.request(
-                "POST",
-                &format!("/api/cron/jobs/{job_id}/pause"),
-                None,
-            )
-            .await
-            .unwrap(),
+            api.request("POST", &format!("/api/cron/jobs/{job_id}/pause"), None)
+                .await
+                .unwrap(),
         );
         assert_eq!(paused["enabled"], false);
         let resumed = ok_value(
-            api.request(
-                "POST",
-                &format!("/api/cron/jobs/{job_id}/resume"),
-                None,
-            )
-            .await
-            .unwrap(),
+            api.request("POST", &format!("/api/cron/jobs/{job_id}/resume"), None)
+                .await
+                .unwrap(),
         );
         assert_eq!(resumed["enabled"], true);
 
         // Runs route returns the reconciled ledger (orphan → interrupted).
         let runs = ok_value(
-            api.request(
-                "GET",
-                &format!("/api/cron/jobs/{job_id}/runs"),
-                None,
-            )
-            .await
-            .unwrap(),
+            api.request("GET", &format!("/api/cron/jobs/{job_id}/runs"), None)
+                .await
+                .unwrap(),
         );
         let rows = runs["runs"].as_array().unwrap();
         // The orphan job id differs from the new job, so its record is not in this job's runs;
@@ -728,10 +727,13 @@ fn cron_orphaned_running_record_is_interrupted_and_live_record_is_preserved() {
     assert_eq!(records.len(), 1, "{ledger_after}");
     assert_eq!(records[0]["status"], "interrupted", "{ledger_after}");
     assert!(records[0]["ended_at"].is_string(), "{ledger_after}");
-    assert!(records[0]["error"]
-        .as_str()
-        .unwrap_or("")
-        .contains("interrupted"), "{ledger_after}");
+    assert!(
+        records[0]["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("interrupted"),
+        "{ledger_after}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -748,9 +750,15 @@ fn siwc_token_store_is_isolated_from_hermes_api_keys() {
     // load, and the Hermex store must not be written under `~/.hermes`.
     let store = OAuthTokenStore::new(&home, "openai-codex", TokenLayout::Nested);
     assert_eq!(store.path(), home.home.join("auth.json"));
-    let tokens = OAuthTokens::new("siwc-access-fixture", Some("siwc-refresh-fixture".into()), None)
-        .with_token_type("Bearer")
-        .with_scope(Some("openid profile email offline_access resource.invoke chatgpt.tokens.use.direct".into()));
+    let tokens = OAuthTokens::new(
+        "siwc-access-fixture",
+        Some("siwc-refresh-fixture".into()),
+        None,
+    )
+    .with_token_type("Bearer")
+    .with_scope(Some(
+        "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct".into(),
+    ));
     store.save(&tokens).expect("save siwc token");
 
     let loaded = store.load().expect("load").expect("token present");
@@ -759,18 +767,27 @@ fn siwc_token_store_is_isolated_from_hermes_api_keys() {
         loaded.refresh_token().map(|secret| secret.expose()),
         Some("siwc-refresh-fixture")
     );
-    assert!(loaded.scope().unwrap_or("").contains("chatgpt.tokens.use.direct"));
+    assert!(loaded
+        .scope()
+        .unwrap_or("")
+        .contains("chatgpt.tokens.use.direct"));
 
     // Removing/ignoring OpenAI API keys from the process env does not affect the stored token.
-    let raw: Value = serde_json::from_str(
-        &fs::read_to_string(home.home.join("auth.json")).expect("auth.json"),
-    )
-    .expect("auth.json JSON");
-    assert_eq!(raw["providers"]["openai-codex"]["tokens"]["access_token"], "siwc-access-fixture");
+    let raw: Value =
+        serde_json::from_str(&fs::read_to_string(home.home.join("auth.json")).expect("auth.json"))
+            .expect("auth.json JSON");
+    assert_eq!(
+        raw["providers"]["openai-codex"]["tokens"]["access_token"],
+        "siwc-access-fixture"
+    );
 
     // The Hermex store lives under the isolated root, not the owner's real home.
     assert!(home.home.join("auth.json").is_file());
-    assert!(!home.home.join("auth.json").to_string_lossy().contains(".hermes"));
+    assert!(!home
+        .home
+        .join("auth.json")
+        .to_string_lossy()
+        .contains(".hermes"));
 }
 
 // ---------------------------------------------------------------------------
@@ -784,7 +801,11 @@ async fn provider_oauth_catalog_reflects_real_stored_login_state() {
     let runtime = WebServer::new(config(&home)).bind().await.expect("bind");
     let api = runtime.desktop_api();
 
-    let before = ok_value(api.request("GET", "/api/providers/oauth", None).await.unwrap());
+    let before = ok_value(
+        api.request("GET", "/api/providers/oauth", None)
+            .await
+            .unwrap(),
+    );
     let providers = before["providers"].as_array().unwrap();
     let codex = providers
         .iter()
@@ -796,9 +817,17 @@ async fn provider_oauth_catalog_reflects_real_stored_login_state() {
     // logged_in (no mock/static state).
     let store = OAuthTokenStore::new(&home, "openai-codex", TokenLayout::Nested);
     store
-        .save(&OAuthTokens::new("access-fixture", Some("refresh-fixture".into()), None))
+        .save(&OAuthTokens::new(
+            "access-fixture",
+            Some("refresh-fixture".into()),
+            None,
+        ))
         .expect("save token");
-    let after = ok_value(api.request("GET", "/api/providers/oauth", None).await.unwrap());
+    let after = ok_value(
+        api.request("GET", "/api/providers/oauth", None)
+            .await
+            .unwrap(),
+    );
     let codex = after["providers"]
         .as_array()
         .unwrap()
@@ -837,7 +866,11 @@ async fn isolated_server_uses_ephemeral_non_default_port_and_rejects_bad_auth() 
     let addr = runtime.local_addr();
     assert!(addr.ip().is_loopback());
     assert_ne!(addr.port(), 0);
-    assert_ne!(addr.port(), 9119, "must not collide with `hermex serve` default");
+    assert_ne!(
+        addr.port(),
+        9119,
+        "must not collide with `hermex serve` default"
+    );
 
     let (status, _) = http_request(addr, "GET", "/api/health", "wrong-token", None).await;
     assert_eq!(status, 401, "bad bearer token rejected by the listener");
@@ -871,8 +904,14 @@ fn isolated_profile_home_is_not_the_owner_home() {
     let names = hermes_agent_rs::profile_lifecycle::list_profiles(&root.root).unwrap();
     assert_eq!(names, vec!["default".to_owned(), "murphy".to_owned()]);
     // Sticky active marker helper clears on `default`.
-    assert_eq!(home::set_active_profile(&root.root, "murphy").unwrap(), "murphy");
+    assert_eq!(
+        home::set_active_profile(&root.root, "murphy").unwrap(),
+        "murphy"
+    );
     assert_eq!(home.active_profile().unwrap().as_deref(), Some("murphy"));
-    assert_eq!(home::set_active_profile(&root.root, "default").unwrap(), "default");
+    assert_eq!(
+        home::set_active_profile(&root.root, "default").unwrap(),
+        "default"
+    );
     assert_eq!(home.active_profile().unwrap(), None);
 }

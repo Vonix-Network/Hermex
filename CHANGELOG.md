@@ -1,6 +1,32 @@
 # Changelog
 
-## Unreleased
+## v1.1.2-p4-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
+
+- **Isolated-profile live verification (p4 candidate, docs only)**: built the root debug CLI
+  (`cargo build --bin hermes-agent-rs`, sha256
+  `5b646937c68fde5b2edd7bc2f24f51ca34a691d3c05c49e9a04a5d7acd55f11e`) and ran it with an
+  isolated `HERMEX_HOME` at `%TEMP%\hermex-p4-verify-18256\home` on port 19119 (server PID 5144,
+  stopped afterwards; owner Hermex PID 35756 untouched). `--version`:
+  `Hermex v1.1.2 (2026.9.24) · stable · upstream Hermes Agent 4f19896848cf`. Live loopback
+  checks passed: `/api/health` `{status: ok, version: 1.1.2}` and 401 unauthenticated;
+  `/api/profiles` listed `default` + `alpha`, default and `alpha` sessions stayed isolated
+  (`/api/sessions` vs `/api/sessions?profile=alpha`, `profile_totals {alpha:1, default:1}`),
+  unknown profile → 404; `/api/providers/oauth` returned 7 providers all `signed_out` with no
+  stored credentials, and the legacy `openai-codex` device flow is intact (start asks for
+  `HERMEX_CODEX_OAUTH_CLIENT_ID`, no SIWC API-key fallback); structured JSONL
+  `logs/hermex.log` carried `request_id` on every web/provider record and a hashed
+  `session_id` (`sha256:…`), with zero hits for the planted API key or prompts; `/api/logs?lines=5`
+  returned the isolated log file; diagnostics export via `POST /api/diagnostics/export` and
+  `hermex debug bundle --out … --json` produced zips with `summary.json` (app/backend
+  `1.1.2`, `release_date 2026.9.24`, upstream commit, OS windows/x86_64, logging config,
+  config summary `{provider mock, model mock/demo-model, configured_providers [openai],
+  secrets stripped}`) and re-redacted `logs/hermex.log`, no planted-secret or prompt hits.
+  CI artifact `hermex-desktop-windows` (run 53106426266) downloaded: zip sha256
+  `0858e3c569f49a6b2b2bfa0e703b15ee172cdf17a3bf735b6bdc2b790d7e3488`, `hermex.exe` sha256
+  `9c93efa6dafb3155819d457182942881df00c3fd7a8d96ff0f2a769cdc24c3ba`, Authenticode
+  `NotSigned` (SignPath signing pending); the exe `--version` executed once (exit 0) on this
+  host. `windows-install-e2e` exposes no artifact; CI run 53110564451 publishes
+  `hermex-linux-bin`. Evidence dir retained at `%TEMP%\hermex-p4-verify-18256` (not committed).
 
 - **Gateway fixture-wait robustness (Windows CI flake on `dcbbeff`)**:
   `tests/gateway_core.rs::wait_for_requests` (used by

@@ -14,6 +14,24 @@ That file is the plan of record; this ledger states where the candidate stands.
 **Status: candidate only — no release tag, no CI run, no installed-binary proof yet.**
 Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
 
+- **Integration landed on `main` (Dec 31, 2026 — Good B): `7b48e75`** = merge of
+  `integrate/p4` (`38ab9f9`) into `main` @ `eb96c0c` (Good A structured logging). Merged in
+  runbook order on `integrate/p4`: `worker/siwc-oauth` (`5ae6575`) → `d212cc7`,
+  `worker/ui-first-providers` (`4f7ce07`) → `5e6e9df`, `worker/animated-update` (`aba8580`) →
+  `b0b2835`; rehearsal fixes `4ab127f` (rustfmt SIWC files), `4a83b23` (UI-first terminal-free
+  copy in animated-update wait-error), `38ab9f9` (`tests/p4_integration.rs` harness: run
+  `run_until` for raw-listener tests, real dead PID for cron orphan). Merge conflicts were
+  docs-only (`CHANGELOG.md` blank line/spacing, `MINIMAX-TASKLIST.md` sections; both sides kept).
+  **Verified on merged `main`** (`unset TMP TMPDIR`, SAC on): `cargo check --lib` PASS,
+  `cargo check --tests` PASS, `cargo test --lib` 206/0, `web_api_routes` 9/9, `cli_families2`
+  15/15, `provider_siwc` 25/25, `ui_first_providers` 5/5, `p4_integration` 12/12,
+  `provider_plugin` 13/13, `provider_hosted` 5/5, `provider_auth_flows` 18/18, `oauth_seam` 1/1,
+  `cargo fmt --all -- --check` PASS. **Remaining CI-only items:** Tauri crate compile/tests
+  (`desktop-tauri-test`), bridge `.mjs` + renderer vitest (no Node here), remote push + CI
+  (local `main` not pushed; `origin/main` `1accb6a` ahead/behind; brand-audit ratchet already red
+  on remote `main`). Logging wiring kept (`src/logging.rs`, `/api/logs`, `/api/diagnostics/export`,
+  `hermes:log-error`, `hermes:diagnostics:export`); legacy `openai-codex` device flow preserved;
+  SIWC provider-id sharing remains an owner decision.
 - **Main-tree P0 checkpoint (worker A, commit `6a257c7` on `main`, on top of `7de7b7c`):**
   Bug A profile-scoped session/sidebar routing (bridge `pathWithProfileScope`, Tauri
   `hermes:api`/`hermes:connection` `profile`+`sharedPrimary`, backend `profile_for` on

@@ -1332,3 +1332,44 @@ Run on this host with the shared build target dir `C:/Users/Pargon/Desktop/hx-bu
   mean vendoring a large upstream component into the overlay, which is out of scope here.
 - The `cli_command` / `update_command` / `disconnect_command` fields still carry the CLI commands —
   intentionally, as the clearly labeled optional advanced fallback (the CLI keeps working 1:1).
+
+## Integration landed on `main` — `7b48e75` (Dec 31, 2026 — Good B)
+
+Merged `integrate/p4` (`38ab9f9`) into `main` @ `eb96c0c` (Good A structured logging) with
+`git merge --no-ff` → **`7b48e75`** "merge: integrate/p4 (SIWC OAuth + UI-first providers +
+animated update + integration rehearsal) into main". Not pushed.
+
+- **Branches merged (via `integrate/p4`, in runbook order):**
+  - `worker/siwc-oauth` (`5ae6575`) → `d212cc7` on `integrate/p4`.
+  - `worker/ui-first-providers` (`4f7ce07`) → `5e6e9df` on `integrate/p4`.
+  - `worker/animated-update` (`aba8580`) → `b0b2835` on `integrate/p4`.
+  - Rehearsal fixes on `integrate/p4`: `4ab127f` (rustfmt SIWC files), `4a83b23` (animated-update
+    wait-error keeps UI-first terminal-free copy), `38ab9f9` (`tests/p4_integration.rs` harness:
+    spawn `run_until` for raw-listener tests; real dead PID for cron orphan).
+- **Conflicts in the main merge (both docs-only, both sides kept):**
+  - `CHANGELOG.md`: merge dropped the blank line after `## Unreleased` and left a double blank
+    line before the logging entry — restored single blank lines, then added the integration
+    entry at the top of Unreleased (all entries kept: UI-first, logging, P0 regression tests,
+    animated update, P4 harness, paused checkpoints, Bug B, Bug A, SIWC, integration).
+  - `MINIMAX-TASKLIST.md`: one hunk at the integration-rehearsal / UI-first paused-checkpoint
+    boundary — kept both sections (integration rehearsal then UI-first checkpoint).
+  - Auto-merged with both sides intact: `src/web_server.rs` (logging request-id/route wiring +
+    `profile_for` + UI-first `status.state`/`hermex-router` `signed_out` + `/api/logs` +
+    `/api/diagnostics/export`), `src/agent.rs` (logging correlation + SIWC), `desktop/bridge/
+    desktop-bridge.js` (logging `hermes:log-error`/`exportDiagnostics` + `pathWithProfileScope` +
+    `bundleSwapPending`/`bundleOutOfSync` + `onProgress`/`relaunchApp`/profile IPC),
+    `desktop/tauri/src/shell.rs` (logging/`parse_update_progress`/skew/terminal-free copy),
+    `desktop/bridge/desktop-bridge.test.mjs` (logging + animated-update assertions).
+- **Verified on merged `main`** (`unset TMP TMPDIR`, SAC on, local target):
+  - `cargo check --lib` **PASS**; `cargo check --tests` **PASS**.
+  - `cargo test --lib` **PASS — 206 passed, 0 failed**.
+  - `web_api_routes` **9/9**, `cli_families2` **15/15**, `provider_siwc` **25/25**,
+    `ui_first_providers` **5/5**, `p4_integration` **12/12**, `provider_plugin` **13/13**,
+    `provider_hosted` **5/5**, `provider_auth_flows` **18/18**, `oauth_seam` **1/1**.
+  - `cargo fmt --all -- --check` **PASS** (exit 0).
+- **Remaining CI-only / owner items:** Tauri crate compile + tests (`desktop-tauri-test`; SAC
+  blocks local Tauri build), bridge `.mjs` + renderer vitest (no Node/pnpm on this host), remote
+  push + CI (local `main` not pushed; `origin/main` `1accb6a` ahead/behind; brand-audit ratchet
+  already red on remote `main`); live isolated-profile verification in the owner's surface.
+  Legacy `openai-codex` device flow preserved; SIWC provider-id sharing remains an owner decision.
+  No release published; target tag remains `v1.1.2-p4-rs`.

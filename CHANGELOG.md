@@ -1,6 +1,28 @@
 # Changelog
 
 ## Unreleased
+
+- **Integration: SIWC OAuth + UI-first providers + animated update + structured logging merged
+  into `main` (v1.1.2-p4-rs candidate)**: `main` @ `eb96c0c` (structured logging) merged
+  `integrate/p4` (`38ab9f9`) as **`7b48e75`**. `integrate/p4` carried the three worker lanes in
+  runbook order: `worker/siwc-oauth` (`5ae6575`), `worker/ui-first-providers` (`4f7ce07`) and
+  `worker/animated-update` (`aba8580`), plus the rehearsal fixes `4ab127f` (rustfmt of the SIWC
+  merged files), `4a83b23` (animated-update's `child.wait()` error kept UI-first's terminal-free
+  copy) and `38ab9f9` (`tests/p4_integration.rs` harness: start `run_until` for the raw-listener
+  tests, use a real dead PID for cron orphan reconciliation). Merge conflicts were docs-only
+  (`CHANGELOG.md` spacing, `MINIMAX-TASKLIST.md` sections — both sides kept); `src/web_server.rs`,
+  `src/agent.rs`, `desktop/bridge/desktop-bridge.js`, `desktop/bridge/desktop-bridge.test.mjs`,
+  `desktop/tauri/src/shell.rs` and `CHANGELOG.md` auto-merged. Verified on merged `main`
+  (`unset TMP TMPDIR`, SAC on, local target): `cargo check --lib` PASS, `cargo check --tests`
+  PASS, `cargo test --lib` 206 passed / 0 failed, `web_api_routes` 9/9, `cli_families2` 15/15,
+  `provider_siwc` 25/25, `ui_first_providers` 5/5, `p4_integration` 12/12, `provider_plugin`
+  13/13, `provider_hosted` 5/5, `provider_auth_flows` 18/18, `oauth_seam` 1/1,
+  `cargo fmt --all -- --check` PASS. Logging remains wired (`src/logging.rs`, `/api/logs`,
+  `/api/diagnostics/export`, `hermes:log-error`, `hermes:diagnostics:export`, bridge
+  `exportDiagnostics`); legacy `openai-codex` device flow preserved; SIWC provider-id sharing
+  remains an owner decision. Not pushed; CI (Tauri crate compile, bridge `.mjs`/renderer vitest,
+  remote test jobs) is still pending.
+
 - **UI-first providers: every provider flow is completable in the app, and no shipped UI string
   sends the user to a terminal** (v1.1.2-p4-rs candidate; renderer overlay, Tauri shell, desktop
   bridge, backend provider routes).
@@ -113,7 +135,6 @@
   reads the shipped UI strings and fails on terminal-instruction patterns) plus the existing bridge
   test, executed by CI/integrator. No version bump, no publish; the target line stays
   `v1.1.2-p4-rs`.
-
 
 - **Structured logging, redaction, panic capture and diagnostics bundle (v1.1.2-p4-rs
   candidate)**: added `src/logging.rs` and wired it end to end. One stream per profile

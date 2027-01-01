@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- **Web server root route redirects to the dashboard instead of 404 (Windows report)**:
+  on an isolated `hermex dashboard` run (`HERMEX_HOME` separate, port 19129) `GET /` returned
+  `404 {"error":"not found"}` with and without bearer/cookie, and `GET /dashboard/` returned the
+  same 404 (even authenticated), while `/dashboard` returned `401` without auth and `200` HTML with
+  bearer, cookie, or one-shot `?token=`. Root cause: `WebServerConfig::static_dir` is `None` for
+  `dashboard`/`serve`, `dispatch` matched only the exact `/dashboard` path, and `static_asset`
+  turns a missing static dir into `404 not found`, so the server root fell through to that 404.
+  Fixed in `src/web_server.rs`: `GET`/`HEAD /` with no static dir now returns `302 Found` with
+  `location: /dashboard` preserving the query string (`percent_encode_query`; `?token=` and other
+  params survive the hop and the redirect itself does not issue the cookie — the protected
+  target does the auth/bootstrap); `/dashboard/` serves the same authenticated `dashboard_page`
+  as `/dashboard` (same auth gate, bearer/cookie/`?token=` accepted on both). `static_dir`
+  configured still serves the static `index.html` at `/`; all other routes, auth, and profile
+  scoping are unchanged. New regression test
+  `root_redirects_to_dashboard_and_trailing_slash_is_authenticated_dashboard` in
+  `tests/web_server.rs` (302/location/HEAD/no-cookie, `?token=` + extra query preserved and
+  followed to 200 HTML + session cookie, cookie reuse on `/dashboard` and `/dashboard/`, 401
+  without auth on both, `?token=` bootstrap and wrong-token 401 on `/dashboard/`, 405 on POST `/`,
+  `/api/dashboard` stays 404). Verified locally: `cargo check --lib` PASS, `cargo check --tests`
+  PASS, `cargo test --lib` 206/206, `cargo test --test web_server` 20/20, `cargo fmt --all --
+  --check` PASS; live isolated after-fix probes: `/` → 302 `location: /dashboard` (HEAD too),
+  `/dashboard` and `/dashboard/` → 401 unauth, 200 HTML with bearer; `/?token=` → 302 to
+  `/dashboard?token=…` → 200 HTML with cookie; `/api/health` unchanged (401/200).
+
 ## v1.1.2-p4-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)
 
 - **Isolated-profile live verification (p4 candidate, docs only)**: built the root debug CLI

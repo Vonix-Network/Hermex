@@ -12,7 +12,9 @@
 //! * `GET /api/search?q=` — profile-scoped full-text hits (`limit`, `session`).
 //! * `GET /api/dashboard/{status,sessions,usage,cron,kanban,memory,profiles}` — one read-only
 //!   [`crate::dashboard::PanelData`] (`limit` caps rows, default 50).
-//! * `GET /dashboard` — the server-rendered HTML shell; all panels, inline stylesheet, no script.
+//! * `GET /dashboard` (and `/dashboard/`) — the server-rendered HTML shell; all panels, inline
+//!   stylesheet, no script. Without a static asset dir, `GET /` redirects to `/dashboard`
+//!   preserving the query string.
 //! * `POST /api/chat` — JSON `{session_id?, message}`; streams `text/event-stream` frames
 //!   (`delta`, `reasoning`, `tool_start`, `tool_result`, `done`, `error`).
 //! * `GET /api/events?session=` — long-lived SSE subscription to the same chat frames, with
@@ -21,9 +23,11 @@
 //!   executable extension, and create-only publishing (an existing file is never replaced).
 //!
 //! Every `/api/*` route requires the startup token, presented as `Authorization: Bearer …` or
-//! as the `hermes_web_session` cookie issued on static responses. `/dashboard` accepts the
-//! startup token once as `?token=` (browser bootstrap) and then sets the cookie; it is gated by the
-//! same rule: it renders profile data and is not a static asset. Static assets do not require
+//! as the `hermes_web_session` cookie issued on static responses. `/dashboard` and `/dashboard/`
+//! accept the startup token once as `?token=` (browser bootstrap) and then set the cookie; they
+//! are gated by the same rule: they render profile data and are not static assets. Without a
+//! static asset dir, the server root `/` redirects to `/dashboard` preserving the query string
+//! (with one, it serves the static `index.html`). Static assets do not require
 //! it. Comparisons are constant-time and the 401 body is identical for a missing and a wrong
 //! credential. The token itself is printed once by [`WebServer::bind`]; the cookie carries a
 //! one-way derivation, never the token.
@@ -1129,6 +1133,7 @@ fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
         201 => "Created",
+        302 => "Found",
         304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
@@ -1227,11 +1232,11 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
                 return;
             }
         };
-        let requires_auth = parsed.path == "/api"
-            || parsed.path.starts_with("/api/")
-            || parsed.path == "/dashboard";
+        let dashboard_shell = is_dashboard_page_path(&parsed.path);
+        let requires_auth =
+            parsed.path == "/api" || parsed.path.starts_with("/api/") || dashboard_shell;
         let mut authentication = authenticate(&state, &parsed.headers);
-        if authentication == AuthKind::Missing && parsed.path == "/dashboard" {
+        if authentication == AuthKind::Missing && dashboard_shell {
             if let Some((_, token)) = parsed.query.iter().find(|(key, _)| key == "token") {
                 if constant_time_eq(token.as_bytes(), state.token.as_bytes()) {
                     authentication = AuthKind::Bearer;
@@ -4488,9 +4493,53 @@ fn dispatch_blocking(state: &Arc<ServerState>, request: &Request) -> Option<Resp
     None
 }
 
+/// The server-rendered dashboard shell paths: `/dashboard` and its trailing-slash alias.
+fn is_dashboard_page_path(path: &str) -> bool {
+    path == "/dashboard" || path == "/dashboard/"
+}
+
+/// `GET /` without a static asset directory redirects to the dashboard shell, preserving the
+/// query string (so a `?token=` bootstrap and other parameters survive the hop).
+fn dashboard_root_redirect(request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let mut location = String::from("/dashboard");
+    if !request.query.is_empty() {
+        location.push('?');
+        for (index, (key, value)) in request.query.iter().enumerate() {
+            if index > 0 {
+                location.push('&');
+            }
+            location.push_str(&percent_encode_query(key));
+            location.push('=');
+            location.push_str(&percent_encode_query(value));
+        }
+    }
+    Response::new(302).header("location", &location)
+}
+
+fn percent_encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -> Response {
     let response = if request.path == "/api/health" {
         health_response(state, request)
+    } else if request.path == "/" && state.config.static_dir.is_none() {
+        // The redirect itself must not issue the session cookie: authentication happens on the
+        // protected `/dashboard` target (bearer, cookie, or the preserved `?token=`).
+        return dashboard_root_redirect(request);
+    } else if is_dashboard_page_path(&request.path) {
+        dashboard_page(state, request).await
     } else if let Some(response) = dispatch_blocking_offload(state, request).await {
         response
     } else if request.path == "/api/sessions" {
@@ -4505,8 +4554,6 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         dashboard_panel(state, request, panel_id).await
     } else if request.path == "/api/dashboard" {
         Response::error(404, "not found")
-    } else if request.path == "/dashboard" {
-        dashboard_page(state, request).await
     } else if matches!(
         request.path.as_str(),
         "/api/media" | "/api/media/proxy" | "/api/chat/image-upload" | "/api/chat/media-upload"

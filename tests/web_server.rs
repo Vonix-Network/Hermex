@@ -1763,3 +1763,127 @@ async fn media_proxy_refuses_bad_schemes_and_non_allowlisted_hosts_before_any_fe
 
     harness.stop().await;
 }
+
+#[tokio::test]
+async fn root_redirects_to_dashboard_and_trailing_slash_is_authenticated_dashboard() {
+    let (home, _root) = temp_home("root-dashboard");
+    let harness = Harness::start(base_config(&home)).await;
+
+    // (a) `/` without a static dir is a 302 to `/dashboard`; the redirect itself is not
+    // auth-gated and does not mint the session cookie (the protected target does).
+    let root = request_raw(harness.addr, &get_without_auth("/")).await;
+    assert_eq!(root.status, 302);
+    assert_eq!(root.header("location"), Some("/dashboard"));
+    assert!(root.body.is_empty());
+    assert!(
+        cookie_from(&root).is_none(),
+        "redirect must not issue a cookie"
+    );
+
+    let root_head = request_raw(
+        harness.addr,
+        b"HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(root_head.status, 302);
+    assert_eq!(root_head.header("location"), Some("/dashboard"));
+    assert!(root_head.body.is_empty());
+
+    let root_post = request_raw(
+        harness.addr,
+        b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(root_post.status, 405);
+    assert_eq!(root_post.header("allow"), Some("GET, HEAD"));
+
+    // (b) `?token=` bootstrap: `/` preserves the exact query string and following the redirect
+    // renders the dashboard and sets the session cookie.
+    let boot = request_raw(
+        harness.addr,
+        format!(
+            "GET /?token={}&x=a%20b HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            harness.token
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert_eq!(boot.status, 302);
+    let location = boot
+        .header("location")
+        .expect("root redirect location")
+        .to_owned();
+    assert_eq!(
+        location,
+        format!("/dashboard?token={}&x=a%20b", harness.token)
+    );
+    let followed = request_raw(harness.addr, &get_without_auth(&location)).await;
+    assert_eq!(followed.status, 200);
+    assert_eq!(
+        followed.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    let html = followed.text();
+    assert!(html.starts_with("<!doctype html>"), "{html}");
+    assert!(html.contains("<title>Hermes dashboard — default</title>"));
+    let cookie = cookie_from(&followed).expect("token bootstrap issues the session cookie");
+    assert_ne!(cookie, harness.token);
+    assert_eq!(cookie.len(), 64);
+
+    // The bootstrapped cookie accesses the dashboard and its trailing-slash alias without
+    // re-issuing a cookie.
+    for path in ["/dashboard", "/dashboard/"] {
+        let via_cookie = request_raw(
+            harness.addr,
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {WEB_SESSION_COOKIE}={cookie}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert_eq!(via_cookie.status, 200, "path {path}");
+        assert!(via_cookie
+            .text()
+            .contains("<title>Hermes dashboard — default</title>"));
+        assert!(cookie_from(&via_cookie).is_none(), "path {path}");
+    }
+
+    // (c) `/dashboard/` behaves exactly like `/dashboard`: protected without credentials, and
+    // accepts both bearer and `?token=` bootstrap.
+    for path in ["/dashboard", "/dashboard/"] {
+        let missing = request_raw(harness.addr, &get_without_auth(path)).await;
+        assert_eq!(missing.status, 401, "path {path}");
+        assert!(missing.header("www-authenticate").is_some(), "path {path}");
+        assert!(!missing.text().contains(&harness.token), "path {path}");
+
+        let bearer = request_raw(harness.addr, &get(path, &harness.token)).await;
+        assert_eq!(bearer.status, 200, "path {path}");
+        assert!(bearer.text().starts_with("<!doctype html>"), "path {path}");
+        assert!(cookie_from(&bearer).is_some(), "path {path} issues cookie");
+    }
+    let trailing_boot = request_raw(
+        harness.addr,
+        format!(
+            "GET /dashboard/?token={} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            harness.token
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert_eq!(trailing_boot.status, 200);
+    assert!(cookie_from(&trailing_boot).is_some());
+    let wrong = request_raw(
+        harness.addr,
+        b"GET /dashboard/?token=wrong-token HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(wrong.status, 401);
+
+    // (d) `/api/dashboard` stays 404; unrelated non-API paths stay 404 and never leak.
+    let api_dashboard = request_raw(harness.addr, &get("/api/dashboard", &harness.token)).await;
+    assert_eq!(api_dashboard.status, 404);
+    let unknown = request_raw(harness.addr, &get_without_auth("/does-not-exist")).await;
+    assert_eq!(unknown.status, 404);
+
+    harness.stop().await;
+}

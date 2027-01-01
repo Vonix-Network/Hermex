@@ -1658,7 +1658,7 @@ mod tests {
     #[test]
     fn correlation_scope_propagates_and_hashes_ids_across_components() {
         let root = temp_dir("correlation");
-        let mut config = test_config(&root);
+        let config = test_config(&root);
         let logger = Logger::new(config.clone()).expect("logger");
         clear_correlation();
         let outer = Correlation::new()

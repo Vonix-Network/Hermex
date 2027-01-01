@@ -151,9 +151,7 @@ fn write_heartbeat_file(state: &HealthState, healthy: bool, now: Instant, timeou
     }
 }
 
-pub fn heartbeat(payload: &Value) -> Value {
-    let now = Instant::now();
-    let mut state = health().lock().unwrap_or_else(|poison| poison.into_inner());
+fn heartbeat_at(state: &mut HealthState, now: Instant, phase: Option<&str>) {
     if state.first_heartbeat.is_none() {
         state.first_heartbeat = Some(now);
     }
@@ -161,9 +159,19 @@ pub fn heartbeat(payload: &Value) -> Value {
     state.heartbeat_seq = state.heartbeat_seq.saturating_add(1);
     state.stall_logged = false;
     state.budget_logged = false;
-    if let Some(phase) = payload.get("phase").and_then(Value::as_str) {
+    if let Some(phase) = phase {
         state.heartbeat_phase = phase.chars().take(64).collect();
     }
+}
+
+pub fn heartbeat(payload: &Value) -> Value {
+    let now = Instant::now();
+    let mut state = health().lock().unwrap_or_else(|poison| poison.into_inner());
+    heartbeat_at(
+        &mut state,
+        now,
+        payload.get("phase").and_then(Value::as_str),
+    );
     json!({
         "ok": true,
         "seq": state.heartbeat_seq,
@@ -345,9 +353,7 @@ mod tests {
         let boot = evaluate(start + BOOT_GRACE, &mut state, timeout).expect("boot timeout");
         assert!(boot.message.contains("boot timeout"), "{}", boot.message);
         assert!(!boot.reload, "boot timeout must not reload");
-        state.first_heartbeat = Some(start);
-        state.last_heartbeat = Some(start);
-        state.heartbeat_phase = "visible".to_owned();
+        heartbeat_at(&mut state, start, Some("visible"));
         assert!(evaluate(start + Duration::from_secs(5), &mut state, timeout).is_none());
         let stall = evaluate(start + Duration::from_secs(30), &mut state, timeout).expect("stall");
         assert!(stall.message.contains("stalled"), "{}", stall.message);
@@ -379,7 +385,11 @@ mod tests {
             exhausted.message
         );
         // A heartbeat resets both latches; another stall still cannot exceed the budget.
-        state.last_heartbeat = Some(start + Duration::from_secs(200));
+        heartbeat_at(
+            &mut state,
+            start + Duration::from_secs(200),
+            Some("visible"),
+        );
         assert!(evaluate(start + Duration::from_secs(201), &mut state, timeout).is_none());
         let later = evaluate(start + Duration::from_secs(230), &mut state, timeout)
             .expect("later stall");
@@ -392,9 +402,7 @@ mod tests {
         let timeout = Duration::from_secs(20);
         let mut state = HealthState::new();
         let start = state.started;
-        state.first_heartbeat = Some(start);
-        state.last_heartbeat = Some(start);
-        state.heartbeat_phase = "hidden".to_owned();
+        heartbeat_at(&mut state, start, Some("hidden"));
         let stall = evaluate(start + Duration::from_secs(30), &mut state, timeout).expect("stall");
         assert!(!stall.reload, "hidden tab must not be reloaded");
         assert!(stall.message.contains("hidden"), "{}", stall.message);

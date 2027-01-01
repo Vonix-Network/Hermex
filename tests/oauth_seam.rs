@@ -1142,7 +1142,7 @@ exit 0
     assert!(manual_start["detail"]
         .as_str()
         .unwrap_or("")
-        .contains("uses an external CLI; run `hermex auth add seam-route-manual` manually"));
+        .contains("seam-route-manual signs in outside Hermex. Sign in under Settings → Providers, then try again."));
 
     let unregistered = http_request(
         &harness,

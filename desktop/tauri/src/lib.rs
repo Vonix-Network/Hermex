@@ -916,9 +916,11 @@ mod tests {
             path_with_profile_scope("/api/profiles/sessions/abc", Some("work"), Some("GET")),
             "/api/profiles/sessions/abc"
         );
+        // `sessions/active` is not a profile collection route (only `/api/profiles/active` and
+        // `/api/profiles/sessions[/sidebar|/pull-requests]`); it passes through unscoped.
         assert_eq!(
             path_with_profile_scope("/api/profiles/sessions/active", Some("work"), Some("GET")),
-            "/api/profiles/sessions/active?profile=work"
+            "/api/profiles/sessions/active"
         );
         assert_eq!(
             path_with_profile_scope("/api/profiles/active", Some("work"), Some("GET")),

@@ -603,7 +603,17 @@ fn skin_and_desktop_commands_are_wired() {
 fn debug_bundle_exports_redacted_diagnostics_zip() {
     let _guard = serial();
     let home = TempHome::new("debug-bundle");
-    fs::create_dir_all(home.profile_home()).unwrap();
+    // ProfileHome::ensure() requires every protected path component to be a private owned
+    // directory on Unix, so create `profiles/alpha` with 0700 (create_dir_all would leave 0755).
+    let profile_home = home.profile_home();
+    fs::create_dir_all(&profile_home).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let profiles = home.root.join("profiles");
+        fs::set_permissions(&profiles, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&profile_home, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     fs::write(
         home.profile_home().join("config.yaml"),
         "model:\n  default: gpt-5.6-luna\n  provider: openai\napi_key: sk-config-secret-planted\nproviders:\n  openai:\n    api_key: sk-provider-secret-planted\nlogging:\n  level: INFO\n",

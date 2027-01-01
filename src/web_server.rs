@@ -1368,7 +1368,7 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
             &correlation,
             "web",
             level,
-            &format!("{} {}", request.method, request.path),
+            format!("{} {}", request.method, request.path),
             &[
                 ("status", serde_json::json!(response.status)),
                 ("duration_ms", serde_json::json!(elapsed_ms)),
@@ -3236,7 +3236,12 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_else(|| json!({}));
-    let env_keys: std::collections::BTreeSet<String> = std::env::vars().map(|(k, _)| k).collect();
+    // Only non-empty environment values count as a configured credential, matching
+    // provider::runtime credential resolution (CI exports empty placeholder keys).
+    let env_keys: std::collections::BTreeSet<String> = std::env::vars()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .map(|(k, _)| k)
+        .collect();
     for card in providers.iter_mut() {
         let Some(id) = card.get("id").and_then(Value::as_str).map(str::to_owned) else {
             continue;

@@ -276,7 +276,7 @@ pub fn callback_has_plan_scope(callback: &SiwcCallback) -> bool {
     callback
         .scope
         .as_deref()
-        .map(|scope| scope_has_plan_scope(scope))
+        .map(scope_has_plan_scope)
         .unwrap_or(false)
 }
 

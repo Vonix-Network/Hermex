@@ -6652,7 +6652,7 @@ fn dispatch_request(
         &correlation,
         "gateway",
         level,
-        &format!("rpc {log_method}"),
+        format!("rpc {log_method}"),
         &[
             ("status", serde_json::json!(status)),
             (

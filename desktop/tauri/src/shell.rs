@@ -1327,7 +1327,7 @@ mod tests {
         assert!(unknown["message"]
             .as_str()
             .unwrap()
-            .contains("without replacing"));
+            .contains("The update did not replace the installed Hermex app; nothing was changed. Try Update again in the app."));
 
         let failed = classify_updater_run(false, "1", "✗ SHA-256 mismatch");
         assert_eq!(failed["ok"], false);

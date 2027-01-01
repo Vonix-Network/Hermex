@@ -461,7 +461,7 @@ fn login_chatgpt_plan(home: &ProfileHome, args: &AddArgs) -> Result<String, AppE
     let timeout = args
         .timeout
         .map(|seconds| (seconds * 60.0) as u64)
-        .map(|minutes| std::time::Duration::from_secs(minutes))
+        .map(std::time::Duration::from_secs)
         .unwrap_or(SIWC_CALLBACK_TIMEOUT);
     println!("To continue, open this URL in your browser:\n");
     println!("  {}\n", authorization.authorize_url);

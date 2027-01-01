@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **CI fixes for the 8 first-push failures (tests/harness + genuine env bug + clippy)**:
+  - `tests/oauth_seam.rs`: manual-auth start detail now asserts the UI-first copy
+    (`"{provider_id} signs in outside Hermex. Sign in under Settings → Providers, then try again."`).
+  - `tests/cli_families2.rs` `debug_bundle_exports_redacted_diagnostics_zip`: creates
+    `profiles/alpha` with 0700 on Unix so `ProfileHome::ensure()` accepts it on Linux.
+  - `src/web_server.rs`: provider catalog `env_keys` counts only **non-empty** environment
+    values as a configured credential (matches `provider::runtime` credential resolution; fixes
+    `provider_catalog_reports_the_real_runtime_state` on CI where `ANTHROPIC_API_KEY=""`).
+    `tests/ui_first_providers.rs` also makes its temp root 0700 on Unix.
+  - `desktop/tauri/src/health.rs`: factored `heartbeat_at` (used by `heartbeat()` and tests) so the
+    boot-grace/stall test resets `stall_logged`/`budget_logged` like a real heartbeat.
+  - `desktop/tauri/src/shell.rs`: updater unknown-output assertion uses the UI-first terminal-free
+    copy (`"The update did not replace the installed Hermex app; nothing was changed. Try Update
+    again in the app."`).
+  - `desktop/tauri/src/lib.rs`: `profile_scope_matches_upstream_collection_rules` no longer
+    expects the nonexistent `/api/profiles/sessions/active` collection to be scoped.
+  - `desktop/bridge/desktop-bridge.test.mjs`: update-progress/status tests call
+    `desktop.__hermex.dispatchBackendEvent` (the bridge exposes `__hermex` on
+    `window.hermesDesktop`).
+  - Clippy: `src/logging.rs` unused_mut, `src/gateway.rs` and `src/web_server.rs`
+    needless_borrows_for_generic_args, `src/provider/siwc.rs` and `src/cli/auth.rs`
+    redundant_closure.
+  Verified locally on `main`: `cargo check --lib` PASS, `cargo check --tests` PASS,
+  `cargo test --lib` 204 passed / 0 failed, focused tests `oauth_seam`, `cli_families2`,
+  `ui_first_providers`, `p4_integration`, `web_api_routes` PASS, `cargo fmt --all -- --check`
+  PASS. Tauri crate tests (health/shell/lib) and the Node bridge test are CI-verified only
+  (Smart App Control blocks unsigned Tauri local builds; no Node on this host).
+
 - **First p4 push + CI results (docs only; `a5045e5` pushed to `origin/main`, no tag/release)**:
   single `git push origin main` after `gh auth setup-git` (no force, no tags); remote head equals
   local `a5045e5`. CI on `a5045e5`: CI `53092986817` failure — fmt, cargo-deny and **brand-audit

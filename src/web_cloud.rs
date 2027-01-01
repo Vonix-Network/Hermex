@@ -60,6 +60,6 @@ fn route(request: &Request, path: &str) -> Response {
     let _ = (request, path);
     detail(
         503,
-        "Hermes Cloud API access is not available in this build; use the Hermes Cloud portal or CLI.",
+        "Hermex Cloud API access is not available in this build; use the Hermex Cloud portal.",
     )
 }

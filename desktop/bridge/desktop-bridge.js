@@ -1446,7 +1446,7 @@
     relayOwnerId: async () => '',
     setPreviewShortcutActive: noopVoid,
     transferSource: '',
-    profile: { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is managed by the Hermex CLI.' }) }
+    profile: { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is not available in this Hermex Desktop build.' }) }
   };
 
   const registryEntryFor = connectionId => {
@@ -1558,7 +1558,9 @@
       channel_selectable: false,
       channel: 'stable',
       source_version: behind ? localVersion : null,
-      update_command: 'hermex update --yes --no-gateway-restart',
+      // Hermex Desktop updates a managed SSH remote itself (connections.updateManaged),
+      // so the app never asks the user to run a command on that machine.
+      update_command: null,
       message,
       commits_behind: 0,
       commits: [],
@@ -1878,7 +1880,7 @@
     takePendingRun: async () => null
   });
   if (hermesDesktopBase.profile) {
-    Object.assign(hermesDesktopBase.profile, { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is managed by the Hermex CLI.' }) });
+    Object.assign(hermesDesktopBase.profile, { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is not available in this Hermex Desktop build.' }) });
   }
 
   // Frameless window drag support: Electron hit-tests `-webkit-app-region: drag`; WebView2 does not,

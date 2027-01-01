@@ -1096,10 +1096,9 @@ fn create_profile_route(request: &Request, root: &ProfileHome) -> Response {
             ] {
                 if !names.is_empty() {
                     warnings.push(format!(
-                        "subscription logins not carried over ({}): the profile uses {}; run `hermes -p {} auth add <provider>` to sign it in separately",
+                        "subscription logins not carried over ({}): the profile uses {}; sign each one in under Settings → Providers for the {name} profile",
                         names.join(", "),
-                        uses,
-                        name
+                        uses
                     ));
                 }
             }
@@ -2120,7 +2119,7 @@ fn route(request: &Request, root: &ProfileHome, rest: &str) -> Response {
             };
             Response::json(
                 200,
-                &json!({"ok": false, "command": command, "detail": "Opening a terminal requires a desktop session."}),
+                &json!({"ok": false, "command": command, "detail": "Run this profile's setup from the Hermex app instead."}),
             )
         }
         Some("export") => export_route(request, root, &profile, parts.get(2).copied()),

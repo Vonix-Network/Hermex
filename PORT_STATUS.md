@@ -129,6 +129,19 @@ Target `v1.1.2-p4-rs`; latest published/verified release remains `v1.1.2-p3-rs`.
     `target/release-body-v1.1.2-p4-rs.md` (p4 highlights + unsigned Windows note + SIWC
     provider-id open decision). No tag/local draft exists; blockers: director go after
     isolated-profile verification; SignPath vars/secrets owner; SIWC provider-id owner decision.
+  - **Isolated-profile live verification PASSED + `86f0de8` (Jan 1, 2027 — Good A):** commit
+    `86f0de8` retitles CHANGELOG top to `## v1.1.2-p4-rs (upstream v1.1.1, commit
+    4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)` and records evidence. Debug CLI sha256
+    `5b646937c68fde5b2edd7bc2f24f51ca34a691d3c05c49e9a04a5d7acd55f11e`; isolated home
+    `%TEMP%\hermex-p4-verify-18256\home` (port 19119, server PID 5144 stopped; owner PID 35756
+    untouched); `--version` `Hermex v1.1.2 (2026.9.24) · stable · upstream Hermes Agent
+    4f19896848cf`; health ok/401; profile isolation default vs alpha + unknown 404; OAuth
+    providers all `signed_out`, legacy openai-codex device flow intact; JSONL logs with
+    request_id/hashed session_id, zero planted secret/prompt hits; `/api/logs`; diagnostics HTTP+CLI
+    zips secrets-stripped. Desktop artifact zip sha256
+    `0858e3c569f49a6b2b2bfa0e703b15ee172cdf17a3bf735b6bdc2b790d7e3488`, exe sha256
+    `9c93efa6dafb3155819d457182942881df00c3fd7a8d96ff0f2a769cdc24c3ba`, Authenticode
+    `NotSigned`, exe `--version` exit 0. **Director GO received; release executing.**
   - **Dirty-tree audit (Jan 1, 2027, before the first p4 push):** `git status --short` shows
     only the three known untracked entries — all intentionally left untracked: `HANDOFF-MOVE.md`
     (historical scratch, `24f4b2c`), `desktop/tauri/Cargo.lock` (byte-identical to the copy

@@ -1701,3 +1701,28 @@ Findings from prior releases (`v1.1.2-p3-rs` object `54b9ff34` → commit `a7376
   draft or tag exists yet; tag push needs admin (current gh account is admin);
   signed Windows build requires SignPath/Artifact Signing vars+secrets (owner, absent → unsigned
   note); SIWC provider-id sharing remains owner decision.
+
+### Isolated-profile live verification PASSED + `CHANGELOG.md` retitle `86f0de8` (Good A, Jan 1, 2027)
+- Commit **`86f0de8295d56bfdf606c14fe659a93f78e692d9`** `docs(changelog): v1.1.2-p4-rs heading +
+  isolated-profile verification evidence` (CHANGELOG.md +27/−1): retitles top heading to
+  `## v1.1.2-p4-rs (upstream v1.1.1, commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec)` and records
+  the verification evidence (full text in CHANGELOG.md).
+- **Good A isolated-profile verification summary:** debug CLI `cargo build --bin
+  hermes-agent-rs` sha256 `5b646937c68fde5b2edd7bc2f24f51ca34a691d3c05c49e9a04a5d7acd55f11e`;
+  isolated `HERMEX_HOME` `%TEMP%\hermex-p4-verify-18256\home`, port 19119, server PID 5144
+  (stopped after; owner Hermex PID 35756 untouched); `--version` =
+  `Hermex v1.1.2 (2026.9.24) · stable · upstream Hermes Agent 4f19896848cf`. Live checks: `/api/health`
+  ok + 401 unauthenticated; `/api/profiles` `default`+`alpha`; `/api/sessions` vs
+  `?profile=alpha` isolated (`profile_totals {alpha:1, default:1}`), unknown profile → 404;
+  `/api/providers/oauth` 7 providers all `signed_out`, legacy `openai-codex` device flow intact
+  (asks for `HERMEX_CODEX_OAUTH_CLIENT_ID`, no SIWC API-key fallback); structured JSONL
+  `logs/hermex.log` has `request_id` and hashed `session_id` (`sha256:…`) with zero planted
+  API-key/prompt hits; `/api/logs?lines=5` returns isolated log; `POST /api/diagnostics/export`
+  and `hermex debug bundle --out … --json` produce zips with `summary.json` and re-redacted log,
+  secrets stripped; CI artifact `hermex-desktop-windows` (run 53106426266): zip sha256
+  `0858e3c569f49a6b2b2bfa0e703b15ee172cdf17a3bf735b6bdc2b790d7e3488`, `hermex.exe` sha256
+  `9c93efa6dafb3155819d457182942881df00c3fd7a8d96ff0f2a769cdc24c3ba`, Authenticode `NotSigned`,
+  exe `--version` ran once exit 0. Evidence dir `%TEMP%\hermex-p4-verify-18256` (not committed).
+- **Release go from director** received; release sequence executing on `86f0de8` (after docs
+  commit/push): push main → annotated tag `v1.1.2-p4-rs` → poll `build-release` + `desktop` →
+  verify draft 7 assets → publish `--draft=false --latest` → live checksum/asset verification.

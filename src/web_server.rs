@@ -4123,7 +4123,8 @@ fn dispatch_blocking(state: &Arc<ServerState>, request: &Request) -> Option<Resp
             method_not_allowed(&request.method, "GET, HEAD")
         });
     }
-    if request.path == "/api/fs/export-report" || request.path == "/api/fs/export-report/preflight" {
+    if request.path == "/api/fs/export-report" || request.path == "/api/fs/export-report/preflight"
+    {
         return Some(
             crate::report_export::handle(request, &state.config.profile)
                 .unwrap_or_else(|| Response::error(404, "not found")),
@@ -4142,7 +4143,10 @@ fn dispatch_blocking(state: &Arc<ServerState>, request: &Request) -> Option<Resp
         );
     }
     if request.path == "/api/ui-preferences" {
-        return Some(crate::ui_preferences::handle(request, &state.config.profile));
+        return Some(crate::ui_preferences::handle(
+            request,
+            &state.config.profile,
+        ));
     }
     if request.path.starts_with("/api/model/") {
         return Some(model_api_route(state, request));
@@ -4258,7 +4262,10 @@ fn async_route_path(request: &Request) -> bool {
     )
 }
 
-async fn dispatch_blocking_offload(state: &Arc<ServerState>, request: &Request) -> Option<Response> {
+async fn dispatch_blocking_offload(
+    state: &Arc<ServerState>,
+    request: &Request,
+) -> Option<Response> {
     if async_route_path(request) || is_dashboard_panel(request) {
         return None;
     }
@@ -4267,10 +4274,7 @@ async fn dispatch_blocking_offload(state: &Arc<ServerState>, request: &Request) 
     match tokio::task::spawn_blocking(move || dispatch_blocking(&owned_state, &owned_request)).await
     {
         Ok(response) => response,
-        Err(error) => Some(Response::error(
-            500,
-            &format!("web worker failed: {error}"),
-        )),
+        Err(error) => Some(Response::error(500, &format!("web worker failed: {error}"))),
     }
 }
 

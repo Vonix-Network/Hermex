@@ -5127,13 +5127,7 @@ fn validate_usage_schema_shape(
     has_archived: bool,
     has_journal: bool,
 ) -> Result<(), AppError> {
-    validate_usage_schema_shape_impl(
-        connection,
-        expected_stamp,
-        has_archived,
-        has_journal,
-        false,
-    )
+    validate_usage_schema_shape_impl(connection, expected_stamp, has_archived, has_journal, false)
 }
 
 fn validate_usage_schema_shape_impl(
@@ -5626,4 +5620,121 @@ fn sqlite_user_version(connection: &Connection) -> Result<i64, AppError> {
 
 fn schema_refusal(message: impl Into<String>) -> AppError {
     AppError::InvalidInput(format!("persistence schema refusal: {}", message.into()))
+}
+
+#[cfg(test)]
+mod validation_cache_tests {
+    use super::{
+        connection_validation_key, validate_current_schema, validation_cache_fresh, SessionStore,
+        VALIDATION_CACHE,
+    };
+    use crate::home::ProfileHome;
+    use rusqlite::Connection;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_home(label: &str) -> (ProfileHome, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "hermex-persistence-validation-{}-{label}-{}",
+            std::process::id(),
+            crate::web_common::random_hex(4)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("temp root");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private root");
+        }
+        let home =
+            ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
+                .expect("profile home");
+        home.ensure().expect("ensure profile");
+        (home, root)
+    }
+
+    #[test]
+    fn fresh_store_validates_and_populates_cache_then_corruption_is_refused() {
+        let (home, root) = temp_home("corruption");
+        if let Ok(mut cache) = VALIDATION_CACHE.lock() {
+            cache.clear();
+        }
+        let session_id = {
+            let store = SessionStore::open(&home).expect("fresh store");
+            let id = store
+                .create_session("default", "test-model", Some("validation"))
+                .expect("session");
+            store
+                .append_message(&id, "user", "hello validation")
+                .expect("message");
+            id
+        };
+        let connection = Connection::open(home.state_path()).expect("raw connection");
+        validate_current_schema(&connection).expect("fresh schema validates");
+        assert!(
+            validation_cache_fresh(&connection),
+            "successful validation must remember the validated stamp"
+        );
+        let planted = connection_validation_key(&connection).expect("validation key");
+        assert!(
+            planted.1.wal.is_some() || planted.1.main.is_some(),
+            "stamp must observe the database file metadata"
+        );
+
+        // External raw SQL that breaks the derived search index advances the DB/WAL metadata
+        // stamp, so the 60s cache entry no longer matches and full validation refuses it.
+        connection
+            .execute("DELETE FROM message_fts WHERE rowid = 1", [])
+            .expect("break index");
+        assert!(
+            !validation_cache_fresh(&connection),
+            "raw external write must invalidate the cached stamp"
+        );
+        let error = validate_current_schema(&connection).expect_err("index mismatch refused");
+        assert!(
+            format!("{error}").contains("search index is out of sync"),
+            "{error}"
+        );
+
+        // Rebuild the index so only the integrity/FK checks can fail, then corrupt a foreign key
+        // with a raw insert while bypassing triggers (foreign_keys=OFF on this connection).
+        connection
+            .execute(
+                "INSERT INTO message_fts (rowid, content, tool_name, tool_calls)
+                 SELECT id, content, tool_name, tool_calls FROM messages",
+                [],
+            )
+            .expect("rebuild index");
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .expect("disable fk");
+        connection
+            .execute(
+                "INSERT INTO messages (session_id, role, content, created_at)
+                 VALUES ('missing-session', 'user', 'orphan', 1)",
+                [],
+            )
+            .expect("orphan message");
+        let error = validate_current_schema(&connection).expect_err("orphan FK refused");
+        assert!(
+            format!("{error}").contains("foreign key check failed"),
+            "{error}"
+        );
+
+        // A fresh store still opens and validates; its key is distinct from the corrupted DB.
+        let other = temp_home("fresh-after-corruption");
+        let reopened = SessionStore::open(&other.0).expect("second fresh store");
+        validate_current_schema(&reopened.connection).expect("fresh store validates");
+        let other_key = connection_validation_key(&reopened.connection).expect("other key");
+        let corrupted_key = connection_validation_key(&connection).expect("corrupted key");
+        assert_ne!(other_key.0, corrupted_key.0);
+        assert!(
+            validation_cache_fresh(&reopened.connection),
+            "fresh store validation is cached under its own metadata stamp"
+        );
+        drop(reopened);
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(other.1);
+        let _ = session_id;
+    }
 }

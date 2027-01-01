@@ -1182,3 +1182,191 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ledger_tests {
+    use super::{
+        cron_dir, owner_is_live, read_executions, read_executions_raw, write_executions,
+        write_private_json,
+    };
+    use crate::cron::cancel::{self, LiveRun};
+    use crate::cron::{RunRecord, RunStatus, RunTrigger};
+    use crate::home::ProfileHome;
+    use crate::tools::CancelToken;
+    use serde_json::json;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn exited_child_pid() -> u32 {
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .expect("cmd child");
+        #[cfg(unix)]
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("sh child");
+        let pid = child.id();
+        let _ = child.wait();
+        pid
+    }
+
+    fn temp_home(label: &str) -> (ProfileHome, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "hermex-cron-ledger-{}-{label}-{}",
+            std::process::id(),
+            crate::web_common::random_hex(4)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("temp root");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private root");
+        }
+        let home =
+            ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
+                .expect("profile home");
+        home.ensure().expect("ensure profile");
+        (home, root)
+    }
+
+    fn record(job_id: &str, execution_id: &str) -> RunRecord {
+        RunRecord::new(
+            job_id,
+            "job",
+            execution_id,
+            RunTrigger::Manual,
+            "2026-12-31T00:00:00.000000+00:00",
+        )
+    }
+
+    #[test]
+    fn ledger_round_trips_and_refuses_non_object_or_missing_array() {
+        let (home, root) = temp_home("parse");
+        let mut running = record("job-1", "exec-1");
+        running.pid = None;
+        let mut done = record("job-2", "exec-2");
+        done.status = RunStatus::Ok;
+        done.ended_at = Some("2026-12-31T00:00:05.000000+00:00".to_owned());
+        done.pid = None;
+        write_executions(&home, &[running.clone(), done.clone()]).expect("write ledger");
+        let parsed = read_executions_raw(&home).expect("read ledger");
+        assert_eq!(parsed, vec![running, done]);
+
+        let dir = cron_dir(&home);
+        write_private_json(
+            &dir,
+            &dir.join("executions.json"),
+            &json!({"executions": []}),
+            "executions",
+            super::validate_private_ledger_file,
+        )
+        .expect("empty ledger");
+        assert!(read_executions_raw(&home).expect("empty read").is_empty());
+
+        write_private_json(
+            &dir,
+            &dir.join("executions.json"),
+            &json!({"executions": "not-an-array"}),
+            "executions",
+            super::validate_private_ledger_file,
+        )
+        .expect("bad shape ledger");
+        let error = read_executions_raw(&home).expect_err("array required");
+        assert!(error.contains("no executions array"), "{error}");
+
+        write_private_json(
+            &dir,
+            &dir.join("executions.json"),
+            &json!([]),
+            "executions",
+            super::validate_private_ledger_file,
+        )
+        .expect("non-object ledger");
+        let error = read_executions_raw(&home).expect_err("object required");
+        assert!(error.contains("must be a JSON object"), "{error}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn owner_liveness_uses_live_registry_for_current_process_and_pid_for_others() {
+        let (home, root) = temp_home("liveness");
+        let current = std::process::id();
+
+        // A record owned by this process is live only while the cancel registry holds its id.
+        let live_exec = "live-current-exec";
+        let mut live = record("job-live", live_exec);
+        live.pid = Some(current);
+        assert!(!owner_is_live(&live), "unregistered id is orphaned");
+        let entry = Arc::new(LiveRun::new("job-live", live_exec, CancelToken::new()));
+        assert!(cancel::register(entry));
+        assert!(owner_is_live(&live), "registered live execution is live");
+        cancel::unregister("job-live", live_exec);
+        assert!(!owner_is_live(&live), "unregistered execution is orphaned");
+
+        // A running record with no pid cannot prove liveness.
+        let mut no_pid = record("job-nopid", "exec-nopid");
+        no_pid.pid = None;
+        assert!(!owner_is_live(&no_pid));
+
+        // A worker PID that has exited cannot keep a record alive.
+        let dead = exited_child_pid();
+        let mut dead_plain = record("job-dead", "exec-dead");
+        dead_plain.pid = Some(dead);
+        assert!(!owner_is_live(&dead_plain), "dead pid must not be live");
+        let mut dead_stamped = record("job-dead-stamped", "exec-dead-stamped");
+        dead_stamped.pid = Some(dead);
+        dead_stamped.process_started_at = Some(1);
+        assert!(
+            !owner_is_live(&dead_stamped),
+            "dead pid with a start-time token must not be live"
+        );
+
+        // On Linux a live foreign PID is live only when the recorded start-time token matches.
+        #[cfg(target_os = "linux")]
+        {
+            let mut child = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("sleep child");
+            let pid = child.id();
+            let started = super::process_start_time(pid).expect("child start time");
+            let mut matching = record("job-child", "exec-child");
+            matching.pid = Some(pid);
+            matching.process_started_at = Some(started);
+            assert!(owner_is_live(&matching), "matching token is live");
+            let mut reused = record("job-reused", "exec-reused");
+            reused.pid = Some(pid);
+            reused.process_started_at = Some(started.wrapping_add(1));
+            assert!(!owner_is_live(&reused), "token mismatch proves PID reuse");
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        // Reconciliation flips an unowned running record to interrupted and rewrites the ledger.
+        let orphan = record("job-orphan", "exec-orphan");
+        let mut owned = record("job-owned", "exec-owned");
+        owned.pid = Some(current);
+        let owned_exec = "exec-owned";
+        let owned_entry = Arc::new(LiveRun::new("job-owned", owned_exec, CancelToken::new()));
+        assert!(cancel::register(owned_entry));
+        write_executions(&home, &[orphan, owned]).expect("write ledger");
+        let reconciled = read_executions(&home).expect("reconcile ledger");
+        assert_eq!(reconciled[0].status, RunStatus::Interrupted);
+        assert!(reconciled[0].ended_at.is_some());
+        assert!(reconciled[0]
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("worker process")));
+        assert_eq!(reconciled[1].status, RunStatus::Running);
+        let persisted = read_executions_raw(&home).expect("persisted ledger");
+        assert_eq!(persisted[0].status, RunStatus::Interrupted);
+        assert_eq!(persisted[1].status, RunStatus::Running);
+        cancel::unregister("job-owned", owned_exec);
+        let _ = fs::remove_dir_all(root);
+    }
+}

@@ -102,10 +102,7 @@ pub fn seed_profile_skills(home: &ProfileHome) -> Option<SyncResult> {
     // bundled skills refresh on restart.
     static SEEDED: OnceLock<Mutex<BTreeSet<PathBuf>>> = OnceLock::new();
     let skills_dir = home.skills_dir();
-    if let Ok(mut seeded) = SEEDED
-        .get_or_init(|| Mutex::new(BTreeSet::new()))
-        .lock()
-    {
+    if let Ok(mut seeded) = SEEDED.get_or_init(|| Mutex::new(BTreeSet::new())).lock() {
         if seeded.contains(&skills_dir) {
             return None;
         }

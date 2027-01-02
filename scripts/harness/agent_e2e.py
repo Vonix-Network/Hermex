@@ -1212,7 +1212,7 @@ def main() -> int:
         cfg_env = exec_env(user_home, old_config_profile, decoy)
         cm = run_cli(binary, ["config", "migrate"], cfg_env, timeout=20)
         migrated_text = (old_config_profile / "config.yaml").read_text(encoding="utf-8") if (old_config_profile / "config.yaml").exists() else ""
-        migration_surface.check("config.migrate.v1-to-current", cm.returncode == 0 and "_config_version: 59" in migrated_text and (old_config_profile / "config.yaml.bak").is_file(), (cm.stdout + cm.stderr)[:250])
+        migration_surface.check("config.migrate.v1-to-current", cm.returncode == 0 and "_config_version: 69" in migrated_text and (old_config_profile / "config.yaml.bak").is_file(), (cm.stdout + cm.stderr)[:250])
 
         # Profile lifecycle CLI parity: create -> scrub/export -> import -> rename -> describe -> delete
         cli_profile_home = temp_root / "cli-profile-home"

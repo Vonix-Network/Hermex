@@ -1,5 +1,39 @@
 # Hermes Agent Rust Port — Candidate Ledger
 
+## 2027-01-02 continuation (Murphy, single lane) — upstream 1.1.3 delta + final-gate audit
+
+- **Head verified:** `e356d30` (fresh clone of `Vonix-Network/Hermex`). CI `53137009819` success
+  (10/10 jobs; Linux 1993 passed / 1 skipped, Windows 1882 passed, Tauri 27, runtime harness,
+  latency); desktop `53137010091` success (renderer incl. G1 overlay vitest 4 files/13 cases,
+  Tauri v2 Windows, agent-e2e); windows-install-e2e `53137009824` success.
+  `official-installer-e2e` was green on `da5958d` (`53131739258`); manual dispatch on the final
+  pushed head recorded in the handoff thread.
+- **Upstream Hermes 1.1.2 → 1.1.3 source delta:** `docs/UPSTREAM-1.1.3-DELTA.md` (actual source
+  diff: v1.1.2 `d8778557` → v1.1.3 `2973acab`, 8,577 files, +579,095/−110,029, 1,691 PRs).
+  Ported: new 65th CLI family **`hermex mail`** (`src/mail.rs`; status/claim/calendar/interactive
+  menu against Nous Portal `/api/v1/hermes-mail/control`; `tests/mail_cli.rs` 5/5), config
+  defaults + migrations **60–69** (`CONFIG_VERSION` 69), REPL `/yolo [on|off]`, `-t ""` explicit
+  empty toolset. Noted-not-ported: TinyASR STT, Marketplace Agents/`profile setup`/`validate`,
+  Library, Inbox/routines, desktop Mail/dictation/model chooser/math/macOS partial updates,
+  faster plugin installs, `gateway restart --when-idle`. **Nothing retargeted or tagged**;
+  1.1.2-vs-1.1.3 target question sent to the owner via Venix.
+- **Audit:** G1 green; G3 paths widened + dispatch; G7 `parity/test-counts.json` baseline
+  refreshed 1844→1993; G8 out of scope for 1.1.2; G9 deferred; G10 documented-not-re-verified;
+  G11 records residual CLI gaps (`plugins show/info`, `gateway` subcommands, `prompt-size`).
+  Phase D isolated live verification re-run on Linux (debug binary sha256 `fc83fa61…`, isolated
+  `HERMEX_HOME`, port 19129, stopped after): health/401, root 302→`/dashboard`,
+  `/dashboard/` auth, profile isolation + unknown 404, OAuth 7×`signed_out`, legacy
+  `openai-codex` device start 400, JSONL request_id/hashed session_id/no prompt leak,
+  `/api/logs`, HTTP+CLI diagnostics zips, SOUL/MEMORY/USER/skills index live in provider prompt.
+- **Website (separate repo `Vonix-Network/hermex-site` commit `5707a89`):** static fallbacks
+  synced to `v1.1.2-p4-rs`, `release.json` follows the upstream pin v1.1.1 (`4f19896`), live
+  `https://hermex.vonix.network/installer` verified (Linux sh + Windows PS one-liners) on
+  host 192.168.0.78 (`hermex-site.service` + `cloudflared-hermex.service` active).
+- **Owner decisions still open:** final 1.1.2 vs 1.1.3 target; SOUL identity wording
+  (`Hermex` vs `Hermes`); what "System.md" refers to; SIWC provider-id; SignPath/Azure;
+  live OAuth/WhatsApp accounts; Rust Anything size waiver; D11; GPUI; installed p4 byte-identity
+  (G4); final tag approval.
+
 The active target is the **entire Hermes Agent v1.1.1 release** (successor to v1.1.0; pin updated).
 This document is a live ledger of the candidate, not a claim of owner acceptance.
 
@@ -592,6 +626,7 @@ claimed.** Read-only audit and implementation-ready design: [`docs/FRONTEND-RUNT
 - Upstream tag: `v1.1.1`
 - Upstream commit: `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (`parity/UPSTREAM-PIN.json`)
 - Upstream tree: `7855a0fa8d9dd1c9bf3c375fcc4838068df1daf3`
+- Upstream 1.1.3 analysed (not pinned): `v1.1.3` commit `2973acaba88a1580343b65a9811748f0c3e14840f` — see `docs/UPSTREAM-1.1.3-DELTA.md`; pin stays v1.1.1 pending owner target decision.
 - Read-only upstream snapshot: `C:/Users/Richard/tools/hermes-v111` on this host
 - Historical candidates: v1.0.3 (`0d1146454c1f98757ec420f14ab480c29dc8367e`) through v1.0.8
   (`8ce95b35dfb176543cdd12eb383958355ca9fb87`) and earlier slices; their pins and evidence

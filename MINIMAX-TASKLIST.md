@@ -1,5 +1,15 @@
 # Hermex tasklist — checkpoint Dec 31, 2026 ~05:40 EST (owner: Pargon)
 
+> **Continuation 2027-01-02 (Murphy, single lane after OMP host offline):** fresh clone at
+> `e356d30`; CI/desktop/windows-install-e2e green on `e356d30`; upstream Hermes 1.1.2→1.1.3
+> source delta recorded in `docs/UPSTREAM-1.1.3-DELTA.md` and applicable items ported (`mail`
+> CLI family 65, config defaults + migrations 60–69, `/yolo [on|off]`, `-t ""`); final-gate
+> audit continued (`docs/FULL-REVIEW-AUDIT.md`: G1 green, G3 dispatch after push, G7 baseline
+> 1993, G8/G9/G10 decisions, G11 residual CLI gaps, Phase D isolated live verification on
+> Linux, owner checklist SOUL/Memory/Skills/Plugins/installer site verified; website repo
+> `Vonix-Network/hermex-site` commit `5707a89`). No tag cut, nothing retargeted; open owner
+> decisions unchanged plus the 1.1.2-vs-1.1.3 target question.
+
 Work is moving to the other desktop. This file is the accurate handoff state. Nothing below is
 claimed done without proof. Consult the M4 advisor before plans and before declaring done. Changelog
 every change. Verify live in the owner's surface (isolated profile), never from CI alone. Never
@@ -7,11 +17,11 @@ close, kill, repack, or modify the owner's running Hermex/Hermes/browser/MiniMax
 
 ## Current repo state
 
-- Branch `main` (as of 2027-01-01: release tag `v1.1.2-p4-rs` on `7891718`, origin/main
-  `1bb28cf`; local ahead with `f7e0b07`, `f53ee31`, root-route fix `6f22a5a`, G1/G3 `0b33c32`,
-  and this docs commit; see "Post-p4 root-route fix + CI coverage gaps" below). Tracked tree
-  clean; only the 3 intentionally-untracked files exist (`HANDOFF-MOVE.md`,
-  `desktop/tauri/Cargo.lock`, `desktop/tauri/gen/`).
+- Branch `main` at `e356d30` (fresh clone 2027-01-02; upstream 1.1.2→1.1.3 delta + audit
+  continuation changes applied on top, single push). CI/desktop/windows-install-e2e green on
+  `e356d30` (runs `53137009819` / `53137010091` / `53137009824`). `v1.1.2-p4-rs` remains the
+  latest release tag (`7891718`); no p5/final tag.
+- As of 2027-01-01: release tag `v1.1.2-p4-rs` on `7891718`; p4 release assets verified.
 - **Post-release (not in the p4 tag):** root-route fix `6f22a5a` + G1/G3 CI coverage `0b33c32`
   are on `main` under `CHANGELOG.md` `## Unreleased`; the `v1.1.2-p4-rs` release remains at tag
   commit `7891718`. `da5958d` pushed to `origin/main` (CI/windows-install-e2e/

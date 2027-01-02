@@ -1036,6 +1036,7 @@ def main() -> int:
             "kanban": (["kanban", "list"], 0, ""),
             "logout": (["logout", "--provider", "xai-oauth"], 0, ""),
             "logs": (["logs", "-n", "5"], 0, ""),
+            "mail": (["mail", "status"], 1, "Sign in to Nous first"),
             "lsp": (["lsp", "status"], 0, "LSP Service"),
             "machines": (["machines", "list"], 0, "local"),
             "mcp": (["mcp", "status"], 0, ""),
@@ -1077,7 +1078,7 @@ def main() -> int:
         }
         stdin_map = {"console": "exit\n", "whatsapp": "\n", "whatsapp-cloud": "\n\n", "model": "\n", "connector-transfer": "{}\n"}
         deferred_commands = {"chat", "dashboard", "desktop", "gateway"}
-        for command in commands + ["home", "learning", "memory-graph"]:
+        for command in commands + ["home", "learning", "memory-graph", "mail"]:
             if command in special_actions:
                 cmd_env = exec_env(user_home, temp_root / f"cli-{command}-profile", decoy)
                 try:

@@ -1,9 +1,9 @@
 {
  "schema": "hermex/test-count@1",
- "recorded_commit": "cli-p0",
- "recorded_from": "CLI-P0: 2 brand unit tests + 3 CLI P0 tests",
+ "recorded_commit": "e356d30",
+ "recorded_from": "CI run 53137009819 Linux job 164546052942: 1993 passed, 1 skipped (was floor 1844 from cli-p0)",
  "suites": 1,
- "passed": 1844,
+ "passed": 1993,
  "failed": 0,
  "ignored": 1
 }

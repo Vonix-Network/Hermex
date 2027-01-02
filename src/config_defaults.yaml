@@ -16,6 +16,8 @@ runtime:
   disk_reserve_mb: 16
 max_concurrent_sessions: null
 max_live_sessions: 16
+session_search:
+  allow_cross_profile: true
 session:
   terminal_continue: true
 attachments:
@@ -38,11 +40,11 @@ agent:
   build_wait_timeout: 600
   api_max_retries: 3
   codex_request_compression: true
+  codex_websocket: true
   auto_recovery_cycles: 5
   stream_drain_timeout: 2.0
   empty_response_guard:
     enabled: true
-    cost_threshold_usd: 0.25
   service_tier: ''
   fast_auto_seconds: 60
   text_verbosity: ''
@@ -138,6 +140,7 @@ browser:
   allow_private_urls: false
   engine: auto
   executable_path: ''
+  chromium_sandbox: auto
   user_data_dir: ''
   chromium_args: []
   auto_local_for_private_urls: true
@@ -500,6 +503,7 @@ dashboard:
   compute_host_respawn_max: 3
   show_token_analytics: false
   trusted_proxies: []
+  hsts: false
   ws_ping_interval: 20.0
   ws_ping_timeout: 20.0
   ws_orphan_reap_grace_s: 20.0
@@ -539,10 +543,11 @@ tts:
     consent_attestation: ''
     pcm_sample_rate: 24000
   gemini:
-    model: gemini-2.5-flash-preview-tts
+    model: gemini-3.8-flash-tts
     voice: Kore
     audio_tags: false
     persona_prompt_file: ''
+    style: ''
   xai:
     voice_id: eve
     language: en
@@ -1126,14 +1131,14 @@ updates:
   parked_branch_strategy: switch
   refresh_cua_driver: true
 lsp:
-  enabled: true
+  enabled: false
   wait_mode: document
   wait_timeout: 5.0
   warmup_timeout: 0.0
   broken_retry_seconds: 0.0
   exclude_roots: []
   trusted_workspaces: []
-  install_strategy: auto
+  install_strategy: manual
   package_manager: npm
   idle_timeout: 600.0
   servers: {}
@@ -1173,9 +1178,9 @@ secrets:
     binary_path: ''
     cache_ttl_seconds: 300
     override_existing: true
-paste_collapse_threshold: 5
-paste_collapse_threshold_fallback: 5
-paste_collapse_char_threshold: 2000
+paste_collapse_threshold: 50
+paste_collapse_threshold_fallback: 50
+paste_collapse_char_threshold: 10000
 bot_desktop:
   geometry: 1440x900
   auto_start: false
@@ -1229,4 +1234,4 @@ local_runtime:
   models_max: 4
   port: 0
   detect_ports: []
-_config_version: 59
+_config_version: 69

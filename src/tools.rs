@@ -2180,10 +2180,13 @@ impl ToolRuntime {
                 .map(|value| value.trim().to_ascii_lowercase())
                 .filter(|value| !value.is_empty())
                 .collect();
-            if !tokens.is_empty()
-                && !tokens
-                    .iter()
-                    .any(|value| value == "*" || value == "all" || value == "hermes-cli")
+            if tokens.is_empty() {
+                // `-t ""` / `--toolsets ""` is an explicit empty pick (upstream v1.1.3):
+                // the agent must not act in the world; it is not the profile default.
+                registry.retain(|_| false);
+            } else if !tokens
+                .iter()
+                .any(|value| value == "*" || value == "all" || value == "hermes-cli")
             {
                 registry.retain(|name| {
                     tokens

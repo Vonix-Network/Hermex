@@ -10,7 +10,7 @@ real command or refused before clap with an argparse-shaped `usage:` block and a
 `hermes: error: '<family>' is not available in this port: <capability>.` line on stderr, exit `2`.
 No family is left to clap's generic `unrecognized subcommand` error.
 
-**Current status (v1.1.2):** all 64 `subcommands/` families are wired in `FAMILIES` (including the
+**Current status (v1.1.2 + upstream v1.1.3 `mail`):** all 65 `subcommands/` families are wired in `FAMILIES` (including the
 port-owned `dashboard`, `desktop`/`gui`, `login`/`logout`, `auth`, `import`, `migrate`, `update`,
 `profile`, `sessions`, `serve`/`resume` and `portal` surfaces), and the parser-registered extras
 are wired or explicitly scoped in `src/cli.rs`. Historical refusal rows from earlier audit passes
@@ -52,43 +52,44 @@ per-command help assets (`src/cli/help/`) and the harness output.
 | 31 | `login.py` | `login` | wired |
 | 32 | `logout.py` | `logout` | wired |
 | 33 | `logs.py` | `logs` | wired |
-| 34 | `mcp.py` | `mcp` | wired |
-| 35 | `memory.py` | `memory` | wired |
-| 36 | `migrate.py` | `migrate` | wired |
-| 37 | `moa.py` | `moa` | wired |
-| 38 | `model.py` | `model` | wired |
-| 39 | `monitoring.py` | `monitoring` | wired |
-| 40 | `pairing.py` | `pairing` | wired |
-| 41 | `pause.py` | `pause` | wired |
-| 42 | `peer.py` | `peer` | wired |
-| 43 | `pets.py` | `pets` | wired |
-| 44 | `plugins.py` | `plugins` | wired |
-| 45 | `profile.py` | `profile` | wired (incl. distribution, identity, import/export) |
-| 46 | `prompt_size.py` | `prompt-size` | wired |
-| 47 | `secrets.py` | `secrets` | wired (setup subcommands refused; `list` removed upstream v1.1.1) |
-| 48 | `security.py` | `security` | wired |
-| 49 | `sessions.py` | `sessions` | wired (incl. foreign `import`) |
-| 50 | `setup.py` | `setup` | wired |
-| 51 | `skills.py` | `skills` | wired |
-| 52 | `skin.py` | `skin` | wired |
-| 53 | `slack.py` | `slack` | wired |
-| 54 | `status.py` | `status` | wired |
-| 55 | `tools.py` | `tools` | wired |
-| 56 | `uninstall.py` | `uninstall` | wired |
-| 57 | `update.py` | `update` / `upgrade` | wired |
-| 58 | `usage.py` | `usage` | wired |
-| 59 | `vault.py` | `vault` | wired |
-| 60 | `verify.py` | `verify` | wired |
-| 61 | `webapp.py` | `webapp` | wired |
-| 62 | `webhook.py` | `webhook` | wired |
-| 63 | `whatsapp.py` | `whatsapp` | wired |
-| 64 | `worktree.py` | `worktree` | wired |
+| 34 | `mail.py` | `mail` | wired (upstream v1.1.3 addition) |
+| 35 | `mcp.py` | `mcp` | wired |
+| 36 | `memory.py` | `memory` | wired |
+| 37 | `migrate.py` | `migrate` | wired |
+| 38 | `moa.py` | `moa` | wired |
+| 39 | `model.py` | `model` | wired |
+| 40 | `monitoring.py` | `monitoring` | wired |
+| 41 | `pairing.py` | `pairing` | wired |
+| 42 | `pause.py` | `pause` | wired |
+| 43 | `peer.py` | `peer` | wired |
+| 44 | `pets.py` | `pets` | wired |
+| 45 | `plugins.py` | `plugins` | wired |
+| 46 | `profile.py` | `profile` | wired (incl. distribution, identity, import/export) |
+| 47 | `prompt_size.py` | `prompt-size` | wired |
+| 48 | `secrets.py` | `secrets` | wired (setup subcommands refused; `list` removed upstream v1.1.1) |
+| 49 | `security.py` | `security` | wired |
+| 50 | `sessions.py` | `sessions` | wired (incl. foreign `import`) |
+| 51 | `setup.py` | `setup` | wired |
+| 52 | `skills.py` | `skills` | wired |
+| 53 | `skin.py` | `skin` | wired |
+| 54 | `slack.py` | `slack` | wired |
+| 55 | `status.py` | `status` | wired |
+| 56 | `tools.py` | `tools` | wired |
+| 57 | `uninstall.py` | `uninstall` | wired |
+| 58 | `update.py` | `update` / `upgrade` | wired |
+| 59 | `usage.py` | `usage` | wired |
+| 60 | `vault.py` | `vault` | wired |
+| 61 | `verify.py` | `verify` | wired |
+| 62 | `webapp.py` | `webapp` | wired |
+| 63 | `webhook.py` | `webhook` | wired |
+| 64 | `whatsapp.py` | `whatsapp` | wired |
+| 65 | `worktree.py` | `worktree` | wired |
 
 ## Parser-registered top-level extras
 
 `connector-transfer`, `learning`, `memory-graph`, `lsp`, `portal`, `proxy`, `resume`, `send`,
 `serve`, `whatsapp-cloud` are dispatched through `src/cli.rs`/`src/cli/families.rs` alongside the
-64 families; `serve`, `resume`, `portal`, `learning` and `memory-graph` carry live implementations,
+65 families; `serve`, `resume`, `portal`, `learning` and `memory-graph` carry live implementations,
 while platform-specific capability limits fail closed with an explicit diagnostic.
 
 ## Port-owned front-door commands

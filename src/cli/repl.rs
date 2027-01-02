@@ -960,10 +960,18 @@ fn handle_slash(
             let current = config::get(&config_value, "approvals.yolo")
                 .and_then(serde_yaml::Value::as_bool)
                 .unwrap_or(false);
-            let next = !current;
-            match config::set(home, "approvals.yolo", if next { "true" } else { "false" }) {
-                Ok(_) => format!("Approval bypass (yolo): {}\n", if next { "ON" } else { "OFF" }),
-                Err(error) => format!("Could not update yolo: {error}\n"),
+            let next = match argument.trim().to_ascii_lowercase().as_str() {
+                "" => Some(!current),
+                "on" | "true" | "1" | "yes" => Some(true),
+                "off" | "false" | "0" | "no" => Some(false),
+                _ => None,
+            };
+            match next {
+                Some(next) => match config::set(home, "approvals.yolo", if next { "true" } else { "false" }) {
+                    Ok(_) => format!("Approval bypass (yolo): {}\n", if next { "ON" } else { "OFF" }),
+                    Err(error) => format!("Could not update yolo: {error}\n"),
+                },
+                None => format!("usage: /yolo [on|off] (got {:?})\n", argument.trim()),
             }
         }
         "verbose" => {

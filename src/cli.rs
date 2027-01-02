@@ -221,6 +221,8 @@ pub enum Command {
     Home(home_migrate::HomeArgs),
     /// Manage the optional codex app-server runtime (migrate MCP config)
     CodexRuntime(extras::CodexRuntimeArgs),
+    /// Claim and manage your Hermes Mail address, approvals, held mail, and calendar
+    Mail(crate::mail::MailArgs),
     /// List and transfer Hermex Cloud agents
     Cloud(missing::CloudArgs),
     /// Manage hosted app connectors and their accounts
@@ -1319,6 +1321,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::CodexRuntime(args)) => {
             extras::codex_runtime_command(&home, ignore_user_config, args)
         }
+        Some(Command::Mail(args)) => crate::mail::mail_command(&home, args),
         Some(Command::Cloud(args)) => missing::cloud_command(&home, args),
         Some(Command::Connectors(args)) => missing::connectors_command(&home, args),
         Some(Command::ConnectorTransfer(_args)) => missing::connector_transfer_command(&home),

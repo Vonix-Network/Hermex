@@ -1,0 +1,12 @@
+usage: hermes mail [-h] {status,claim,calendar} ...
+
+Claim and manage your Hermes Mail address, approvals, held mail, and calendar
+
+positional arguments:
+  {status,claim,calendar}
+    status              Show current Hermes Mail address, mode, and counts
+    claim               Claim your permanent Hermes Mail address
+    calendar            Show or rotate private calendar subscription links
+
+options:
+  -h, --help            show this help message and exit

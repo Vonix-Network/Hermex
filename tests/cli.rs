@@ -1207,7 +1207,7 @@ fn config_check_reports_version_missing_keys_and_emits_no_values() {
     // Nested mappings recurse like upstream get_missing_config_fields.
     fs::write(
         root.join("config.yaml"),
-        "_config_version: 59\nmodel: ''\nproviders: {}\nfallback_providers: []\ntoolsets: []\ndatabase: {}\nagent: {}\n",
+        "_config_version: 69\nmodel: ''\nproviders: {}\nfallback_providers: []\ntoolsets: []\ndatabase: {}\nagent: {}\n",
     )
     .unwrap();
     let report: Value =
@@ -1344,7 +1344,7 @@ fn config_edit_and_migrate_use_the_editor_and_migration_ladder() {
     let migrated = run_cli(&["hermes", "config", "migrate"]).unwrap();
     assert!(migrated.contains("Configuration updated"), "{migrated}");
     let text = fs::read_to_string(root.join("config.yaml")).unwrap();
-    assert!(text.contains("_config_version: 59"), "{text}");
+    assert!(text.contains("_config_version: 69"), "{text}");
     assert!(
         root.join("config.yaml.bak").is_file(),
         "migration did not keep a backup"

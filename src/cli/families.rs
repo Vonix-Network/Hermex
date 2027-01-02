@@ -111,6 +111,7 @@ pub const FAMILIES: &[Family] = &[
     wired("login.py", "login"),
     wired("logout.py", "logout"),
     wired("logs.py", "logs"),
+    wired("mail.py", "mail"),
     wired("mcp.py", "mcp"),
     wired("memory.py", "memory"),
     wired("migrate.py", "migrate"),

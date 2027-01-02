@@ -116,7 +116,7 @@ fn success(output: &Output) -> String {
 fn every_family_is_wired_or_refused() {
     let _guard = serial();
     let home = TempHome::new("matrix");
-    assert_eq!(FAMILIES.len(), 64, "the upstream family tree changed");
+    assert_eq!(FAMILIES.len(), 65, "the upstream family tree changed");
     for family in FAMILIES {
         let output = home.run(&[family.command, "--help"]);
         match family.status {
@@ -288,7 +288,7 @@ fn config_edit_and_migrate_use_real_local_state() {
     let migrated = success(&home.run(&["config", "migrate"]));
     assert!(migrated.contains("Configuration updated"), "{migrated}");
     let text = fs::read_to_string(&config).unwrap();
-    assert!(text.contains("_config_version: 59"), "{text}");
+    assert!(text.contains("_config_version: 69"), "{text}");
     assert!(home.root.join("profiles/alpha/config.yaml.bak").is_file());
 
     let edit = home.run_with_env(&["config", "edit"], "EDITOR", "true");

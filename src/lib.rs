@@ -35,6 +35,7 @@ pub mod goal;
 pub mod home;
 pub mod logging;
 pub mod machines;
+pub mod mail;
 pub mod mcp;
 pub mod mcp_runtime;
 pub mod media;

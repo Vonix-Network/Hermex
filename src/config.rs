@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Pinned `_config_version` of the v1.0.4 oracle (`hermes_cli/config_defaults.py`).
-pub const CONFIG_VERSION: u64 = 59;
+pub const CONFIG_VERSION: u64 = 69;
 pub const CONFIG_VERSION_KEY: &str = "_config_version";
 
 const DEFAULT_CONFIG_YAML: &str = include_str!("config_defaults.yaml");
@@ -1602,6 +1602,81 @@ fn apply_migration(version: u64, config: &mut Value) -> bool {
         57 => remove_matching_value(config, "delegation", "max_iterations", &number(250)),
         58 => migrate_voice_mode(config),
         59 => migrate_gpt_live_model(config),
+        60 => {
+            // Upstream v1.1.2/v1.1.3: older writers persisted the LSP defaults (enabled
+            // true, install_strategy auto); reset them once so background language
+            // servers stay off and downloads stay manual.
+            let enabled = rewrite_scalar(
+                config,
+                "lsp",
+                "enabled",
+                &Value::Bool(true),
+                Value::Bool(false),
+            );
+            let strategy = rewrite_scalar(
+                config,
+                "lsp",
+                "install_strategy",
+                &Value::String("auto".into()),
+                Value::String("manual".into()),
+            );
+            enabled | strategy
+        }
+        61 => remove_nested_string(config, &["voice", "gpt_live"], "model", "gpt-live-1.1"),
+        62 => remove_nested_string(
+            config,
+            &["tts", "gemini"],
+            "model",
+            "gemini-2.5-flash-preview-tts",
+        ),
+        63 => {
+            let threshold =
+                rewrite_top_scalar(config, "paste_collapse_threshold", &number(5), number(50));
+            let fallback = rewrite_top_scalar(
+                config,
+                "paste_collapse_threshold_fallback",
+                &number(5),
+                number(50),
+            );
+            let chars = rewrite_top_scalar(
+                config,
+                "paste_collapse_char_threshold",
+                &number(2000),
+                number(10000),
+            );
+            threshold | fallback | chars
+        }
+        64 => {
+            // Only when compression is still enabled: with it off the limit is the
+            // only cap on what a turn sends.
+            let compression_enabled = section_mut(config, "compression")
+                .and_then(|compression| map_get(compression, "enabled"))
+                .map(|value| match value {
+                    Value::Bool(value) => *value,
+                    Value::String(text) => {
+                        matches!(text.to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+                    }
+                    Value::Number(number) => number.as_u64().is_some_and(|value| value != 0),
+                    _ => true,
+                })
+                .unwrap_or(true);
+            compression_enabled
+                && remove_matching_value(
+                    config,
+                    "compression",
+                    "hygiene_hard_message_limit",
+                    &number(400),
+                )
+        }
+        // 65 (SOUL.md default upgrade) is a file effect queued by the migration
+        // planner; the document step itself changes nothing.
+        65 => false,
+        // 66/68 record core-era labs-platform use in a separate file upstream;
+        // Hermex has no left-core migration ledger, so the stamp advances.
+        66 => false,
+        67 => drop_seeded_local_stt_model(config),
+        68 => false,
+        69 => drop_seeded_nous_stt(config),
         // 13, 15, 18-20, 22, 24, 26-28, 30, 34, 41, 45, 52, 54, 55 either only
         // touch files/schema defaults or require file provenance this candidate
         // not own; the version stamp still advances.
@@ -1660,6 +1735,128 @@ fn rewrite_scalar(config: &mut Value, section: &str, name: &str, old: &Value, ne
     }
     map.insert(key(name), new);
     true
+}
+
+fn rewrite_top_scalar(config: &mut Value, name: &str, old: &Value, new: Value) -> bool {
+    let Some(map) = config.as_mapping_mut() else {
+        return false;
+    };
+    if map_get(map, name) != Some(old) {
+        return false;
+    }
+    map.insert(key(name), new);
+    true
+}
+
+/// Remove `key` under `path` when its string value equals `expected`.
+fn remove_nested_string(config: &mut Value, path: &[&str], name: &str, expected: &str) -> bool {
+    let cursor = {
+        let Some(mut current) = config.as_mapping_mut() else {
+            return false;
+        };
+        for part in path {
+            let Some(next) = map_get_mut(current, part).and_then(Value::as_mapping_mut) else {
+                return false;
+            };
+            current = next;
+        }
+        current
+    };
+    if map_get(cursor, name) != Some(&Value::String(expected.into())) {
+        return false;
+    }
+    cursor.remove(key(name)).is_some()
+}
+
+/// Upstream v67: drop the installer-seeded `stt.local.model: base` so the
+/// config follows the default (TinyASR upstream; Hermex keeps its local default
+/// until the TinyASR engine is ported).
+fn drop_seeded_local_stt_model(config: &mut Value) -> bool {
+    let Some(stt) = section_mut(config, "stt") else {
+        return false;
+    };
+    let Some(local) = stt.get_mut(key("local")).and_then(Value::as_mapping_mut) else {
+        return false;
+    };
+    if map_get(local, "model") != Some(&Value::String("base".into())) {
+        return false;
+    }
+    local.remove(key("model"));
+    if local.is_empty() {
+        stt.remove(key("local"));
+    }
+    true
+}
+
+fn truthy_yaml(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::String(text) => matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "yes" | "on"
+        ),
+        Value::Number(number) => number.as_u64().is_some_and(|value| value != 0),
+        _ => false,
+    }
+}
+
+/// Upstream v69: drop the Nous speech-to-text selection older versions wrote for
+/// signed-in subscribers when nothing next to it is a user choice.
+fn drop_seeded_nous_stt(config: &mut Value) -> bool {
+    let Some(stt) = section_mut(config, "stt") else {
+        return false;
+    };
+    let enabled = map_get(stt, "enabled").map(truthy_yaml).unwrap_or(true);
+    if !enabled {
+        return false;
+    }
+    let provider = map_get(stt, "provider")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let use_gateway = map_get(stt, "use_gateway")
+        .map(truthy_yaml)
+        .unwrap_or(false);
+    let on_nous =
+        provider == "nous" || (provider.is_empty() || provider == "openai") && use_gateway;
+    if !on_nous {
+        return false;
+    }
+    let openai = stt.get(key("openai")).and_then(Value::as_mapping);
+    let nous = stt.get(key("nous")).and_then(Value::as_mapping);
+    if openai
+        .and_then(|map| map_get(map, "base_url"))
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+        || openai
+            .and_then(|map| map_get(map, "api_key"))
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        return false;
+    }
+    let model_ok = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(|text| matches!(text.trim(), "" | "whisper-1" | "base"))
+            .unwrap_or(true)
+    };
+    let models = [
+        openai.and_then(|map| map_get(map, "model")),
+        nous.and_then(|map| map_get(map, "model")),
+        map_get(stt, "model"),
+    ];
+    if !models.into_iter().all(model_ok) {
+        return false;
+    }
+    let mut removed = false;
+    for key_name in ["provider", "use_gateway"] {
+        if stt.remove(key(key_name)).is_some() {
+            removed = true;
+        }
+    }
+    removed
 }
 
 fn remove_section_key(config: &mut Value, section: &str, name: &str) -> bool {

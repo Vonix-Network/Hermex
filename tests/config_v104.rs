@@ -79,8 +79,8 @@ fn with_env<T>(vars: &[(&str, Option<&str>)], f: impl FnOnce() -> T) -> T {
 #[test]
 fn v104_defaults_version_and_new_keys() {
     let defaults = config::default_config();
-    assert_eq!(config::config_version(&defaults), Some(59));
-    assert_eq!(config::CONFIG_VERSION, 59);
+    assert_eq!(config::config_version(&defaults), Some(69));
+    assert_eq!(config::CONFIG_VERSION, 69);
     assert_eq!(
         get(&defaults, &["runtime", "disk_reserve_mb"]).and_then(Value::as_i64),
         Some(16)
@@ -593,9 +593,9 @@ fn config_migrations_floor_newer_and_unreadable_refusals() {
     assert!(support_floor_message().contains("predates version 12"));
     assert!(support_floor_message().contains("hermes setup"));
     assert!(newer_stamp_message(60).contains("version 60"));
-    assert_eq!(compute_migration_stamp(5, 59, true, Some(20)), Some(19));
-    assert_eq!(compute_migration_stamp(5, 59, false, Some(20)), None);
-    assert_eq!(compute_migration_stamp(5, 59, true, None), Some(59));
+    assert_eq!(compute_migration_stamp(5, 69, true, Some(20)), Some(19));
+    assert_eq!(compute_migration_stamp(5, 69, false, Some(20)), None);
+    assert_eq!(compute_migration_stamp(5, 69, true, None), Some(69));
 
     let doc = yaml("agent:\n  max_turns: 12\n");
     let floor = plan_migrations(&doc, 11, None, false, false, false, true, None);
@@ -607,7 +607,7 @@ fn config_migrations_floor_newer_and_unreadable_refusals() {
     assert_eq!(floor.stamp_to, None);
     assert!(!floor.doc_changed);
 
-    let newer = plan_migrations(&doc, 60, None, false, false, false, true, None);
+    let newer = plan_migrations(&doc, 70, None, false, false, false, true, None);
     assert!(newer
         .refused_reason
         .as_deref()
@@ -698,18 +698,18 @@ fn config_migrations_unversioned_only_legacy_steps_and_due_check() {
     );
 
     let current = yaml("display:\n  background_process_notifications: all\n");
-    let _plan_current = plan_migrations(&current, 59, Some(59), false, true, false, true, None);
+    let _plan_current = plan_migrations(&current, 69, Some(69), false, true, false, true, None);
     assert!(STAMP_INDEPENDENT_STEPS.contains(&46));
     assert!(STAMP_INDEPENDENT_STEPS.contains(&50));
     assert!(!STAMP_INDEPENDENT_STEPS.contains(&59));
 
-    assert!(migration_due_for_doc(&Value::Null, 58, 59));
-    assert!(!migration_due_for_doc(&Value::Null, 59, 59));
+    assert!(migration_due_for_doc(&Value::Null, 68, 69));
+    assert!(!migration_due_for_doc(&Value::Null, 69, 69));
     let old_model = yaml("mcp_servers:\n  demo:\n    disabled: true\n");
     // Step 46 runs even at the latest stamp when due work remains.
-    let plan46 = plan_migrations(&old_model, 59, Some(59), false, true, false, true, None);
+    let plan46 = plan_migrations(&old_model, 69, Some(69), false, true, false, true, None);
     assert_eq!(plan46.refused_reason, None);
-    assert!(!migration_due_for_doc(&Value::Null, 59, 58));
+    assert!(!migration_due_for_doc(&Value::Null, 69, 68));
 }
 
 #[test]
@@ -818,12 +818,12 @@ fn config_migrations_apply_effects_and_commit_behavior() {
         !commit_migration(&mut doc, &original, Some(59), 58, true, Some(&config_path)).unwrap()
     );
     assert!(
-        !commit_migration(&mut doc, &original, Some(59), 59, false, Some(&config_path)).unwrap()
+        !commit_migration(&mut doc, &original, Some(69), 69, false, Some(&config_path)).unwrap()
     );
     assert!(
-        commit_migration(&mut doc, &original, Some(59), 58, false, Some(&config_path)).unwrap()
+        commit_migration(&mut doc, &original, Some(69), 68, false, Some(&config_path)).unwrap()
     );
     let written = yaml(&fs::read_to_string(&config_path).unwrap());
-    assert_eq!(config::config_version(&written), Some(59));
+    assert_eq!(config::config_version(&written), Some(69));
     assert_eq!(get(&written, &["a"]).and_then(Value::as_i64), Some(1));
 }

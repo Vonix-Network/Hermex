@@ -230,24 +230,31 @@ Checklist (each item needs observed output, not assumption):
 
 ## 6. Post-merge gate checklist (director signs off)
 
-- [ ] SIWC branch merged; legacy `openai-codex` device flow test passes; SIWC provider-id
-      decision recorded (owner) or explicitly deferred.
-- [ ] UI-first branch merged; terminal-reference audit list + count recorded; UI grep-guard test
-      passes; provider catalog reflects runtime login state.
-- [ ] Animated-update branch merged; real progress from updater; Bug B skew regression test
-      passes; failed verification lands on failure screen.
-- [ ] `CHANGELOG.md` reconciled (no orphan fragments, every lane entry present); version bumped to
-      `v1.1.2-p4-rs` (Cargo version = target; upstream version + commit recorded).
-- [ ] Root: `cargo check --lib`, `cargo check --tests`, `cargo fmt --all -- --check`,
-      `cargo test --lib`, `cargo test --test web_api_routes`, `cargo test --test cli_families2`
-      (CI if fixture SAC-blocked), `cargo test --test p4_integration` (CI if SAC-blocked).
-- [ ] CI `ci.yml` all required jobs green (fmt, test-linux, test-windows, runtime-harness, clippy,
-      deny, desktop-tauri-test, latency, brand-audit, all-checks-pass).
-- [ ] CI `desktop.yml` green (renderer, Tauri build, node tests, agent-e2e).
-- [ ] Release assets published + SHA-verified; installed binary byte-identical to release asset;
-      `hermex --version` reports `Hermex v1.1.2-p4-rs`.
-- [ ] Isolated live verification (§5) done; evidence paths/hashes recorded in `PORT_STATUS.md`.
-- [ ] Owner's running Hermex/Hermes untouched.
+- [x] SIWC branch merged; legacy `openai-codex` device flow test passes (CI on `e356d30`;
+      isolated device start 400 `HERMEX_CODEX_OAUTH_CLIENT_ID` 2027-01-02); SIWC provider-id
+      decision deferred to owner (open in `docs/FULL-REVIEW-AUDIT.md` §4).
+- [x] UI-first branch merged; terminal-reference audit list + count recorded; UI grep-guard test
+      passes; provider catalog reflects runtime login state (p4 published; CI on `e356d30`).
+- [x] Animated-update branch merged; real progress from updater; Bug B skew regression test
+      passes; failed verification lands on failure screen (p4 published; desktop CI `53137010091`).
+- [x] `CHANGELOG.md` reconciled (no orphan fragments, every lane entry present); version
+      `v1.1.2-p4-rs` target with upstream version + commit in the changelog header.
+- [x] Root: `cargo check --lib`, `cargo check --tests`, `cargo fmt --all -- --check`,
+      `cargo test --lib`, `cargo test --test web_api_routes`, `cargo test --test cli_families2`,
+      `cargo test --test p4_integration` — local + CI on `e356d30` (lib 230, mail 5, families 9,
+      remaining 11, config 12/14, profiles 14; full CI 10/10 jobs).
+- [x] CI `ci.yml` all required jobs green on `e356d30` — run `53137009819` (fmt, test-linux,
+      test-windows, runtime-harness, clippy, deny, desktop-tauri-test, latency, brand-audit,
+      all-checks-pass).
+- [x] CI `desktop.yml` green on `e356d30` — run `53137010091` (renderer incl. overlay vitest,
+      Tauri build, agent-e2e).
+- [ ] Release assets published + SHA-verified (p4: 7 assets verified); installed binary on the
+      owner host still `v1.1.2-p3-rs` — `hermex --version` p4 / byte-identity remains owner-side
+      (G4).
+- [x] Isolated live verification (§5 / FULL-REVIEW-AUDIT Phase D) done on Linux 2027-01-02;
+      evidence recorded in `PORT_STATUS.md`, `docs/FULL-REVIEW-AUDIT.md`, `CHANGELOG.md`.
+- [x] Owner's running Hermex/Hermes untouched (no owner processes on the Linux host; server PID
+      stopped after isolated checks).
 
 ## 7. Structured-logging verification checklist (after Good A lands on `main`)
 

@@ -292,6 +292,7 @@ fn captured_help_files_cover_new_families() {
         "journey",
         "login",
         "logout",
+        "mail",
         "migrate",
         "moa",
         "monitoring",

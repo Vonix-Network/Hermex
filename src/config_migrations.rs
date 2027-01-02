@@ -17,7 +17,7 @@ use std::path::Path;
 pub const SUPPORT_FLOOR_VERSION: u64 = 12;
 
 pub const LEGACY_KEY_STEPS: &[u64] = &[
-    12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58,
+    12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 67, 69,
 ];
 
 pub const STAMP_INDEPENDENT_STEPS: &[u64] = &[46, 50];
@@ -25,7 +25,7 @@ pub const STAMP_INDEPENDENT_STEPS: &[u64] = &[46, 50];
 /// Registered migration versions, strictly ascending.
 pub const MIGRATION_VERSIONS: &[u64] = &[
     12, 13, 14, 16, 17, 21, 23, 25, 29, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
-    46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+    46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +43,9 @@ pub enum MigrationEffect {
     StripSoulProtocol {
         quiet: bool,
     },
+    UpgradeDefaultSoul {
+        quiet: bool,
+    },
     RemoveEnvIfEquals {
         name: String,
         value: String,
@@ -53,7 +56,7 @@ pub enum MigrationEffect {
 
 impl MigrationEffect {
     pub fn needs_writable_home(&self) -> bool {
-        !matches!(self, Self::PrintNotice(_))
+        !matches!(self, Self::PrintNotice(_) | Self::UpgradeDefaultSoul { .. })
     }
 }
 
@@ -368,6 +371,7 @@ fn queue_file_effects(target_ver: u64, quiet: bool, effects: &mut Vec<MigrationE
             warning_template: "Could not create {path}: {error}".into(),
         }),
         41 => effects.push(MigrationEffect::StripSoulProtocol { quiet }),
+        65 => effects.push(MigrationEffect::UpgradeDefaultSoul { quiet }),
         49 => effects.push(MigrationEffect::RemoveEnvIfEquals {
             name: "TERMINAL_VERCEL_RUNTIME".into(),
             value: "node24".into(),
@@ -415,6 +419,50 @@ fn record_step_metadata(
                 record_added(results, added, None);
                 return;
             }
+        }
+        60 if changed => {
+            added = Some("lsp defaults reset (enabled=false, install_strategy=manual)".into());
+            message = Some(
+                "  ✓ Background language servers are off and downloads are manual. To opt back in: hermes config set lsp.enabled true / lsp.install_strategy auto",
+            );
+        }
+        61 if changed => {
+            added = Some("removed voice.gpt_live.model=gpt-live-1.1 (now per credential)".into());
+            message = Some(
+                "  ✓ GPT-Live left the old default gpt-live-1.1: it now follows the credential's default. Set voice.gpt_live.model to pin a model.",
+            );
+        }
+        62 if changed => {
+            added = Some("tts.gemini.model unset (was gemini-2.5-flash-preview-tts)".into());
+            message = Some(
+                "  ✓ tts.gemini.model: was the old default gemini-2.5-flash-preview-tts, which Google shuts down on 2027-01-30; now follows the default (gemini-3.8-flash-tts)",
+            );
+        }
+        63 if changed => {
+            added = Some("paste_collapse_threshold=50, paste_collapse_char_threshold=10000".into());
+            message = Some(
+                "  ✓ Longer pastes now stay as text in the input (up to 50 lines or 10,000 characters). To choose your own limits: hermes config set paste_collapse_threshold / paste_collapse_char_threshold",
+            );
+        }
+        64 if changed => {
+            added = Some(
+                "removed compression.hygiene_hard_message_limit: 400 (the old default)".into(),
+            );
+            message = Some(
+                "  ✓ Long chats are no longer compacted at 400 messages (the old default of compression.hygiene_hard_message_limit). They compact when the context fills up.",
+            );
+        }
+        67 if changed => {
+            added = Some("stt.local.model unset (was base)".into());
+            message = Some(
+                "  ✓ stt.local.model: was the seeded default base; the config now follows the default",
+            );
+        }
+        69 if changed => {
+            added = Some("stt.provider unset (was the seeded Nous selection)".into());
+            message = Some(
+                "  ✓ Speech-to-text no longer uses the seeded Nous selection; it follows the local default",
+            );
         }
         23 if changed => {
             added = Some("curator settings defaults".into());
@@ -636,6 +684,25 @@ pub fn apply_migration_effect(
                 }
             }
         }
+        MigrationEffect::UpgradeDefaultSoul { quiet } => {
+            let soul = layout.home.join("SOUL.md");
+            let Ok(text) = std::fs::read_to_string(&soul) else {
+                return;
+            };
+            if normalize_soul(&text) != UPSTREAM_DEFAULT_SOUL_OPENING {
+                return;
+            }
+            if std::fs::write(&soul, UPSTREAM_DEFAULT_SOUL_WITH_REPORTING).is_ok() {
+                results
+                    .config_added
+                    .push("updated the unedited default SOUL.md (shorter status updates)".into());
+                if !quiet {
+                    results.notices.push(
+                        "  ✓ Your unedited SOUL.md now asks for one-line updates while background work runs, then one full report. Edit or delete that part to change it.".into(),
+                    );
+                }
+            }
+        }
         MigrationEffect::RemoveEnvIfEquals {
             name,
             value,
@@ -668,6 +735,19 @@ pub fn apply_migration_effect(
             }
         }
     }
+}
+
+/// Upstream v1.1.3 `hermes_cli/default_soul.py` `_OPENING` (the default before
+/// the reporting paragraph) and `DEFAULT_SOUL_MD` (opening + reporting paragraph).
+const UPSTREAM_DEFAULT_SOUL_OPENING: &str = "You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask — a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler (\"Great question,\" \"I'd be happy to\"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default.";
+const UPSTREAM_DEFAULT_SOUL_WITH_REPORTING: &str = "You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask — a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler (\"Great question,\" \"I'd be happy to\"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default.\n\nWhile other work on a task is still running, a finished background job gets one line: what it showed and what you're doing next. Save the rest, questions included, for one full report at the end: the result first, then problems and decisions.";
+
+fn normalize_soul(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_owned()
 }
 
 fn strip_legacy_soul_protocol(text: &str) -> String {
